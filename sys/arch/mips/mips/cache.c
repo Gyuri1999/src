@@ -82,6 +82,7 @@ __KERNEL_RCSID(0, "$NetBSD: cache.c,v 1.69 2022/03/13 17:50:55 andvar Exp $");
 
 #ifdef MIPS1
 #include <mips/cache_r3k.h>
+#include <mips/cache_lexra.h>
 #endif
 
 #ifdef MIPS3_PLUS
@@ -291,6 +292,38 @@ mips_config_cache_prehistoric(void)
 		    r3k_pdcache_inv_range;
 		mco->mco_pdcache_wb_range =
 		    r3k_pdcache_wb_range;
+
+		uvmexp.ncolors = atop(mci->mci_pdcache_size);
+		break;
+
+	case MIPS_RLX5281:
+		/*
+		 * Lexra cores have no R3000-style cache isolation; the
+		 * caches are flushed through the CCTL register (CP0 $20).
+		 * Sizes are those reported by the vendor kernel.
+		 */
+		mci->mci_picache_size = 16 * 1024;
+		mci->mci_pdcache_size = 8 * 1024;
+
+		mci->mci_picache_line_size = 16;
+		mci->mci_pdcache_line_size = 16;
+
+		mci->mci_picache_ways = 1;
+		mci->mci_pdcache_ways = 1;
+
+		mci->mci_pdcache_write_through = false;
+
+		mco->mco_icache_sync_all = lexra_icache_sync_all;
+		mco->mco_icache_sync_range = lexra_icache_sync_range;
+		mco->mco_icache_sync_range_index =
+		    (void (*)(vaddr_t, vsize_t)) mco->mco_icache_sync_range;
+
+		mco->mco_pdcache_wbinv_all = lexra_pdcache_wbinv_all;
+		mco->mco_pdcache_wbinv_range = lexra_pdcache_wbinv_range;
+		mco->mco_pdcache_wbinv_range_index =
+		    (void (*)(vaddr_t, vsize_t)) mco->mco_pdcache_wbinv_range;
+		mco->mco_pdcache_inv_range = lexra_pdcache_wbinv_range;
+		mco->mco_pdcache_wb_range = lexra_pdcache_wbinv_range;
 
 		uvmexp.ncolors = atop(mci->mci_pdcache_size);
 		break;

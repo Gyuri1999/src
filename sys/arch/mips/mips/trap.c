@@ -852,40 +852,40 @@ frame_dump(const struct trapframe *tf, struct pcb *pcb)
 
 	printf("trapframe %p\n", tf);
 	printf("ast %#018lx   v0 %#018lx   v1 %#018lx\n",
-	    tf->tf_regs[_R_AST], tf->tf_regs[_R_V0], tf->tf_regs[_R_V1]);
+	    (unsigned long)tf->tf_regs[_R_AST], (unsigned long)tf->tf_regs[_R_V0], (unsigned long)tf->tf_regs[_R_V1]);
 	printf(" a0 %#018lx   a1 %#018lx   a2 %#018lx\n",
-	    tf->tf_regs[_R_A0], tf->tf_regs[_R_A1], tf->tf_regs[_R_A2]);
+	    (unsigned long)tf->tf_regs[_R_A0], (unsigned long)tf->tf_regs[_R_A1], (unsigned long)tf->tf_regs[_R_A2]);
 #if defined(__mips_n32) || defined(__mips_n64)
 	printf(" a3 %#018lx   a4  %#018lx  a5  %#018lx\n",
-	    tf->tf_regs[_R_A3], tf->tf_regs[_R_A4], tf->tf_regs[_R_A5]);
+	    (unsigned long)tf->tf_regs[_R_A3], (unsigned long)tf->tf_regs[_R_A4], (unsigned long)tf->tf_regs[_R_A5]);
 	printf(" a6 %#018lx   a7  %#018lx  t0  %#018lx\n",
-	    tf->tf_regs[_R_A6], tf->tf_regs[_R_A7], tf->tf_regs[_R_T0]);
+	    (unsigned long)tf->tf_regs[_R_A6], (unsigned long)tf->tf_regs[_R_A7], (unsigned long)tf->tf_regs[_R_T0]);
 	printf(" t1 %#018lx   t2  %#018lx  t3  %#018lx\n",
-	    tf->tf_regs[_R_T1], tf->tf_regs[_R_T2], tf->tf_regs[_R_T3]);
+	    (unsigned long)tf->tf_regs[_R_T1], (unsigned long)tf->tf_regs[_R_T2], (unsigned long)tf->tf_regs[_R_T3]);
 #else
 	printf(" a3 %#018lx   t0  %#018lx  t1  %#018lx\n",
-	    tf->tf_regs[_R_A3], tf->tf_regs[_R_T0], tf->tf_regs[_R_T1]);
+	    (unsigned long)tf->tf_regs[_R_A3], (unsigned long)tf->tf_regs[_R_T0], (unsigned long)tf->tf_regs[_R_T1]);
 	printf(" t2 %#018lx   t3  %#018lx  t4  %#018lx\n",
-	    tf->tf_regs[_R_T2], tf->tf_regs[_R_T3], tf->tf_regs[_R_T4]);
+	    (unsigned long)tf->tf_regs[_R_T2], (unsigned long)tf->tf_regs[_R_T3], (unsigned long)tf->tf_regs[_R_T4]);
 	printf(" t5 %#018lx   t6  %#018lx  t7  %#018lx\n",
-	    tf->tf_regs[_R_T5], tf->tf_regs[_R_T6], tf->tf_regs[_R_T7]);
+	    (unsigned long)tf->tf_regs[_R_T5], (unsigned long)tf->tf_regs[_R_T6], (unsigned long)tf->tf_regs[_R_T7]);
 #endif
 	printf(" s0 %#018lx   s1  %#018lx  s2  %#018lx\n",
-	    tf->tf_regs[_R_S0], tf->tf_regs[_R_S1], tf->tf_regs[_R_S2]);
+	    (unsigned long)tf->tf_regs[_R_S0], (unsigned long)tf->tf_regs[_R_S1], (unsigned long)tf->tf_regs[_R_S2]);
 	printf(" s3 %#018lx   s4  %#018lx  s5  %#018lx\n",
-	    tf->tf_regs[_R_S3], tf->tf_regs[_R_S4], tf->tf_regs[_R_S5]);
+	    (unsigned long)tf->tf_regs[_R_S3], (unsigned long)tf->tf_regs[_R_S4], (unsigned long)tf->tf_regs[_R_S5]);
 	printf(" s6 %#018lx   s7  %#018lx  t8  %#018lx\n",
-	    tf->tf_regs[_R_S6], tf->tf_regs[_R_S7], tf->tf_regs[_R_T8]);
+	    (unsigned long)tf->tf_regs[_R_S6], (unsigned long)tf->tf_regs[_R_S7], (unsigned long)tf->tf_regs[_R_T8]);
 	printf(" t9 %#018lx   k0  %#018lx  k1  %#018lx\n",
-	    tf->tf_regs[_R_T9], tf->tf_regs[_R_K0], tf->tf_regs[_R_K1]);
+	    (unsigned long)tf->tf_regs[_R_T9], (unsigned long)tf->tf_regs[_R_K0], (unsigned long)tf->tf_regs[_R_K1]);
 	printf(" gp %#018lx   sp  %#018lx  s8  %#018lx\n",
-	    tf->tf_regs[_R_GP], tf->tf_regs[_R_SP], tf->tf_regs[_R_S8]);
+	    (unsigned long)tf->tf_regs[_R_GP], (unsigned long)tf->tf_regs[_R_SP], (unsigned long)tf->tf_regs[_R_S8]);
 	printf(" ra %#018lx   sr  %#018lx  pc  %#018lx\n",
-	    tf->tf_regs[_R_RA], tf->tf_regs[_R_SR], tf->tf_regs[_R_PC]);
+	    (unsigned long)tf->tf_regs[_R_RA], (unsigned long)tf->tf_regs[_R_SR], (unsigned long)tf->tf_regs[_R_PC]);
 	printf(" mullo     %#018lx mulhi %#018lx\n",
-	    tf->tf_regs[_R_MULLO], tf->tf_regs[_R_MULHI]);
+	    (unsigned long)tf->tf_regs[_R_MULLO], (unsigned long)tf->tf_regs[_R_MULHI]);
 	printf(" badvaddr  %#018lx cause %#018lx\n",
-	    tf->tf_regs[_R_BADVADDR], tf->tf_regs[_R_CAUSE]);
+	    (unsigned long)tf->tf_regs[_R_BADVADDR], (unsigned long)tf->tf_regs[_R_CAUSE]);
 	printf("\n");
 	hexdump(printf, "Stack dump", tf, 256);
 }
@@ -896,11 +896,17 @@ sigdebug(const struct trapframe *tf, const ksiginfo_t *ksi, int e,
 {
 	struct lwp *l = curlwp;
 	struct proc *p = l->l_proc;
+	static int sigdebug_count;
+
+	/* A looping process would otherwise bury the first, useful reports. */
+	if (sigdebug_count >= 6)
+		return;
+	sigdebug_count++;
 
 	printf("pid %d.%d (%s): signal %d code=%d (trap %#lx) "
 	    "@pc %#lx addr %#lx error=%d\n",
 	    p->p_pid, l->l_lid, p->p_comm, ksi->ksi_signo, ksi->ksi_code,
-	    tf->tf_regs[_R_CAUSE], (unsigned long)pc, tf->tf_regs[_R_BADVADDR],
+	    (unsigned long)tf->tf_regs[_R_CAUSE], (unsigned long)pc, (unsigned long)tf->tf_regs[_R_BADVADDR],
 	    e);
 	frame_dump(tf, lwp_getpcb(l));
 }

@@ -69,6 +69,7 @@ file	arch/mips/mips/wired_map.c (mips3|mips4|mips32|mips32r2|mips64|mips64r2) & 
 file	arch/mips/mips/cache.c
 file	arch/mips/mips/cache_r3k.c		mips1
 file	arch/mips/mips/cache_r3k_subr.S		mips1
+file	arch/mips/mips/cache_lexra.c		mips1
 file	arch/mips/mips/cache_tx39.c		mips1 & enable_mips_tx3900
 file	arch/mips/mips/cache_tx39_subr.S	mips1 & enable_mips_tx3900
 file	arch/mips/mips/cache_ls2.c		mips3_loongson2

@@ -943,6 +943,7 @@
  */
 #define	MIPS_R2000	0x01	/* MIPS R2000 			ISA I	*/
 #define	MIPS_R3000	0x02	/* MIPS R3000 			ISA I	*/
+#define	MIPS_RLX5281	0xdc	/* Realtek (Lexra) RLX5281	ISA I	*/
 #define	MIPS_R6000	0x03	/* MIPS R6000 			ISA II	*/
 #define	MIPS_R4000	0x04	/* MIPS R4000/R4400 		ISA III */
 #define	MIPS_R3LSI	0x05	/* LSI Logic R3000 derivative	ISA I	*/

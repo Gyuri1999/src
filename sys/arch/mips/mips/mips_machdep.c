@@ -298,6 +298,8 @@ static const struct pridtab cputab[] = {
 	  CPU_MIPS_NO_LLSC, 0, 0,		"MIPS R3000 CPU"	},
 	{ 0, MIPS_R3000, MIPS_REV_R3000A, -1,	CPU_ARCH_MIPS1, 64,
 	  CPU_MIPS_NO_LLSC, 0, 0,		"MIPS R3000A CPU"	},
+	{ 0, MIPS_RLX5281, -1, -1,		CPU_ARCH_MIPS1, 64,
+	  CPU_MIPS_NO_LLSC, 0, 0,		"Realtek RLX5281 (Lexra) CPU" },
 	{ 0, MIPS_R6000, -1, -1,		CPU_ARCH_MIPS2, 32,
 	  MIPS_NOT_SUPP, 0, 0,			"MIPS R6000 CPU"	},
 
