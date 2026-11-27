@@ -179,6 +179,11 @@ LEAF(FUNCTION)
 	 *	Copy from unaligned source to aligned dest.
 	 */
 5:	# destaligned
+#ifdef __LEXRA__
+	/* Lexra cores have no lwl/lwr/swl/swr: copy bytewise instead. */
+	b		3b
+	nop
+#else
 	andi		t0,SIZEREG,(SZREG-1)	# t0 = bytecount mod SZREG
 	PTR_SUBU	a3,SIZEREG,t0		# number of words to transfer
 	beq		a3,zero,3b
@@ -196,6 +201,7 @@ LEAF(FUNCTION)
 
 	b		3b
 	nop
+#endif /* __LEXRA__ */
 
 6:	# backcopy -- based on above
 	PTR_ADDU	SRCREG,SIZEREG
@@ -275,6 +281,11 @@ LEAF(FUNCTION)
 	 *	Copy from unaligned source to aligned dest.
 	 */
 5:	# destaligned
+#ifdef __LEXRA__
+	/* Lexra cores have no lwl/lwr/swl/swr: copy bytewise instead. */
+	b		3b
+	nop
+#else
 	andi		t0,SIZEREG,SZREG-1	# t0 = bytecount mod 4
 	PTR_SUBU	a3,SIZEREG,t0		# number of words to transfer
 	beq		a3,zero,3b
@@ -292,6 +303,7 @@ LEAF(FUNCTION)
 
 	b		3b
 	nop
+#endif /* __LEXRA__ */
 
 	.set	reorder
 	.set	at

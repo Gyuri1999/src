@@ -56,8 +56,17 @@ LEAF(bzero)
 	beq		a3, zero, 1f	# skip if word aligned
 #if SZREG == 4
 	PTR_SUBU	a1, a1, a3	# subtract from remaining count
+#ifdef __LEXRA__
+	/* Lexra cores have no swl/swr: clear the 1-3 bytes one at a time. */
+	PTR_ADDU	a3, a3, a0	# end of the unaligned head
+9:
+	PTR_ADDU	a0, a0, 1
+	bne		a0, a3, 9b
+	sb		zero, -1(a0)
+#else
 	SWHI		zero, 0(a0)	# clear 1, 2, or 3 bytes to align
 	PTR_ADDU	a0, a0, a3
+#endif /* __LEXRA__ */
 #endif
 #if SZREG == 8
 	PTR_SUBU	a1, a1, a3	# subtract from remaining count

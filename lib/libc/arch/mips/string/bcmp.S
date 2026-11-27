@@ -58,12 +58,25 @@ LEAF(bcmp)
 
 	beq		a3, zero, 1f
 	PTR_SUBU	a2, a2, a3	# subtract from remaining count
+#ifdef __LEXRA__
+	/* Lexra cores have no lwl/lwr: compare the 1-3 bytes one at a time. */
+	PTR_ADDU	a3, a3, a0	# end of the unaligned head
+9:
+	lbu		v0, 0(a0)
+	lbu		v1, 0(a1)
+	PTR_ADDU	a0, a0, 1
+	bne		v0, v1, nomatch
+	PTR_ADDU	a1, a1, 1
+	bne		a0, a3, 9b
+	nop
+#else
 	move		v0, v1		# init v0,v1 so unmodified bytes match
 	LWHI		v0, 0(a0)	# read 1, 2, or 3 bytes
 	LWHI		v1, 0(a1)
 	PTR_ADDU	a1, a1, a3
 	bne		v0, v1, nomatch
 	PTR_ADDU	a0, a0, a3
+#endif /* __LEXRA__ */
 1:
 	and		a3, a2, ~3	# compute number of whole words left
 	PTR_SUBU	a2, a2, a3	#   which has to be >= (16-3) & ~3
@@ -91,6 +104,9 @@ unaligned:
 	bne		a0, a3, 1b
 	nop
 2:
+#ifdef __LEXRA__
+	/* No lwl/lwr for the unaligned word loop: finish bytewise below. */
+#else
 	and		a3, a2, ~3	# compute number of whole words left
 	PTR_SUBU	a2, a2, a3	#   which has to be >= (16-3) & ~3
 	PTR_ADDU	a3, a3, a0	# compute ending address
@@ -103,6 +119,7 @@ unaligned:
 	PTR_ADDU	a1, a1, 4
 	bne		a0, a3, 3b
 	nop
+#endif /* __LEXRA__ */
 small:
 	ble		a2, zero, match
 	PTR_ADDU	a3, a2, a0		# compute ending address
