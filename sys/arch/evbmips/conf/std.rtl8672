@@ -1,0 +1,19 @@
+# $NetBSD$
+#
+# Standard options for boards built around the Realtek RTL8672 ADSL SoC
+# (Lexra RLX5281 core, big-endian MIPS-I without lwl/lwr/swl/swr).
+
+machine evbmips mips
+include		"conf/std"	# MI standard options
+
+options		EXEC_ELF32	# exec ELF32 binaries
+options		EXEC_SCRIPT	# exec #! scripts
+
+makeoptions	DEFTEXTADDR="0x80010000"
+makeoptions	BOARDTYPE="rtl8672"
+
+# -mlexra is a local GCC option: never emit lwl/lwr/swl/swr.
+# __LEXRA__ selects the matching paths in hand-written assembly.
+makeoptions	CPUFLAGS="-march=mips1 -mlexra -D__LEXRA__"
+
+include		"arch/evbmips/conf/files.rtl8672"

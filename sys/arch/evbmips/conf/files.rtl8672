@@ -1,0 +1,27 @@
+#	$NetBSD$
+
+file	arch/evbmips/rtl8672/autoconf.c
+file	arch/evbmips/rtl8672/machdep.c
+file	arch/evbmips/rtl8672/rtl8672_bus.c
+file	arch/evbmips/rtl8672/rtl8672_clock.c
+file	arch/evbmips/rtl8672/rtl8672_dma.c
+file	arch/evbmips/rtl8672/rtl8672_intr.c
+
+file	arch/evbmips/evbmips/interrupt.c
+
+file	arch/mips/mips/bus_dma.c
+
+# System bus
+device	mainbus {}
+attach	mainbus at root
+file	arch/evbmips/rtl8672/mainbus.c		mainbus
+
+device	cpu
+attach	cpu at mainbus
+file	arch/evbmips/evbmips/cpu.c		cpu
+
+attach	com at mainbus with com_mainbus
+file	arch/evbmips/rtl8672/com_mainbus.c	com_mainbus
+
+# Memory disk
+file	dev/md_root.c				memory_disk_hooks
