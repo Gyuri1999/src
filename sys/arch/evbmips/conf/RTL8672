@@ -1,0 +1,39 @@
+# $NetBSD$
+#
+# RTL8672 -- Realtek RTL8672 based ADSL routers (ZTE ZXHN H108N).
+# First-light configuration: serial console only.
+
+include 	"arch/evbmips/conf/std.rtl8672"
+
+#ident 		"RTL8672-$Revision$"
+
+maxusers	4
+
+options 	MIPS1		# R3000-class core (Lexra RLX5281)
+options 	NOFPU		# No FPU
+options 	FPEMUL		# emulate FPU insn
+
+options 	HZ=100
+options 	MSGBUFSIZE=16384
+
+# Debugging
+options 	DIAGNOSTIC	# extra kernel sanity checking
+options 	DDB		# kernel dynamic debugger
+options 	DDB_HISTORY_SIZE=100
+
+# File systems
+file-system	FFS		# Berkeley Fast Filesystem
+file-system	MFS		# memory-based filesystem
+file-system	KERNFS		# kernel data-structure filesystem
+
+# Networking
+options 	INET		# Internet protocols
+
+config		netbsd		root on ? type ?
+
+mainbus0 	at root
+cpu* 		at mainbus?
+com*		at mainbus?
+
+pseudo-device	loop		# network loopback
+pseudo-device	pty		# pseudo-terminals

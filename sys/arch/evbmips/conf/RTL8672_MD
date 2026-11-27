@@ -1,0 +1,17 @@
+# $NetBSD$
+#
+# RTL8672_MD -- RTL8672 kernel with a root file system in a memory disk.
+# The image built in distrib/evbmips/rtl8672ramdisk is inserted with
+# mdsetimage; MEMORY_DISK_ROOT_SIZE (in 512-byte blocks) must cover it.
+
+include 	"arch/evbmips/conf/RTL8672"
+
+pseudo-device	md				# memory disk device
+options 	MEMORY_DISK_HOOKS
+options 	MEMORY_DISK_IS_ROOT		# force root on memory disk
+options 	MEMORY_DISK_SERVER=0		# no userspace memory disk
+options 	MEMORY_DISK_ROOT_SIZE=6144	# 3 MB
+
+# Print pc, address, cause and registers for every user-mode fault that
+# becomes a signal (sigdebug() in mips/trap.c).  Bring-up aid.
+makeoptions 	CPPFLAGS+="-DTRAP_SIGDEBUG"
