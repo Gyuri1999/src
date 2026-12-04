@@ -54,6 +54,8 @@ PROG	usr/bin/vi
 PROG	usr/bin/vmstat
 PROG	usr/bin/wc
 
+PROG	usr/sbin/arp
+
 SPECIAL	ifconfig	srcdir	distrib/utils/x_ifconfig
 SPECIAL	ping		srcdir	distrib/utils/x_ping
 SPECIAL	route		srcdir	distrib/utils/x_route

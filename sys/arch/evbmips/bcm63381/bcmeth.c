@@ -35,6 +35,7 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <net/if_media.h>
 #include <net/bpf.h>
 
+#include <mips/cache.h>
 #include <mips/cpuregs.h>
 
 #include <evbmips/bcm63381/bcm63381reg.h>
@@ -103,7 +104,10 @@ struct bcmeth_desc {
 #define	D_EOP		0x4000
 #define	D_SOP		0x2000
 #define	D_WRAP		0x1000
+#define	D_PRIO_SHIFT	10
+#define	D_BRCM_TAG	0x0200	/* TX: switch sends to the ports in bits 7:0 */
 #define	D_APPEND_CRC	0x0100
+#define	D_PORTMAP	0x00ff
 
 #define	NRXDESC		64
 #define	NTXDESC		64
@@ -136,6 +140,8 @@ struct bcmeth_softc {
 	struct callout		sc_tick;
 	void			*sc_ih;
 	bool			sc_rac;
+	bool			sc_dumped;
+	u_int			sc_rxlog;
 };
 
 #define	RXBUF(sc, i)	((sc)->sc_buf + (i) * BUFSZ)
@@ -157,6 +163,7 @@ static void	bcmeth_start(struct ifnet *);
 static int	bcmeth_ioctl(struct ifnet *, u_long, void *);
 static int	bcmeth_intr(void *);
 static void	bcmeth_tick(void *);
+static int	bcmeth_ifflags_cb(struct ethercom *);
 static int	bcmeth_mediachange(struct ifnet *);
 static void	bcmeth_mediastatus(struct ifnet *, struct ifmediareq *);
 
@@ -300,6 +307,8 @@ bcmeth_attach(device_t parent, device_t self, void *aux)
 		aprint_error_dev(self, "descriptor memory: %d\n", error);
 		return;
 	}
+	/* no dirty line of the cached alias may be written back over them */
+	mips_dcache_wbinv_range(MIPS_PHYS_TO_KSEG0(sc->sc_dseg.ds_addr), dsize);
 	memset(kva, 0, dsize);
 	sc->sc_rxd = kva;
 	sc->sc_txd = sc->sc_rxd + NRXDESC;
@@ -352,6 +361,7 @@ bcmeth_attach(device_t parent, device_t self, void *aux)
 	if_attach(ifp);
 	if_deferred_start_init(ifp, NULL);
 	ether_ifattach(ifp, enaddr);
+	ether_set_ifflags_cb(&sc->sc_ec, bcmeth_ifflags_cb);
 
 	sc->sc_ih = evbmips_intr_establish(RX_IRQ, bcmeth_intr, sc);
 	if (sc->sc_ih == NULL)
@@ -429,6 +439,7 @@ bcmeth_txeof(struct bcmeth_softc *sc)
 {
 	struct ifnet * const ifp = &sc->sc_ec.ec_if;
 
+	bcmeth_rac_flush(sc);
 	while (sc->sc_txcnt > 0 &&
 	    (sc->sc_txd[sc->sc_txcons].d_ctl & D_OWN) == 0) {
 		sc->sc_txcons = (sc->sc_txcons + 1) % NTXDESC;
@@ -442,11 +453,23 @@ bcmeth_start(struct ifnet *ifp)
 {
 	struct bcmeth_softc * const sc = ifp->if_softc;
 	struct mbuf *m;
-	u_int idx, len;
+	u_int idx, len, p, pmap;
 	int s;
 
 	if ((ifp->if_flags & IFF_RUNNING) == 0)
 		return;
+
+	/*
+	 * As the vendor driver: the switch puts the frame out on the ports
+	 * in the descriptor.  All four ports form one LAN, so send to every
+	 * port with a link (or to all of them while none has one).
+	 */
+	pmap = 0;
+	for (p = 0; p < NPORTS; p++)
+		if (sc->sc_link[p] != 0)
+			pmap |= 1U << p;
+	if (pmap == 0)
+		pmap = (1U << NPORTS) - 1;
 
 	s = splnet();
 	bcmeth_txeof(sc);
@@ -474,7 +497,8 @@ bcmeth_start(struct ifnet *ifp)
 		    BUS_DMASYNC_PREWRITE);
 		sc->sc_txd[idx].d_addr = TXBUF_PA(sc, idx);
 		sc->sc_txd[idx].d_ctl = (len << 16) | D_OWN | D_SOP | D_EOP |
-		    D_APPEND_CRC | (idx == NTXDESC - 1 ? D_WRAP : 0);
+		    D_APPEND_CRC | D_BRCM_TAG | pmap |
+		    (idx == NTXDESC - 1 ? D_WRAP : 0);
 		sc->sc_txprod = (idx + 1) % NTXDESC;
 		sc->sc_txcnt++;
 		DMAR(DMA_CH_CFG(TX_CH)) = CH_ENABLE;
@@ -491,8 +515,9 @@ bcmeth_rxeof(struct bcmeth_softc *sc)
 	uint32_t ctl;
 	u_int idx, len;
 	uint8_t *buf;
-	bool flushed = false;
 
+	/* the read-ahead cache must not hand us an old descriptor or frame */
+	bcmeth_rac_flush(sc);
 	for (;;) {
 		idx = sc->sc_rxidx;
 		d = &sc->sc_rxd[idx];
@@ -500,14 +525,19 @@ bcmeth_rxeof(struct bcmeth_softc *sc)
 		if (ctl & D_OWN)
 			break;
 
-		if (!flushed) {
-			bcmeth_rac_flush(sc);
-			flushed = true;
-		}
 		bus_dmamap_sync(sc->sc_dmat, sc->sc_dmap, RXOFF(idx), BUFSZ,
 		    BUS_DMASYNC_POSTREAD);
 		len = D_LEN(ctl);
 		buf = RXBUF(sc, idx);
+		if (sc->sc_rxlog < 4) {
+			sc->sc_rxlog++;
+			printf("%s: rx[%u] %08x: %02x%02x%02x%02x%02x%02x "
+			    "%02x%02x%02x%02x%02x%02x %02x%02x %02x%02x\n",
+			    device_xname(sc->sc_dev), idx, ctl,
+			    buf[0], buf[1], buf[2], buf[3], buf[4], buf[5],
+			    buf[6], buf[7], buf[8], buf[9], buf[10], buf[11],
+			    buf[12], buf[13], buf[14], buf[15]);
+		}
 
 		if ((ctl & (D_SOP | D_EOP)) != (D_SOP | D_EOP) ||
 		    len < ETHER_HDR_LEN + ETHER_CRC_LEN ||
@@ -562,6 +592,60 @@ bcmeth_intr(void *arg)
 	return 1;
 }
 
+/* "ifconfig bcmeth0 link0": print the DMA and switch state once. */
+static void
+bcmeth_dump(struct bcmeth_softc *sc)
+{
+	const char *xn = device_xname(sc->sc_dev);
+	u_int i, own = 0;
+	int c, pg;
+
+	bcmeth_rac_flush(sc);
+	for (i = 0; i < NRXDESC; i++)
+		own += (sc->sc_rxd[i].d_ctl & D_OWN) != 0;
+	printf("%s: rxidx %u (%u of %u owned by DMA), tx prod %u cons %u "
+	    "cnt %u\n", xn, sc->sc_rxidx, own, NRXDESC, sc->sc_txprod,
+	    sc->sc_txcons, sc->sc_txcnt);
+	printf("%s: rxd[%u] %08x rxd[%u] %08x txd[%u] %08x\n", xn,
+	    sc->sc_rxidx, sc->sc_rxd[sc->sc_rxidx].d_ctl,
+	    (sc->sc_rxidx + 1) % NRXDESC,
+	    sc->sc_rxd[(sc->sc_rxidx + 1) % NRXDESC].d_ctl,
+	    sc->sc_txcons, sc->sc_txd[sc->sc_txcons].d_ctl);
+	printf("%s: dma ctrl %08x %08x %08x %08x rst %08x\n", xn,
+	    DMAR(0x00), DMAR(0x04), DMAR(0x08), DMAR(0x0c), DMAR(DMA_CH_RESET));
+	for (c = RX_CH; c <= TX_CH; c++)
+		printf("%s: ch%d cfg %08x ist %08x imk %08x | base %08x "
+		    "state %08x ls %08x ptr %08x\n", xn, c,
+		    DMAR(DMA_CH_CFG(c)), DMAR(DMA_CH_INTSTAT(c)),
+		    DMAR(DMA_CH_INTMASK(c)), DMAR(DMA_ST_BASE(c)),
+		    DMAR(DMA_ST_STATE(c)), DMAR(DMA_ST_LENSTAT(c)),
+		    DMAR(DMA_ST_BUFPTR(c)));
+	printf("%s: sw ptctl %02x %02x %02x %02x imp %02x mode %02x "
+	    "0e %02x 21 %02x ovr %02x %02x %02x %02x 64 %02x "
+	    "p2: %02x %02x %02x %02x\n", xn,
+	    SW8(0, 0), SW8(0, 1), SW8(0, 2), SW8(0, 3), SW8(0, SW_IMP_CTRL),
+	    SW8(0, SW_MODE), SW8(0, 0x0e), SW8(0, 0x21),
+	    SW8(0, 0x58), SW8(0, 0x59), SW8(0, 0x5a), SW8(0, 0x5b),
+	    SW8(0, 0x64), SW8(2, 0), SW8(2, 1), SW8(2, 2), SW8(2, 3));
+	/* MIB counters of port 0 and of the IMP port */
+	for (pg = 0x20; pg <= 0x28; pg += 8)
+		for (i = 0; i < 0xc0; i += 0x20)
+			printf("%s: mib %02x/%02x: %08x %08x %08x %08x "
+			    "%08x %08x %08x %08x\n", xn, pg, i,
+			    SW32(pg, i), SW32(pg, i + 4), SW32(pg, i + 8),
+			    SW32(pg, i + 12), SW32(pg, i + 16),
+			    SW32(pg, i + 20), SW32(pg, i + 24),
+			    SW32(pg, i + 28));
+}
+
+static int
+bcmeth_ifflags_cb(struct ethercom *ec)
+{
+
+	/* LINK0 only asks for a dump (in the tick); no reset needed */
+	return 0;
+}
+
 static void
 bcmeth_tick(void *arg)
 {
@@ -601,6 +685,12 @@ bcmeth_tick(void *arg)
 	}
 
 	s = splnet();
+	if ((ifp->if_flags & IFF_LINK0) == 0)
+		sc->sc_dumped = false;
+	else if (!sc->sc_dumped) {
+		sc->sc_dumped = true;
+		bcmeth_dump(sc);
+	}
 	if (ifp->if_flags & IFF_RUNNING) {
 		/* catch frames if an interrupt went missing */
 		bcmeth_rxeof(sc);
