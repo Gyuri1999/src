@@ -161,6 +161,11 @@ struct bcmeth_softc {
 	int			sc_wanport;		/* -1: none */
 	uint8_t			sc_link[NPORTS];
 	uint64_t		sc_rxport[16];		/* frames per port */
+	struct {
+		uint32_t	ctl;
+		uint8_t		b[14];		/* bytes 6..19: SA, type, ... */
+	}			sc_rxhist[8];		/* last frames, debugging */
+	u_int			sc_rxhidx;
 	struct callout		sc_tick;
 	struct sysctllog	*sc_sysctllog;
 	void			*sc_ih;
@@ -652,6 +657,9 @@ bcmeth_rxeof(struct bcmeth_softc *sc)
 		len = D_LEN(ctl);
 		port = ctl & D_RXPORT;
 		sc->sc_rxport[port]++;
+		sc->sc_rxhist[sc->sc_rxhidx].ctl = ctl;
+		memcpy(sc->sc_rxhist[sc->sc_rxhidx].b, RXBUF(sc, idx) + 6, 14);
+		sc->sc_rxhidx = (sc->sc_rxhidx + 1) % __arraycount(sc->sc_rxhist);
 		ifp = IFP(sc, (int)port == sc->sc_wanport ? IF_WAN : IF_LAN);
 
 		if ((ifp->if_flags & IFF_RUNNING) == 0)
@@ -756,9 +764,19 @@ bcmeth_dump(struct bcmeth_softc *sc)
 	    SW16(SW_PVLAN_PAGE, 0), SW16(SW_PVLAN_PAGE, 2),
 	    SW16(SW_PVLAN_PAGE, 4), SW16(SW_PVLAN_PAGE, 6),
 	    SW16(SW_PVLAN_PAGE, SW_PVLAN(IMP_PORT)));
-	/* MIB counters of port 0 and of the IMP port */
-	for (pg = 0x20; pg <= 0x28; pg += 8)
+	for (i = 0; i < __arraycount(sc->sc_rxhist); i++) {
+		const uint8_t *b = sc->sc_rxhist[i].b;
+		printf("%s: rxhist %u: ctl %08x sa %02x:%02x:%02x:%02x:%02x:%02x"
+		    " %02x%02x %02x%02x %02x%02x %02x%02x\n", xn, i,
+		    sc->sc_rxhist[i].ctl, b[0], b[1], b[2], b[3], b[4], b[5],
+		    b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13]);
+	}
+	printf("%s: p2: %02x %02x %02x %02x\n", xn,
+	    SW8(2, 0), SW8(2, 1), SW8(2, 2), SW8(2, 3));
+	/* MIB counters of the four ports and of the IMP port */
+	for (pg = 0x20; pg <= 0x28; pg++)
 		for (i = 0; i < 0xc0; i += 0x20)
+			if (pg <= 0x23 || pg == 0x28)
 			printf("%s: mib %02x/%02x: %08x %08x %08x %08x "
 			    "%08x %08x %08x %08x\n", xn, pg, i,
 			    SW32(pg, i), SW32(pg, i + 4), SW32(pg, i + 8),
