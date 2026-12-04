@@ -58,6 +58,7 @@ PROG	usr/sbin/arp
 
 # router
 PROG	sbin/npfctl
+PROG	sbin/dhcpcd
 PROG	usr/sbin/spdhcpd
 PROG	usr/sbin/spdnsd
 
@@ -68,6 +69,7 @@ SPECIAL	vi		srcdir	external/bsd/nvi/usr.bin/nvi
 SPECIAL	grep		srcdir	usr.bin/grep
 SPECIAL	less		srcdir	external/bsd/less/bin/less
 SPECIAL	top		srcdir	external/bsd/top/bin
+SPECIAL	dhcpcd		srcdir	external/bsd/dhcpcd/sbin/dhcpcd
 SPECIAL	npfctl		srcdir	usr.sbin/npf/npfctl
 SPECIAL	spdhcpd		srcdir	distrib/evbmips/bcm63381ramdisk/spdhcpd
 SPECIAL	spdnsd		srcdir	distrib/evbmips/bcm63381ramdisk/spdnsd
@@ -81,3 +83,5 @@ COPY	${NETBSDSRCDIR}/etc/master.passwd	etc/master.passwd
 COPY	${CURDIR}/dot.profile			.profile
 COPY	${CURDIR}/rc.router			etc/rc.router
 COPY	${CURDIR}/npf.conf			etc/npf.conf
+COPY	${CURDIR}/dhcpcd.conf			etc/dhcpcd.conf
+COPY	${CURDIR}/dhcpcd-hook			etc/dhcpcd-hook	555

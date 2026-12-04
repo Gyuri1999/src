@@ -6,6 +6,7 @@
 # Run once at boot from /.profile.  Logs go to /tmp/*.log.
 
 LAN_IF=bcmeth0
+WAN_IF=wan0		# switch port: sysctl hw.bcmeth0.wan_port
 LAN_IP=192.168.1.1
 LAN_MASK=255.255.255.0
 DHCP_RANGE=192.168.1.100-192.168.1.199
@@ -17,6 +18,11 @@ hostname $HOSTNAME
 ifconfig $LAN_IF inet $LAN_IP netmask $LAN_MASK up
 
 sysctl -w net.inet.ip.forwarding=1 >/dev/null
+
+# WAN: address, gateway and DNS servers by DHCP (see /etc/dhcpcd-hook)
+mkdir -p /var/chroot/dhcpcd /var/db/dhcpcd /var/run/dhcpcd
+ifconfig $WAN_IF up
+dhcpcd -b -j /tmp/dhcpcd.log $WAN_IF
 
 if npfctl reload /etc/npf.conf; then
 	npfctl start
@@ -30,3 +36,4 @@ spdnsd -f -a $LAN_IP -h $HOSTNAME=$LAN_IP -n $DOMAIN \
     -l /tmp/dhcpd.leases >>/tmp/spdnsd.log 2>&1 &
 
 echo "rc.router: LAN $LAN_IP on $LAN_IF, DHCP $DHCP_RANGE, DNS on $LAN_IP"
+echo "rc.router: WAN $WAN_IF by DHCP, NAT on; log in /tmp/wan.log"

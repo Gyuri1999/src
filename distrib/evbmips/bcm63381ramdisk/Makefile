@@ -19,7 +19,7 @@ CRUNCHBIN=	ramdiskbin
 LISTS=		${.CURDIR}/list
 MTREECONF=	${DISTRIBDIR}/common/mtree.common
 IMAGEDEPENDS=	${CRUNCHBIN} \
-		dot.profile rc.router npf.conf \
+		dot.profile rc.router npf.conf dhcpcd.conf dhcpcd-hook \
 		${NETBSDSRCDIR}/etc/group ${NETBSDSRCDIR}/etc/master.passwd
 
 MAKEDEVTARGETS=	std md0 ipty bpf npf

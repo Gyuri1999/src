@@ -1,0 +1,21 @@
+#!/bin/sh
+#	$NetBSD$
+#
+# dhcpcd hook: DNS servers from the WAN go to /etc/resolv.conf (read by
+# spdnsd), and npf is reloaded so NAT uses the new WAN address.
+
+case "$reason" in
+BOUND|RENEW|REBIND|REBOOT|STATIC)
+	: > /etc/resolv.conf.new
+	for ns in $new_domain_name_servers; do
+		echo "nameserver $ns" >> /etc/resolv.conf.new
+	done
+	mv /etc/resolv.conf.new /etc/resolv.conf
+	npfctl reload /etc/npf.conf
+	echo "$(date): $reason $interface $new_ip_address" \
+	    "router $new_routers dns $new_domain_name_servers" >> /tmp/wan.log
+	;;
+EXPIRE|FAIL|RELEASE|STOP|NOCARRIER)
+	echo "$(date): $reason $interface" >> /tmp/wan.log
+	;;
+esac
