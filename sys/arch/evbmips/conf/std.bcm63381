@@ -15,3 +15,6 @@ makeoptions	BOARDTYPE="bcm63381"
 makeoptions	CPUFLAGS="-march=mips32"
 
 include		"arch/evbmips/conf/files.bcm63381"
+
+# CP0 Count/Compare timer on IP7, handled by mips3_clockintr()
+options 	MIPS3_ENABLE_CLOCK_INTR
