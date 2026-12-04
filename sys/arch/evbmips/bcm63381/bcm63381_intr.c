@@ -162,3 +162,38 @@ evbmips_intr_disestablish(void *cookie)
 
 	kmem_free(ih, sizeof(*ih));
 }
+
+#ifdef BCM63381_IRQDEBUG
+/*
+ * Bring-up aid, called from the clock interrupt (so it works even when
+ * soft interrupts do not): every 5 s print, with the polled console, what
+ * the interrupt system and the console UART are doing.
+ */
+void	bcm63381_irqdebug_tick(void);
+
+static u_int bcm_dbg_ticks, bcm_dbg_n;
+
+void
+bcm63381_irqdebug_tick(void)
+{
+	struct cpu_info * const ci = curcpu();
+	const uint32_t uart = BCM63381_UART0_BASE - BCM63381_IO_BASE;
+
+	if (++bcm_dbg_ticks < 5 * hz || bcm_dbg_n >= 24)
+		return;
+	bcm_dbg_ticks = 0;
+	bcm_dbg_n++;
+	printf("irqdbg: ticks %u nintr %" PRIu64 " uart %" PRIu64
+	    " stray %" PRIu64 " soft %#x stat %08x:%08x mask %08x:%08x"
+	    " uIR %08x uMCTL %08x cause %08x sr %08x\n",
+	    getticks(), ci->ci_data.cpu_nintr,
+	    bcm_irq_ev[BCM63381_IRQ_UART0].ev_count, bcm_stray_ev.ev_count,
+	    ci->ci_softints,
+	    BCM63381_REG(BCM63381_IRQ_STAT_HI),
+	    BCM63381_REG(BCM63381_IRQ_STAT_LO),
+	    BCM63381_REG(BCM63381_IRQ_MASK_HI(0)),
+	    BCM63381_REG(BCM63381_IRQ_MASK_LO(0)),
+	    BCM63381_REG(uart + UART_IR), BCM63381_REG(uart + UART_MCTL),
+	    mips_cp0_cause_read(), mips_cp0_status_read());
+}
+#endif

@@ -18,3 +18,7 @@ include		"arch/evbmips/conf/files.bcm63381"
 
 # CP0 Count/Compare timer on IP7, handled by mips3_clockintr()
 options 	MIPS3_ENABLE_CLOCK_INTR
+
+# BMIPS4350 uses the Cause SW0/SW1 bits as per-thread IPIs; run all soft
+# interrupt levels from SW0.
+options 	MIPS_SOFTINT_SW0_ONLY

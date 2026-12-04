@@ -17,3 +17,8 @@ options 	MEMORY_DISK_ROOT_SIZE=6144	# 3 MB, the size of ramdisk.fs
 makeoptions 	CPPFLAGS+="-DTRAP_SIGDEBUG"
 # The sigdebug() printfs use %lx for 32-bit registers; keep them as warnings.
 makeoptions 	CWARNFLAGS+="-Wno-error=format"
+
+# Bring-up: print interrupt/UART state every 5 s (bcm63381_intr.c).
+makeoptions 	CPPFLAGS+="-DBCM63381_IRQDEBUG"
+# Bring-up: console TX by polling instead of the TX FIFO interrupt.
+makeoptions 	CPPFLAGS+="-DBCMUART_POLLED_TX"

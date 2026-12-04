@@ -9,6 +9,8 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <sys/device.h>
 #include <sys/intr.h>
 
+#include <evbmips/bcm63381/bcm63381var.h>
+
 void
 cpu_configure(void)
 {
@@ -21,6 +23,7 @@ cpu_configure(void)
 
 	/* Interrupts on; the clock starts in initclocks(). */
 	spl0();
+
 }
 
 void

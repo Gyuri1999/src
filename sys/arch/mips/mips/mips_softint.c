@@ -72,8 +72,19 @@ softint_trigger(uintptr_t si)
 	 * Set the appropriate cause bit.  serial & net are 1 bit higher than
 	 * clock & bio.  This avoid a branch and is fast.
 	 */
+#ifdef MIPS_SOFTINT_SW0_ONLY
+	/*
+	 * Cores whose SW1 cause bit is not the current thread's (BMIPS43xx
+	 * use SW0/SW1 as per-thread IPIs): run every level from SW0.  The
+	 * SW0 handler processes all levels, so only the priority between
+	 * soft levels is lost.
+	 */
+	const uint32_t int_mask = MIPS_SOFT_INT_MASK_0;
+	__USE(si);
+#else
 	const uint32_t int_mask = MIPS_SOFT_INT_MASK_0
 	    << (((SOFTINT_NET_MASK | SOFTINT_SERIAL_MASK) >> si) & 1);
+#endif
 
 	/*
 	 * Use atomic_or since it's faster than splhigh/splx

@@ -517,7 +517,8 @@ static const struct pridtab cputab[] = {
 	 * pipeline clock.  Only thread 0 is used.
 	 */
 	{ MIPS_PRID_CID_BROADCOM, MIPS_BMIPS43XX, -1, -1, -1, 0,
-	  MIPS32_FLAGS | CPU_MIPS_DOUBLE_COUNT, 0, 0, "BMIPS4350"	},
+	  CPU_MIPS_R4K_MMU | CPU_MIPS_CAUSE_IV | CPU_MIPS_DOUBLE_COUNT,
+	  0, 0, "BMIPS4350"	},
 
 	{ MIPS_PRID_CID_ALCHEMY, MIPS_AU_REV1, -1, MIPS_AU1000, -1, 0,
 	  MIPS32_FLAGS | CPU_MIPS_NO_WAIT | CPU_MIPS_I_D_CACHE_COHERENT, 0, 0,

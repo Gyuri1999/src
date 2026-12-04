@@ -86,6 +86,12 @@ cpu_intr(int ppl, vaddr_t pc, uint32_t status)
 			/* call the common MIPS3 clock interrupt handler */
 			mips3_clockintr(&cf);
 			pending ^= MIPS_INT_MASK_5;
+#ifdef BCM63381_IRQDEBUG
+			{
+				extern void bcm63381_irqdebug_tick(void);
+				bcm63381_irqdebug_tick();
+			}
+#endif
 		}
 #endif
 

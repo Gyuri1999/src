@@ -344,11 +344,20 @@ bcmuart_start(struct tty *tp)
 	mutex_spin_enter(&sc->sc_lock);
 	sc->sc_tba = tp->t_outq.c_cf;
 	sc->sc_tbc = sc->sc_tlen = ndqb(&tp->t_outq, 0);
+#ifdef BCMUART_POLLED_TX
+	/* bring-up: send the block by polling, finish in the softint */
+	while (sc->sc_tbc > 0)
+		bcmuart_fill_tx(sc);
+	sc->sc_tx_done = true;
+	mutex_spin_exit(&sc->sc_lock);
+	softint_schedule(sc->sc_si);
+#else
 	sc->sc_tx_busy = true;
 	bcmuart_fill_tx(sc);
 	WR(sc->sc_va, UART_IR, UART_IR_MASK(UART_INT_RXFIFONE |
 	    UART_INT_TXFIFOEMT));
 	mutex_spin_exit(&sc->sc_lock);
+#endif
 out:
 	splx(s);
 }
