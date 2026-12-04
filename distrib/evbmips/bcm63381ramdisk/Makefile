@@ -8,7 +8,7 @@
 .include "${NETBSDSRCDIR}/distrib/common/Makefile.distrib"
 
 IMAGE=		ramdisk.fs
-IMAGESIZE=	4096k
+IMAGESIZE=	6144k
 MAKEFS_FLAGS+=	-f 15
 IMAGEENDIAN=	be
 
@@ -19,10 +19,10 @@ CRUNCHBIN=	ramdiskbin
 LISTS=		${.CURDIR}/list
 MTREECONF=	${DISTRIBDIR}/common/mtree.common
 IMAGEDEPENDS=	${CRUNCHBIN} \
-		dot.profile \
+		dot.profile rc.router npf.conf \
 		${NETBSDSRCDIR}/etc/group ${NETBSDSRCDIR}/etc/master.passwd
 
-MAKEDEVTARGETS=	std md0 ipty
+MAKEDEVTARGETS=	std md0 ipty bpf npf
 
 HACKSRC=	${DISTRIBDIR}/utils/libhack
 

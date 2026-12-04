@@ -56,6 +56,11 @@ PROG	usr/bin/wc
 
 PROG	usr/sbin/arp
 
+# router
+PROG	sbin/npfctl
+PROG	usr/sbin/spdhcpd
+PROG	usr/sbin/spdnsd
+
 SPECIAL	ifconfig	srcdir	distrib/utils/x_ifconfig
 SPECIAL	ping		srcdir	distrib/utils/x_ping
 SPECIAL	route		srcdir	distrib/utils/x_route
@@ -63,11 +68,16 @@ SPECIAL	vi		srcdir	external/bsd/nvi/usr.bin/nvi
 SPECIAL	grep		srcdir	usr.bin/grep
 SPECIAL	less		srcdir	external/bsd/less/bin/less
 SPECIAL	top		srcdir	external/bsd/top/bin
+SPECIAL	npfctl		srcdir	usr.sbin/npf/npfctl
+SPECIAL	spdhcpd		srcdir	distrib/evbmips/bcm63381ramdisk/spdhcpd
+SPECIAL	spdnsd		srcdir	distrib/evbmips/bcm63381ramdisk/spdnsd
 
-LIBS	libhack.o -ledit -lutil -lcurses -lterminfo -lkvm -lcrypt -ll -lm -lprop -lbz2 -llzma -lz
+LIBS	libhack.o -lnpf -lpcap -ly -ledit -lutil -lcurses -lterminfo -lkvm -lcrypt -ll -lm -lprop -lbz2 -llzma -lz
 
 ARGVLN	sh -sh
 
 COPY	${NETBSDSRCDIR}/etc/group		etc/group
 COPY	${NETBSDSRCDIR}/etc/master.passwd	etc/master.passwd
 COPY	${CURDIR}/dot.profile			.profile
+COPY	${CURDIR}/rc.router			etc/rc.router
+COPY	${CURDIR}/npf.conf			etc/npf.conf

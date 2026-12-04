@@ -1,0 +1,32 @@
+#!/bin/sh
+#	$NetBSD$
+#
+# Router services for the Speedport NetBSD image: LAN address, IP
+# forwarding, npf, DHCP server (spdhcpd) and DNS forwarder (spdnsd).
+# Run once at boot from /.profile.  Logs go to /tmp/*.log.
+
+LAN_IF=bcmeth0
+LAN_IP=192.168.1.1
+LAN_MASK=255.255.255.0
+DHCP_RANGE=192.168.1.100-192.168.1.199
+DHCP_LEASE=86400
+DOMAIN=lan
+HOSTNAME=speedport
+
+hostname $HOSTNAME
+ifconfig $LAN_IF inet $LAN_IP netmask $LAN_MASK up
+
+sysctl -w net.inet.ip.forwarding=1 >/dev/null
+
+if npfctl reload /etc/npf.conf; then
+	npfctl start
+else
+	echo 'rc.router: npf.conf has errors, firewall not started'
+fi
+
+spdhcpd -f -i $LAN_IF -r $DHCP_RANGE -t $DHCP_LEASE -d $LAN_IP -n $DOMAIN \
+    -l /tmp/dhcpd.leases >>/tmp/spdhcpd.log 2>&1 &
+spdnsd -f -a $LAN_IP -h $HOSTNAME=$LAN_IP -n $DOMAIN \
+    -l /tmp/dhcpd.leases >>/tmp/spdnsd.log 2>&1 &
+
+echo "rc.router: LAN $LAN_IP on $LAN_IF, DHCP $DHCP_RANGE, DNS on $LAN_IP"

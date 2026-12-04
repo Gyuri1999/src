@@ -42,5 +42,6 @@ bcmeth*		at mainbus?
 pseudo-device	loop		# network loopback
 pseudo-device	pty		# pseudo-terminals
 pseudo-device	bpfilter	# packet filter
+pseudo-device	npf		# NAT and firewall
 pseudo-device	clockctl	# user control of clock subsystem
 pseudo-device	ksyms		# /dev/ksyms
