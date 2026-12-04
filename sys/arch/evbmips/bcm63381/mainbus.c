@@ -14,6 +14,7 @@ __KERNEL_RCSID(0, "$NetBSD$");
 static int	mainbus_match(device_t, cfdata_t, void *);
 static void	mainbus_attach(device_t, device_t, void *);
 static int	mainbus_print(void *, const char *);
+static int	mainbus_submatch(device_t, cfdata_t, const int *, void *);
 
 CFATTACH_DECL_NEW(mainbus, 0, mainbus_match, mainbus_attach, NULL, NULL);
 
@@ -52,8 +53,23 @@ mainbus_attach(device_t parent, device_t self, void *aux)
 		maa.ma_irq = md->md_irq;
 		maa.ma_iot = &bcp->bc_memt;
 		maa.ma_dmat = &bcp->bc_dmat;
-		config_found(self, &maa, mainbus_print, CFARGS_NONE);
+		config_found(self, &maa, mainbus_print,
+		    CFARGS(.submatch = mainbus_submatch));
 	}
+}
+
+/*
+ * Each table entry is for the driver of that name only (the generic
+ * evbmips cpu_match() accepts anything).
+ */
+static int
+mainbus_submatch(device_t parent, cfdata_t cf, const int *ldesc, void *aux)
+{
+	struct mainbus_attach_args * const maa = aux;
+
+	if (strcmp(maa->ma_name, cf->cf_name) != 0)
+		return 0;
+	return config_match(parent, cf, aux);
 }
 
 static int
