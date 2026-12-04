@@ -1,0 +1,17 @@
+# $NetBSD$
+#
+# Standard options for Broadcom BCM63381 boards (BMIPS4350, MIPS32 R1,
+# big-endian).
+
+machine evbmips mips
+include		"conf/std"	# MI standard options
+
+options		MIPS32
+options		EXEC_ELF32	# exec ELF32 binaries
+options		EXEC_SCRIPT	# exec #! scripts
+
+makeoptions	DEFTEXTADDR="0x80010000"
+makeoptions	BOARDTYPE="bcm63381"
+makeoptions	CPUFLAGS="-march=mips32"
+
+include		"arch/evbmips/conf/files.bcm63381"

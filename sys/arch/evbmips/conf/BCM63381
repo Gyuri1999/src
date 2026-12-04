@@ -1,0 +1,45 @@
+# $NetBSD$
+#
+# BCM63381 -- Broadcom BCM63381 ADSL routers (ZTE / OTE Speedport Entry 2i).
+# First-light configuration: serial console only, thread 0 only.
+
+include 	"arch/evbmips/conf/std.bcm63381"
+
+#ident 		"BCM63381-$Revision$"
+
+maxusers	8
+
+options 	NOFPU		# BMIPS4350 has no FPU
+options 	FPEMUL		# emulate FPU insn
+
+options 	HZ=100
+options 	MSGBUFSIZE=16384
+
+# Debugging
+options 	DIAGNOSTIC	# extra kernel sanity checking
+options 	DDB		# kernel dynamic debugger
+options 	DDB_HISTORY_SIZE=100
+
+# File systems
+file-system	FFS		# Berkeley Fast Filesystem
+file-system	MFS		# memory-based filesystem
+file-system	KERNFS		# kernel data-structure filesystem
+file-system	PROCFS		# /proc
+file-system	TMPFS		# efficient memory file system
+file-system	PTYFS		# /dev/pts/N support
+
+# Networking
+options 	INET		# Internet protocols
+options 	INET6		# IPV6
+
+config		netbsd		root on ? type ?
+
+mainbus0 	at root
+cpu* 		at mainbus?
+bcmuart*	at mainbus?
+
+pseudo-device	loop		# network loopback
+pseudo-device	pty		# pseudo-terminals
+pseudo-device	bpfilter	# packet filter
+pseudo-device	clockctl	# user control of clock subsystem
+pseudo-device	ksyms		# /dev/ksyms

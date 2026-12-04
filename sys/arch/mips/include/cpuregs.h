@@ -1031,6 +1031,7 @@
  * CPU processor revision IDs for company ID == 2 (Broadcom)
  */
 #define	MIPS_BCM3302	0x90	/* MIPS 4KEc_R2-like?		ISA 32  Rel 2 */
+#define	MIPS_BMIPS43XX	0xa0	/* Broadcom BMIPS4350/4380 (2 TP) ISA 32  Rel 1 */
 
 /*
  * Alchemy (company ID 3) use the processor ID field to denote the CPU core

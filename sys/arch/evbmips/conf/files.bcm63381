@@ -1,0 +1,30 @@
+#	$NetBSD$
+
+file	arch/evbmips/bcm63381/autoconf.c
+file	arch/evbmips/bcm63381/machdep.c
+file	arch/evbmips/bcm63381/bcm63381_bus.c
+file	arch/evbmips/bcm63381/bcm63381_dma.c
+file	arch/evbmips/bcm63381/bcm63381_intr.c
+
+file	arch/evbmips/evbmips/interrupt.c
+
+file	arch/mips/mips/bus_dma.c
+file	arch/mips/mips/mips3_clock.c
+file	arch/mips/mips/mips3_clockintr.c
+
+# System bus
+device	mainbus {}
+attach	mainbus at root
+file	arch/evbmips/bcm63381/mainbus.c		mainbus
+
+device	cpu
+attach	cpu at mainbus
+file	arch/evbmips/evbmips/cpu.c		cpu
+
+# On-chip BCM63xx UART
+device	bcmuart: tty
+attach	bcmuart at mainbus
+file	arch/evbmips/bcm63381/bcmuart.c		bcmuart
+
+# Memory disk
+file	dev/md_root.c				memory_disk_hooks

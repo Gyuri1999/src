@@ -511,6 +511,14 @@ static const struct pridtab cputab[] = {
 	{ MIPS_PRID_CID_BROADCOM, MIPS_BCM3302, -1, -1, -1, 0,
 	  MIPS32_FLAGS | CPU_MIPS_DOUBLE_COUNT, 0, 0, "BCM3302"	},
 
+	/*
+	 * BMIPS4350 (e.g. BCM63381): MIPS32 R1 core with two hardware
+	 * threads sharing the L1 caches.  CP0 Count runs at half the
+	 * pipeline clock.  Only thread 0 is used.
+	 */
+	{ MIPS_PRID_CID_BROADCOM, MIPS_BMIPS43XX, -1, -1, -1, 0,
+	  MIPS32_FLAGS | CPU_MIPS_DOUBLE_COUNT, 0, 0, "BMIPS4350"	},
+
 	{ MIPS_PRID_CID_ALCHEMY, MIPS_AU_REV1, -1, MIPS_AU1000, -1, 0,
 	  MIPS32_FLAGS | CPU_MIPS_NO_WAIT | CPU_MIPS_I_D_CACHE_COHERENT, 0, 0,
 						"Au1000 (Rev 1 core)"	},
