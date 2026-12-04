@@ -10,8 +10,10 @@ pseudo-device	md				# memory disk device
 options 	MEMORY_DISK_HOOKS
 options 	MEMORY_DISK_IS_ROOT		# force root on memory disk
 options 	MEMORY_DISK_SERVER=0		# no userspace memory disk
-options 	MEMORY_DISK_ROOT_SIZE=16384	# 8 MB
+options 	MEMORY_DISK_ROOT_SIZE=6144	# 3 MB, the size of ramdisk.fs
 
 # Print pc, address, cause and registers for every user-mode fault that
 # becomes a signal (sigdebug() in mips/trap.c).  Bring-up aid.
 makeoptions 	CPPFLAGS+="-DTRAP_SIGDEBUG"
+# The sigdebug() printfs use %lx for 32-bit registers; keep them as warnings.
+makeoptions 	CWARNFLAGS+="-Wno-error=format"

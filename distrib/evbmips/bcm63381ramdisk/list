@@ -1,0 +1,41 @@
+#	$NetBSD$
+
+SRCDIRS	bin sbin usr.bin usr.sbin
+
+PROG	bin/cat
+PROG	bin/chmod
+PROG	bin/cp
+PROG	bin/date
+PROG	bin/dd
+PROG	bin/df
+PROG	bin/ln
+PROG	bin/ls
+PROG	bin/mkdir
+PROG	bin/mv
+PROG	bin/ps
+PROG	bin/pwd
+PROG	bin/rm
+PROG	bin/kill
+PROG	bin/sleep
+PROG	bin/sh
+PROG	bin/stty
+PROG	bin/sync
+PROG	sbin/dmesg
+PROG	sbin/ifconfig
+PROG	sbin/init
+PROG	sbin/mknod
+PROG	sbin/mount
+PROG	sbin/mount_ffs
+PROG	sbin/mount_kernfs
+PROG	sbin/newfs	sbin/mount_mfs
+PROG	sbin/reboot	sbin/halt
+PROG	sbin/sysctl
+PROG	sbin/umount
+
+LIBS	libhack.o -ledit -lutil -lcurses -lterminfo -lkvm -lcrypt -ll -lm -lprop
+
+ARGVLN	sh -sh
+
+COPY	${NETBSDSRCDIR}/etc/group		etc/group
+COPY	${NETBSDSRCDIR}/etc/master.passwd	etc/master.passwd
+COPY	${CURDIR}/dot.profile			.profile
