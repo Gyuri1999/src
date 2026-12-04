@@ -81,7 +81,6 @@ ARGVLN	sh -sh
 COPY	${NETBSDSRCDIR}/etc/group		etc/group
 COPY	${NETBSDSRCDIR}/etc/master.passwd	etc/master.passwd
 COPY	${NETBSDSRCDIR}/etc/protocols		etc/protocols
-COPY	${NETBSDSRCDIR}/etc/services		etc/services
 COPY	${CURDIR}/dot.profile			.profile
 COPY	${CURDIR}/rc.router			etc/rc.router
 COPY	${CURDIR}/npf.conf			etc/npf.conf
