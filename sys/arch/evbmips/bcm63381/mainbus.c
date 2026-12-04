@@ -27,6 +27,7 @@ static const struct mainbusdev {
 } mainbusdevs[] = {
 	{ "cpu",	0,			-1			},
 	{ "bcmuart",	BCM63381_UART0_BASE,	BCM63381_IRQ_UART0	},
+	{ "bcmeth",	0x10088000,		15			},
 	{ NULL,		0,			-1			}
 };
 

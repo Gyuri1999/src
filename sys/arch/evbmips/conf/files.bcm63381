@@ -26,5 +26,10 @@ device	bcmuart: tty
 attach	bcmuart at mainbus
 file	arch/evbmips/bcm63381/bcmuart.c		bcmuart
 
+# Integrated switch and its iuDMA
+device	bcmeth: ether, ifnet, arp
+attach	bcmeth at mainbus
+file	arch/evbmips/bcm63381/bcmeth.c		bcmeth
+
 # Memory disk
 file	dev/md_root.c				memory_disk_hooks

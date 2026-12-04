@@ -22,6 +22,8 @@ if [ "X${DONEPROFILE}" = "X" ]; then
 	mount -t kernfs /kern /kern
 	mount -t tmpfs tmpfs /tmp
 	hostname speedport
+	# LAN: same address as the stock firmware
+	ifconfig bcmeth0 inet 192.168.1.1 netmask 255.255.255.0 up
 
 	echo ''
 	echo 'NetBSD on the ZTE / OTE Speedport Entry 2i (Broadcom BCM63381, BMIPS4350)'

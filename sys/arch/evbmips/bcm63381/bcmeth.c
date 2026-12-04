@@ -1,0 +1,653 @@
+/*	$NetBSD$	*/
+
+/*
+ * Ethernet for the Broadcom BCM63381: the integrated Robo switch (four
+ * internal 10/100 PHYs, CPU on the IMP port) and its iuDMA engine.
+ *
+ * The four LAN ports are bridged by the switch itself; the CPU is one
+ * more port, so this driver shows one interface, bcmeth0.  Frames are
+ * copied to and from fixed DMA buffers (no mbuf mapping): simple, and the
+ * IP header lands 4-byte aligned.
+ *
+ * The register sequences follow the vendor driver of the ZTE firmware
+ * (bcm_enet.ko for Linux 3.4: robosw_init, bcmeapi_ethsw_init_hw, the RX/TX
+ * channel set-up and ethsw_phy_rw_reg), read from its disassembly; the
+ * register layout is from the BCM63381 GPL headers (63381_map_part.h).
+ */
+
+#include <sys/cdefs.h>
+__KERNEL_RCSID(0, "$NetBSD$");
+
+#include <sys/param.h>
+#include <sys/systm.h>
+#include <sys/bus.h>
+#include <sys/callout.h>
+#include <sys/device.h>
+#include <sys/intr.h>
+#include <sys/kernel.h>
+#include <sys/mbuf.h>
+#include <sys/socket.h>
+#include <sys/sockio.h>
+
+#include <net/if.h>
+#include <net/if_dl.h>
+#include <net/if_ether.h>
+#include <net/if_media.h>
+#include <net/bpf.h>
+
+#include <mips/cpuregs.h>
+
+#include <evbmips/bcm63381/bcm63381reg.h>
+#include <evbmips/bcm63381/bcm63381var.h>
+
+/* Switch registers: base + (page << 8) + register, native big-endian. */
+#define	SW_BASE		0x10080000
+#define	SW_ADDR(pg, r)	MIPS_PHYS_TO_KSEG1(SW_BASE + ((pg) << 8) + (r))
+#define	SW8(pg, r)	(*(volatile uint8_t *)SW_ADDR(pg, r))
+#define	SW16(pg, r)	(*(volatile uint16_t *)SW_ADDR(pg, r))
+#define	SW32(pg, r)	(*(volatile uint32_t *)SW_ADDR(pg, r))
+
+#define	SW_PORT_CTRL(p)		(p)		/* page 0: RX/TX disable */
+#define	 PORT_CTRL_DISABLE	0x03
+#define	SW_IMP_CTRL		0x08		/* page 0 */
+#define	SW_MODE			0x0b		/* page 0 */
+#define	SW_PORT_OVERRIDE(p)	(0x58 + (p))	/* page 0 */
+#define	 OVR_ENABLE		0x40
+#define	 OVR_1000		0x08
+#define	 OVR_100		0x04
+#define	 OVR_FDX		0x02
+#define	 OVR_LINK		0x01
+#define	SW_MDIO_CTRL		0xb0		/* page 0, 32-bit */
+#define	 MDIO_WR		0x80000000
+#define	 MDIO_RD		0x40000000
+#define	 MDIO_PHY(a)		((uint32_t)(a) << 25)
+#define	 MDIO_REG(r)		((uint32_t)(r) << 20)
+#define	SW_MDIO_DATA		0xb4		/* page 0, 32-bit */
+
+/* MISC block: EPHY power and reset. */
+#define	MISC_ROBOSW_CTRL	0x5094
+#define	MISC_EPHY_PHYAD		0x5098
+#define	MISC_EPHY_PWR		0x509c
+#define	MISC_EPHY_RESET		0x50a0
+
+/* Switch iuDMA. */
+#define	DMA_BASE	0x10088000
+#define	DMAR(o)		(*(volatile uint32_t *)MIPS_PHYS_TO_KSEG1(DMA_BASE + (o)))
+#define	DMA_CTRL		0x000
+#define	 DMA_MASTER_EN		0x00000001
+#define	DMA_CH_RESET		0x034
+#define	DMA_CH_CFG(c)		(0x200 + (c) * 0x10)
+#define	 CH_ENABLE		0x00000001
+#define	DMA_CH_INTSTAT(c)	(0x204 + (c) * 0x10)
+#define	DMA_CH_INTMASK(c)	(0x208 + (c) * 0x10)
+#define	 CH_INT_BUFDONE		0x00000001
+#define	 CH_INT_DONE		0x00000002
+#define	 CH_INT_NODESC		0x00000004
+#define	DMA_CH_MAXBURST(c)	(0x20c + (c) * 0x10)
+#define	DMA_ST_BASE(c)		(0x400 + (c) * 0x10)
+#define	DMA_ST_STATE(c)		(0x404 + (c) * 0x10)
+#define	DMA_ST_LENSTAT(c)	(0x408 + (c) * 0x10)
+#define	DMA_ST_BUFPTR(c)	(0x40c + (c) * 0x10)
+
+#define	RX_CH		0
+#define	TX_CH		1
+#define	RX_IRQ		15	/* interrupt controller bit of RX DMA 0 */
+
+/* Descriptor: word 0 = length << 16 | status, word 1 = buffer address. */
+struct bcmeth_desc {
+	volatile uint32_t	d_ctl;
+	volatile uint32_t	d_addr;
+};
+#define	D_LEN(c)	(((c) >> 16) & 0x0fff)
+#define	D_OWN		0x8000
+#define	D_EOP		0x4000
+#define	D_SOP		0x2000
+#define	D_WRAP		0x1000
+#define	D_APPEND_CRC	0x0100
+
+#define	NRXDESC		64
+#define	NTXDESC		64
+#define	BUFSZ		2048
+#define	RXBUFLEN	1600		/* as the vendor driver */
+#define	NPORTS		4
+
+/* BMIPS read-ahead cache: flush after DMA into memory. */
+#define	BMIPS_RAC_CR0	(*(volatile uint32_t *)0xff400000)
+#define	 RAC_FLH		0x00000100
+
+struct bcmeth_softc {
+	device_t		sc_dev;
+	struct ethercom		sc_ec;
+	struct ifmedia		sc_media;
+	bus_dma_tag_t		sc_dmat;
+
+	bus_dmamap_t		sc_dmap;	/* buffers */
+	bus_dma_segment_t	sc_dseg, sc_bseg;
+	struct bcmeth_desc	*sc_rxd, *sc_txd;	/* uncached */
+	paddr_t			sc_rxd_pa, sc_txd_pa;
+	uint8_t			*sc_buf;	/* cached */
+	paddr_t			sc_buf_pa;
+
+	u_int			sc_rxidx;
+	u_int			sc_txprod, sc_txcons, sc_txcnt;
+
+	int			sc_phybase;
+	uint8_t			sc_link[NPORTS];
+	struct callout		sc_tick;
+	void			*sc_ih;
+	bool			sc_rac;
+};
+
+#define	RXBUF(sc, i)	((sc)->sc_buf + (i) * BUFSZ)
+#define	TXBUF(sc, i)	((sc)->sc_buf + (NRXDESC + (i)) * BUFSZ)
+#define	RXBUF_PA(sc, i)	((sc)->sc_buf_pa + (i) * BUFSZ)
+#define	TXBUF_PA(sc, i)	((sc)->sc_buf_pa + (NRXDESC + (i)) * BUFSZ)
+#define	RXOFF(i)	((i) * BUFSZ)
+#define	TXOFF(i)	((NRXDESC + (i)) * BUFSZ)
+
+static int	bcmeth_match(device_t, cfdata_t, void *);
+static void	bcmeth_attach(device_t, device_t, void *);
+
+CFATTACH_DECL_NEW(bcmeth, sizeof(struct bcmeth_softc),
+    bcmeth_match, bcmeth_attach, NULL, NULL);
+
+static int	bcmeth_init(struct ifnet *);
+static void	bcmeth_stop(struct ifnet *, int);
+static void	bcmeth_start(struct ifnet *);
+static int	bcmeth_ioctl(struct ifnet *, u_long, void *);
+static int	bcmeth_intr(void *);
+static void	bcmeth_tick(void *);
+static int	bcmeth_mediachange(struct ifnet *);
+static void	bcmeth_mediastatus(struct ifnet *, struct ifmediareq *);
+
+static void
+bcmeth_rac_flush(struct bcmeth_softc *sc)
+{
+	uint32_t v;
+
+	if (!sc->sc_rac)
+		return;
+	v = BMIPS_RAC_CR0;
+	BMIPS_RAC_CR0 = v | RAC_FLH;
+	(void)BMIPS_RAC_CR0;
+}
+
+/* MDIO, as ethsw_phy_rw_reg(): clear, command, wait, data. */
+static uint16_t
+bcmeth_mdio_read(int phy, int reg)
+{
+
+	SW32(0, SW_MDIO_CTRL) = 0;
+	SW32(0, SW_MDIO_CTRL) = MDIO_RD | MDIO_PHY(phy) | MDIO_REG(reg);
+	DELAY(500);
+	return SW32(0, SW_MDIO_DATA) & 0xffff;
+}
+
+static void
+bcmeth_mdio_write(int phy, int reg, uint16_t val)
+{
+
+	SW32(0, SW_MDIO_CTRL) = 0;
+	SW32(0, SW_MDIO_CTRL) = MDIO_WR | MDIO_PHY(phy) | MDIO_REG(reg) | val;
+	DELAY(500);
+}
+
+/* robosw_init(): EPHY power-up and reset, ports off. */
+static void
+bcmeth_robosw_init(struct bcmeth_softc *sc)
+{
+	int p;
+
+	BCM63381_REG(MISC_ROBOSW_CTRL) |= 0x9000;
+	if (BCM63381_REG(0x208) & 1)
+		BCM63381_REG(0x208) &= ~1U;
+
+	BCM63381_REG(MISC_EPHY_RESET) |= 0x10;
+	DELAY(10000);
+	BCM63381_REG(MISC_EPHY_RESET) &= ~0x10U;
+	DELAY(10000);
+	BCM63381_REG(MISC_EPHY_RESET) |= 0x1f;
+	DELAY(10000);
+	BCM63381_REG(MISC_EPHY_RESET) = 0;
+	DELAY(10000);
+	BCM63381_REG(MISC_EPHY_PWR) = 0x00318c60;
+	DELAY(10000);
+	BCM63381_REG(MISC_EPHY_PWR) = 0;
+	DELAY(10000);
+	BCM63381_REG(MISC_EPHY_RESET) |= 0x10;
+	DELAY(10000);
+	BCM63381_REG(MISC_EPHY_RESET) = 0;
+	DELAY(20000);
+
+	sc->sc_phybase = BCM63381_REG(MISC_EPHY_PHYAD) & 0x1f;
+
+	for (p = 0; p <= 4; p++)
+		SW8(0, SW_PORT_CTRL(p)) = PORT_CTRL_DISABLE;
+}
+
+/* bcmeapi_ethsw_init_hw(), without the WAN/EEE/QoS-table parts. */
+static void
+bcmeth_switch_init(struct bcmeth_softc *sc)
+{
+	static const uint16_t fc[6] = { 29, 45, 61, 160, 208, 255 };
+	int p, r, i;
+
+	for (p = 0; p < 8; p++)
+		SW8(0, SW_PORT_CTRL(p)) = p < NPORTS ? 0 : PORT_CTRL_DISABLE;
+	SW8(0, SW_IMP_CTRL) = 0;
+
+	SW8(0, 0x64) |= 0x80;
+	SW8(0, 0x64) |= 0x01;
+	SW8(0, SW_MODE) |= 0x03;		/* forwarding, managed */
+	SW8(0, SW_IMP_CTRL) = 0xbc;		/* IMP: RX uc/mc/bc */
+	SW8(2, 0x00) = 0x8a;			/* global mgmt: IMP on */
+	SW32(0, 0xa8) |= 0x200;			/* iudma_ctrl */
+	SW8(0x34, 0x07) = 0;
+	SW8(0x30, 0x80) = 0x14;
+	SW16(0x30, 0x02) = 0;
+
+	SW16(0x0a, 0x0e) = 31;			/* flow control */
+	for (r = 0x10; r < 0x18; r += 2)
+		for (i = 0; i < 6; i++)
+			SW16(0x0a, r + 8 * i) = fc[i];
+
+	SW8(0, 0x21) = 0xc1;			/* port forward control */
+	SW16(0, 0x32) = 0x100;
+	SW16(0, 0x34) = 0x100;
+	SW16(0, 0x36) = 0x100;
+	SW32(0, 0xac) = 0x688;			/* rxfilt_ctrl */
+	SW32(0, 0x28) = 0x00800100;
+	SW8(0, 0x88) = 2;			/* fast aging */
+	SW16(0x40, 0x08) = 0x800;
+
+	/* restart autonegotiation on the four PHYs */
+	for (p = 0; p < NPORTS; p++)
+		bcmeth_mdio_write(sc->sc_phybase + p, 0, 0x1200);
+}
+
+static int
+bcmeth_match(device_t parent, cfdata_t cf, void *aux)
+{
+	struct mainbus_attach_args * const maa = aux;
+
+	return strcmp(maa->ma_name, cf->cf_name) == 0;
+}
+
+static void
+bcmeth_attach(device_t parent, device_t self, void *aux)
+{
+	struct bcmeth_softc * const sc = device_private(self);
+	struct mainbus_attach_args * const maa = aux;
+	struct ifnet * const ifp = &sc->sc_ec.ec_if;
+	/* locally administered; the vendor MAC lives in the CFE NVRAM */
+	uint8_t enaddr[ETHER_ADDR_LEN] = { 0x02, 0x63, 0x38, 0x10, 0x00, 0x01 };
+	const size_t dsize = (NRXDESC + NTXDESC) * sizeof(struct bcmeth_desc);
+	const size_t bsize = (NRXDESC + NTXDESC) * BUFSZ;
+	void *kva;
+	int rseg, error;
+
+	sc->sc_dev = self;
+	sc->sc_dmat = maa->ma_dmat;
+
+	aprint_naive("\n");
+	aprint_normal(": BCM63381 switch, iuDMA\n");
+
+	/* descriptors, uncached */
+	if ((error = bus_dmamem_alloc(sc->sc_dmat, dsize, PAGE_SIZE, 0,
+	    &sc->sc_dseg, 1, &rseg, BUS_DMA_NOWAIT)) != 0 ||
+	    (error = bus_dmamem_map(sc->sc_dmat, &sc->sc_dseg, 1, dsize,
+	    &kva, BUS_DMA_NOWAIT | BUS_DMA_COHERENT)) != 0) {
+		aprint_error_dev(self, "descriptor memory: %d\n", error);
+		return;
+	}
+	memset(kva, 0, dsize);
+	sc->sc_rxd = kva;
+	sc->sc_txd = sc->sc_rxd + NRXDESC;
+	sc->sc_rxd_pa = sc->sc_dseg.ds_addr;
+	sc->sc_txd_pa = sc->sc_rxd_pa + NRXDESC * sizeof(struct bcmeth_desc);
+
+	/* buffers, cached, synced with bus_dmamap_sync() */
+	if ((error = bus_dmamem_alloc(sc->sc_dmat, bsize, PAGE_SIZE, 0,
+	    &sc->sc_bseg, 1, &rseg, BUS_DMA_NOWAIT)) != 0 ||
+	    (error = bus_dmamem_map(sc->sc_dmat, &sc->sc_bseg, 1, bsize,
+	    &kva, BUS_DMA_NOWAIT)) != 0 ||
+	    (error = bus_dmamap_create(sc->sc_dmat, bsize, 1, bsize, 0,
+	    BUS_DMA_NOWAIT, &sc->sc_dmap)) != 0 ||
+	    (error = bus_dmamap_load(sc->sc_dmat, sc->sc_dmap, kva, bsize,
+	    NULL, BUS_DMA_NOWAIT)) != 0) {
+		aprint_error_dev(self, "buffer memory: %d\n", error);
+		return;
+	}
+	sc->sc_buf = kva;
+	sc->sc_buf_pa = sc->sc_dmap->dm_segs[0].ds_addr;
+
+	sc->sc_rac = true;
+	aprint_normal_dev(self, "RAC_CR0 %08x\n", BMIPS_RAC_CR0);
+
+	bcmeth_robosw_init(sc);
+	bcmeth_switch_init(sc);
+	aprint_normal_dev(self, "PHYs at MDIO %d..%d, address %s\n",
+	    sc->sc_phybase, sc->sc_phybase + NPORTS - 1,
+	    ether_sprintf(enaddr));
+
+	callout_init(&sc->sc_tick, 0);
+	callout_setfunc(&sc->sc_tick, bcmeth_tick, sc);
+
+	strlcpy(ifp->if_xname, device_xname(self), IFNAMSIZ);
+	ifp->if_softc = sc;
+	ifp->if_flags = IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST;
+	ifp->if_init = bcmeth_init;
+	ifp->if_stop = bcmeth_stop;
+	ifp->if_start = bcmeth_start;
+	ifp->if_ioctl = bcmeth_ioctl;
+	IFQ_SET_MAXLEN(&ifp->if_snd, NTXDESC);
+	IFQ_SET_READY(&ifp->if_snd);
+
+	sc->sc_ec.ec_ifmedia = &sc->sc_media;
+	ifmedia_init(&sc->sc_media, 0, bcmeth_mediachange,
+	    bcmeth_mediastatus);
+	ifmedia_add(&sc->sc_media, IFM_ETHER | IFM_AUTO, 0, NULL);
+	ifmedia_set(&sc->sc_media, IFM_ETHER | IFM_AUTO);
+
+	if_attach(ifp);
+	if_deferred_start_init(ifp, NULL);
+	ether_ifattach(ifp, enaddr);
+
+	sc->sc_ih = evbmips_intr_establish(RX_IRQ, bcmeth_intr, sc);
+	if (sc->sc_ih == NULL)
+		aprint_error_dev(self, "cannot establish interrupt\n");
+
+	/* poll the links from now on, even before the interface is up */
+	callout_schedule(&sc->sc_tick, hz);
+}
+
+static void
+bcmeth_dma_stop(void)
+{
+
+	DMAR(DMA_CH_CFG(RX_CH)) = 0;
+	DMAR(DMA_CH_CFG(TX_CH)) = 0;
+	DMAR(DMA_CH_INTMASK(RX_CH)) = 0;
+	DMAR(DMA_CH_INTMASK(TX_CH)) = 0;
+	DMAR(DMA_CH_RESET) = (1U << RX_CH) | (1U << TX_CH);
+	DMAR(DMA_CH_RESET) = 0;
+}
+
+static int
+bcmeth_init(struct ifnet *ifp)
+{
+	struct bcmeth_softc * const sc = ifp->if_softc;
+	u_int i, c;
+
+	bcmeth_stop(ifp, 0);
+
+	for (c = RX_CH; c <= TX_CH; c++) {
+		DMAR(DMA_ST_BASE(c)) = 0;
+		DMAR(DMA_ST_STATE(c)) = 0;
+		DMAR(DMA_ST_LENSTAT(c)) = 0;
+		DMAR(DMA_ST_BUFPTR(c)) = 0;
+		DMAR(DMA_CH_CFG(c)) = 0;
+		DMAR(DMA_CH_MAXBURST(c)) = 8;
+		DMAR(DMA_CH_INTMASK(c)) = 0;
+		DMAR(DMA_CH_INTSTAT(c)) = 7;
+	}
+
+	bus_dmamap_sync(sc->sc_dmat, sc->sc_dmap, 0, NRXDESC * BUFSZ,
+	    BUS_DMASYNC_PREREAD);
+	for (i = 0; i < NRXDESC; i++) {
+		sc->sc_rxd[i].d_addr = RXBUF_PA(sc, i);
+		sc->sc_rxd[i].d_ctl = (RXBUFLEN << 16) | D_OWN |
+		    (i == NRXDESC - 1 ? D_WRAP : 0);
+	}
+	for (i = 0; i < NTXDESC; i++) {
+		sc->sc_txd[i].d_addr = 0;
+		sc->sc_txd[i].d_ctl = i == NTXDESC - 1 ? D_WRAP : 0;
+	}
+	sc->sc_rxidx = 0;
+	sc->sc_txprod = sc->sc_txcons = sc->sc_txcnt = 0;
+
+	DMAR(DMA_ST_BASE(RX_CH)) = sc->sc_rxd_pa;
+	DMAR(DMA_ST_BASE(TX_CH)) = sc->sc_txd_pa;
+	DMAR(DMA_CTRL) |= DMA_MASTER_EN;
+	DMAR(DMA_CH_INTMASK(RX_CH)) = CH_INT_BUFDONE | CH_INT_DONE;
+	DMAR(DMA_CH_CFG(RX_CH)) = CH_ENABLE;
+
+	ifp->if_flags |= IFF_RUNNING;
+	return 0;
+}
+
+static void
+bcmeth_stop(struct ifnet *ifp, int disable)
+{
+
+	bcmeth_dma_stop();
+	ifp->if_flags &= ~IFF_RUNNING;
+}
+
+static void
+bcmeth_txeof(struct bcmeth_softc *sc)
+{
+	struct ifnet * const ifp = &sc->sc_ec.ec_if;
+
+	while (sc->sc_txcnt > 0 &&
+	    (sc->sc_txd[sc->sc_txcons].d_ctl & D_OWN) == 0) {
+		sc->sc_txcons = (sc->sc_txcons + 1) % NTXDESC;
+		sc->sc_txcnt--;
+		if_statinc(ifp, if_opackets);
+	}
+}
+
+static void
+bcmeth_start(struct ifnet *ifp)
+{
+	struct bcmeth_softc * const sc = ifp->if_softc;
+	struct mbuf *m;
+	u_int idx, len;
+	int s;
+
+	if ((ifp->if_flags & IFF_RUNNING) == 0)
+		return;
+
+	s = splnet();
+	bcmeth_txeof(sc);
+	while (sc->sc_txcnt < NTXDESC - 1) {
+		IFQ_DEQUEUE(&ifp->if_snd, m);
+		if (m == NULL)
+			break;
+		len = m->m_pkthdr.len;
+		if (len > ETHER_MAX_LEN - ETHER_CRC_LEN) {
+			if_statinc(ifp, if_oerrors);
+			m_freem(m);
+			continue;
+		}
+		idx = sc->sc_txprod;
+		m_copydata(m, 0, len, TXBUF(sc, idx));
+		if (len < ETHER_MIN_LEN - ETHER_CRC_LEN) {
+			memset(TXBUF(sc, idx) + len, 0,
+			    ETHER_MIN_LEN - ETHER_CRC_LEN - len);
+			len = ETHER_MIN_LEN - ETHER_CRC_LEN;
+		}
+		bpf_mtap(ifp, m, BPF_D_OUT);
+		m_freem(m);
+
+		bus_dmamap_sync(sc->sc_dmat, sc->sc_dmap, TXOFF(idx), len,
+		    BUS_DMASYNC_PREWRITE);
+		sc->sc_txd[idx].d_addr = TXBUF_PA(sc, idx);
+		sc->sc_txd[idx].d_ctl = (len << 16) | D_OWN | D_SOP | D_EOP |
+		    D_APPEND_CRC | (idx == NTXDESC - 1 ? D_WRAP : 0);
+		sc->sc_txprod = (idx + 1) % NTXDESC;
+		sc->sc_txcnt++;
+		DMAR(DMA_CH_CFG(TX_CH)) = CH_ENABLE;
+	}
+	splx(s);
+}
+
+static void
+bcmeth_rxeof(struct bcmeth_softc *sc)
+{
+	struct ifnet * const ifp = &sc->sc_ec.ec_if;
+	struct bcmeth_desc *d;
+	struct mbuf *m;
+	uint32_t ctl;
+	u_int idx, len;
+	uint8_t *buf;
+	bool flushed = false;
+
+	for (;;) {
+		idx = sc->sc_rxidx;
+		d = &sc->sc_rxd[idx];
+		ctl = d->d_ctl;
+		if (ctl & D_OWN)
+			break;
+
+		if (!flushed) {
+			bcmeth_rac_flush(sc);
+			flushed = true;
+		}
+		bus_dmamap_sync(sc->sc_dmat, sc->sc_dmap, RXOFF(idx), BUFSZ,
+		    BUS_DMASYNC_POSTREAD);
+		len = D_LEN(ctl);
+		buf = RXBUF(sc, idx);
+
+		if ((ctl & (D_SOP | D_EOP)) != (D_SOP | D_EOP) ||
+		    len < ETHER_HDR_LEN + ETHER_CRC_LEN ||
+		    len > RXBUFLEN) {
+			if_statinc(ifp, if_ierrors);
+			goto next;
+		}
+		len -= ETHER_CRC_LEN;
+
+		MGETHDR(m, M_DONTWAIT, MT_DATA);
+		if (m != NULL && len + ETHER_ALIGN > MHLEN) {
+			MCLGET(m, M_DONTWAIT);
+			if ((m->m_flags & M_EXT) == 0) {
+				m_freem(m);
+				m = NULL;
+			}
+		}
+		if (m == NULL) {
+			if_statinc(ifp, if_ierrors);
+			goto next;
+		}
+		m->m_data += ETHER_ALIGN;
+		memcpy(mtod(m, void *), buf, len);
+		m->m_len = m->m_pkthdr.len = len;
+		m_set_rcvif(m, ifp);
+		if_percpuq_enqueue(ifp->if_percpuq, m);
+next:
+		bus_dmamap_sync(sc->sc_dmat, sc->sc_dmap, RXOFF(idx), BUFSZ,
+		    BUS_DMASYNC_PREREAD);
+		d->d_ctl = (RXBUFLEN << 16) | D_OWN |
+		    (idx == NRXDESC - 1 ? D_WRAP : 0);
+		sc->sc_rxidx = (idx + 1) % NRXDESC;
+	}
+	/* restart the channel if it ran out of descriptors */
+	DMAR(DMA_CH_CFG(RX_CH)) = CH_ENABLE;
+}
+
+static int
+bcmeth_intr(void *arg)
+{
+	struct bcmeth_softc * const sc = arg;
+	struct ifnet * const ifp = &sc->sc_ec.ec_if;
+	uint32_t st;
+
+	st = DMAR(DMA_CH_INTSTAT(RX_CH));
+	DMAR(DMA_CH_INTSTAT(RX_CH)) = st;
+	if ((ifp->if_flags & IFF_RUNNING) == 0)
+		return 1;
+	bcmeth_rxeof(sc);
+	bcmeth_txeof(sc);
+	if_schedule_deferred_start(ifp);
+	return 1;
+}
+
+static void
+bcmeth_tick(void *arg)
+{
+	struct bcmeth_softc * const sc = arg;
+	struct ifnet * const ifp = &sc->sc_ec.ec_if;
+	uint16_t bmsr, lpa;
+	uint8_t ovr;
+	bool up, fdx, s100;
+	int p, phy, s, anyup = 0;
+
+	for (p = 0; p < NPORTS; p++) {
+		phy = sc->sc_phybase + p;
+		(void)bcmeth_mdio_read(phy, 1);		/* latched */
+		bmsr = bcmeth_mdio_read(phy, 1);
+		up = (bmsr & 0x0004) != 0;
+		anyup |= up;
+		if (up == (sc->sc_link[p] != 0))
+			continue;
+		if (up) {
+			lpa = bcmeth_mdio_read(phy, 4) &
+			    bcmeth_mdio_read(phy, 5);
+			s100 = (lpa & 0x0180) != 0;
+			fdx = (lpa & 0x0100) != 0 ||
+			    (!s100 && (lpa & 0x0040) != 0);
+			ovr = OVR_ENABLE | OVR_LINK | (fdx ? OVR_FDX : 0) |
+			    (s100 ? OVR_100 : 0);
+			SW8(0, SW_PORT_OVERRIDE(p)) = ovr;
+			sc->sc_link[p] = ovr;
+			aprint_normal_dev(sc->sc_dev,
+			    "port %d link up, %s %s duplex\n", p,
+			    s100 ? "100" : "10", fdx ? "full" : "half");
+		} else {
+			SW8(0, SW_PORT_OVERRIDE(p)) &= ~OVR_LINK;
+			sc->sc_link[p] = 0;
+			aprint_normal_dev(sc->sc_dev, "port %d link down\n", p);
+		}
+	}
+
+	s = splnet();
+	if (ifp->if_flags & IFF_RUNNING) {
+		/* catch frames if an interrupt went missing */
+		bcmeth_rxeof(sc);
+		bcmeth_txeof(sc);
+		if_schedule_deferred_start(ifp);
+	}
+	splx(s);
+	if_link_state_change(ifp, anyup ? LINK_STATE_UP : LINK_STATE_DOWN);
+
+	callout_schedule(&sc->sc_tick, hz);
+}
+
+static int
+bcmeth_ioctl(struct ifnet *ifp, u_long cmd, void *data)
+{
+	int s, error;
+
+	s = splnet();
+	error = ether_ioctl(ifp, cmd, data);
+	if (error == ENETRESET)
+		error = 0;	/* the switch forwards all multicast to us */
+	splx(s);
+	return error;
+}
+
+static int
+bcmeth_mediachange(struct ifnet *ifp)
+{
+
+	return 0;
+}
+
+static void
+bcmeth_mediastatus(struct ifnet *ifp, struct ifmediareq *ifmr)
+{
+	struct bcmeth_softc * const sc = ifp->if_softc;
+	int p;
+
+	ifmr->ifm_status = IFM_AVALID;
+	ifmr->ifm_active = IFM_ETHER;
+	for (p = 0; p < NPORTS; p++) {
+		if (sc->sc_link[p] == 0)
+			continue;
+		ifmr->ifm_status |= IFM_ACTIVE;
+		ifmr->ifm_active |=
+		    ((sc->sc_link[p] & OVR_100) ? IFM_100_TX : IFM_10_T) |
+		    ((sc->sc_link[p] & OVR_FDX) ? IFM_FDX : IFM_HDX);
+		break;
+	}
+}
