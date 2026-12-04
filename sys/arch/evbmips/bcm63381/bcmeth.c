@@ -141,7 +141,6 @@ struct bcmeth_softc {
 	void			*sc_ih;
 	bool			sc_rac;
 	bool			sc_dumped;
-	u_int			sc_rxlog;
 };
 
 #define	RXBUF(sc, i)	((sc)->sc_buf + (i) * BUFSZ)
@@ -529,15 +528,6 @@ bcmeth_rxeof(struct bcmeth_softc *sc)
 		    BUS_DMASYNC_POSTREAD);
 		len = D_LEN(ctl);
 		buf = RXBUF(sc, idx);
-		if (sc->sc_rxlog < 4) {
-			sc->sc_rxlog++;
-			printf("%s: rx[%u] %08x: %02x%02x%02x%02x%02x%02x "
-			    "%02x%02x%02x%02x%02x%02x %02x%02x %02x%02x\n",
-			    device_xname(sc->sc_dev), idx, ctl,
-			    buf[0], buf[1], buf[2], buf[3], buf[4], buf[5],
-			    buf[6], buf[7], buf[8], buf[9], buf[10], buf[11],
-			    buf[12], buf[13], buf[14], buf[15]);
-		}
 
 		if ((ctl & (D_SOP | D_EOP)) != (D_SOP | D_EOP) ||
 		    len < ETHER_HDR_LEN + ETHER_CRC_LEN ||
