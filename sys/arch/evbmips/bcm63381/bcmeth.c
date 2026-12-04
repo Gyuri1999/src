@@ -8,7 +8,7 @@
  * port-based VLANs into a LAN (bcmeth0: every port but the WAN port) and
  * a WAN (wan0: one port, hw.bcmeth0.wan_port, default 3; -1 = all LAN).
  * TX descriptors name the destination ports; RX descriptors carry the
- * source port in the status bits 3:0, which picks the interface.  Frames
+ * source port in the status bits 9:8, which picks the interface.  Frames
  * are copied to and from fixed DMA buffers (no mbuf mapping): simple, and
  * the IP header lands 4-byte aligned.
  *
@@ -112,7 +112,7 @@ struct bcmeth_desc {
 #define	D_BRCM_TAG	0x0200	/* TX: switch sends to the ports in bits 7:0 */
 #define	D_APPEND_CRC	0x0100
 #define	D_PORTMAP	0x00ff
-#define	D_RXPORT	0x000f	/* RX: source port */
+#define	D_RXPORT(c)	(((c) >> 8) & 0x3)	/* RX: source port, bits 9:8 */
 
 #define	NRXDESC		64
 #define	NTXDESC		64
@@ -655,7 +655,7 @@ bcmeth_rxeof(struct bcmeth_softc *sc)
 		bus_dmamap_sync(sc->sc_dmat, sc->sc_dmap, RXOFF(idx), BUFSZ,
 		    BUS_DMASYNC_POSTREAD);
 		len = D_LEN(ctl);
-		port = ctl & D_RXPORT;
+		port = D_RXPORT(ctl);
 		sc->sc_rxport[port]++;
 		sc->sc_rxhist[sc->sc_rxhidx].ctl = ctl;
 		memcpy(sc->sc_rxhist[sc->sc_rxhidx].b, RXBUF(sc, idx) + 6, 14);
