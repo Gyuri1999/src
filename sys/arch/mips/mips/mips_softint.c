@@ -65,6 +65,10 @@ softint_init_md(lwp_t *l, u_int si_level, uintptr_t *machdep)
 	ci->ci_softlwps[si_level] = l;
 }
 
+#ifdef MIPS_SOFTINT_ONE_BIT
+uint32_t mips_softint_bit = MIPS_SOFT_INT_MASK_0;
+#endif
+
 void
 softint_trigger(uintptr_t si)
 {
@@ -72,14 +76,16 @@ softint_trigger(uintptr_t si)
 	 * Set the appropriate cause bit.  serial & net are 1 bit higher than
 	 * clock & bio.  This avoid a branch and is fast.
 	 */
-#ifdef MIPS_SOFTINT_SW0_ONLY
+#ifdef MIPS_SOFTINT_ONE_BIT
 	/*
-	 * Cores whose SW1 cause bit is not the current thread's (BMIPS43xx
-	 * use SW0/SW1 as per-thread IPIs): run every level from SW0.  The
-	 * SW0 handler processes all levels, so only the priority between
-	 * soft levels is lost.
+	 * Cores where one of the Cause SW bits is not the current thread's
+	 * (BMIPS43xx use SW0/SW1 as per-thread IPIs): every level is raised
+	 * on the one bit that works, chosen by the board at boot, and that
+	 * bit's handler runs all levels.  Only the priority between soft
+	 * levels is lost; the board's ipl_sr_map masks both bits from
+	 * IPL_SOFTCLOCK up.
 	 */
-	const uint32_t int_mask = MIPS_SOFT_INT_MASK_0;
+	const uint32_t int_mask = mips_softint_bit;
 	__USE(si);
 #else
 	const uint32_t int_mask = MIPS_SOFT_INT_MASK_0
@@ -129,6 +135,12 @@ softint_process(uint32_t ipending)
 	    "%s: cpu%u (%p): ci_mtx_count (%d) != 0",
 	     __func__, cpu_index(ci), ci, ci->ci_mtx_count);
 
+#ifdef MIPS_SOFTINT_ONE_BIT
+	if (true) {
+		mask = SOFTINT_MASK_1 | SOFTINT_MASK_0;
+		ipending |= MIPS_SOFT_INT_MASK;
+	} else
+#endif
 	if (ipending & MIPS_SOFT_INT_MASK_0) {
 		/*
 		 * Since we run at splhigh, 

@@ -124,6 +124,28 @@ mach_init(u_long arg0, u_long arg1, u_long arg2, u_long arg3)
 	bcmuart_early_putc('2');
 
 	bcm63381_timers_init();
+
+	/*
+	 * On BMIPS4350 the Cause SW0/SW1 bits are the two threads' IPIs.
+	 * Find the one that this thread can raise on itself (it reads back)
+	 * and run all soft interrupts on it.  Interrupts are still off.
+	 */
+	{
+		const uint32_t c = mips_cp0_cause_read() & ~MIPS_SOFT_INT_MASK;
+		uint32_t r0, r1;
+
+		mips_cp0_cause_write(c | MIPS_SOFT_INT_MASK_0);
+		r0 = mips_cp0_cause_read();
+		mips_cp0_cause_write(c);
+		mips_cp0_cause_write(c | MIPS_SOFT_INT_MASK_1);
+		r1 = mips_cp0_cause_read();
+		mips_cp0_cause_write(c);
+		if ((r0 & MIPS_SOFT_INT_MASK_0) == 0 &&
+		    (r1 & MIPS_SOFT_INT_MASK_1) != 0)
+			mips_softint_bit = MIPS_SOFT_INT_MASK_1;
+		printf("BCM63381: Cause SW0 -> %08x, SW1 -> %08x: softints on SW%d\n",
+		    r0, r1, mips_softint_bit == MIPS_SOFT_INT_MASK_1);
+	}
 	bcmuart_early_putc('3');
 
 	uvm_md_init();

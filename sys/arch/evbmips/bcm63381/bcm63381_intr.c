@@ -51,7 +51,7 @@ static uint64_t bcm_mask;
 static const struct ipl_sr_map bcm63381_ipl_sr_map = {
     .sr_bits = {
 	[IPL_NONE] =		0,
-	[IPL_SOFTCLOCK] =	MIPS_SOFT_INT_MASK_0,
+	[IPL_SOFTCLOCK] =	MIPS_SOFT_INT_MASK,	/* one-bit softints */
 	[IPL_SOFTNET] =		MIPS_SOFT_INT_MASK,
 	[IPL_VM] =		MIPS_SOFT_INT_MASK
 				| MIPS_INT_MASK_0 | MIPS_INT_MASK_1

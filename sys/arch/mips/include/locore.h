@@ -381,6 +381,9 @@ void	mips_emul_sdr(uint32_t, struct trapframe *, uint32_t);
 
 uint32_t mips_cp0_cause_read(void);
 void	mips_cp0_cause_write(uint32_t);
+#ifdef MIPS_SOFTINT_ONE_BIT
+extern uint32_t mips_softint_bit;	/* Cause SW bit for all softints */
+#endif
 uint32_t mips_cp0_status_read(void);
 void	mips_cp0_status_write(uint32_t);
 

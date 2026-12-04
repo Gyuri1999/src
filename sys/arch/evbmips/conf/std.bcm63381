@@ -20,5 +20,5 @@ include		"arch/evbmips/conf/files.bcm63381"
 options 	MIPS3_ENABLE_CLOCK_INTR
 
 # BMIPS4350 uses the Cause SW0/SW1 bits as per-thread IPIs; run all soft
-# interrupt levels from SW0.
-options 	MIPS_SOFTINT_SW0_ONLY
+# interrupt levels from the one bit this thread can raise (machdep.c).
+options 	MIPS_SOFTINT_ONE_BIT
