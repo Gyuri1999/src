@@ -90,12 +90,6 @@ mach_init(u_long arg0, u_long arg1, u_long arg2, u_long arg3)
 	vaddr_t kernend;
 	extern char edata[], end[];
 
-	/*
-	 * Bring-up markers on the raw UART: K = kernel entered, then one
-	 * digit after each step, so a hang shows where it is.
-	 */
-	bcmuart_early_putc('K');
-
 	/* The vendor system may leave the watchdog running. */
 	BCM63381_REG(BCM63381_WDT_CTL) = BCM63381_WDT_STOP1;
 	BCM63381_REG(BCM63381_WDT_CTL) = BCM63381_WDT_STOP2;
@@ -112,7 +106,6 @@ mach_init(u_long arg0, u_long arg1, u_long arg2, u_long arg3)
 
 	kernend = mips_round_page(end);
 	memset(edata, 0, kernend - (vaddr_t)edata);
-	bcmuart_early_putc('1');
 
 	cn_tab = &early_console;
 	printf("\nNetBSD/evbmips on BCM63381: mach_init\n");
@@ -121,7 +114,6 @@ mach_init(u_long arg0, u_long arg1, u_long arg2, u_long arg3)
 
 	/* Exception vectors, cache and CPU-specific function vectors. */
 	mips_vector_init(NULL, false);
-	bcmuart_early_putc('2');
 
 	bcm63381_timers_init();
 
@@ -146,16 +138,13 @@ mach_init(u_long arg0, u_long arg1, u_long arg2, u_long arg3)
 		printf("BCM63381: Cause SW0 -> %08x, SW1 -> %08x: softints on SW%d\n",
 		    r0, r1, mips_softint_bit == MIPS_SOFT_INT_MASK_1);
 	}
-	bcmuart_early_putc('3');
 
 	uvm_md_init();
-	bcmuart_early_putc('4');
 
 	bcm63381_bus_mem_init(&bcp->bc_memt, bcp);
 	bcm63381_dma_init(bcp);
 
 	bcmuart_cnattach(BCM63381_UART0_BASE);
-	bcmuart_early_putc('5');
 
 	boothowto = RB_AUTOBOOT;
 #ifdef BCM63381_BOOT_SINGLE
@@ -177,11 +166,8 @@ mach_init(u_long arg0, u_long arg1, u_long arg2, u_long arg3)
 	    mem_clusters, mem_cluster_cnt, NULL, 0);
 
 	mips_init_msgbuf();
-	bcmuart_early_putc('6');
 	pmap_bootstrap();
-	bcmuart_early_putc('7');
 	mips_init_lwp0_uarea();
-	bcmuart_early_putc('8');
 
 	printf("BCM63381: %lu MHz CPU, CP0 count %lu Hz, %lu KB RAM\n",
 	    (u_long)curcpu()->ci_cpu_freq / 1000000,

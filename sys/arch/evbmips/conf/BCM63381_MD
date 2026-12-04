@@ -10,7 +10,7 @@ pseudo-device	md				# memory disk device
 options 	MEMORY_DISK_HOOKS
 options 	MEMORY_DISK_IS_ROOT		# force root on memory disk
 options 	MEMORY_DISK_SERVER=0		# no userspace memory disk
-options 	MEMORY_DISK_ROOT_SIZE=6144	# 3 MB, the size of ramdisk.fs
+options 	MEMORY_DISK_ROOT_SIZE=8192	# 4 MB, the size of ramdisk.fs
 
 # Print pc, address, cause and registers for every user-mode fault that
 # becomes a signal (sigdebug() in mips/trap.c).  Bring-up aid.
@@ -20,5 +20,3 @@ makeoptions 	CWARNFLAGS+="-Wno-error=format"
 
 # Bring-up: print interrupt/UART state every 5 s (bcm63381_intr.c).
 makeoptions 	CPPFLAGS+="-DBCM63381_IRQDEBUG"
-# Bring-up: console TX by polling instead of the TX FIFO interrupt.
-makeoptions 	CPPFLAGS+="-DBCMUART_POLLED_TX"

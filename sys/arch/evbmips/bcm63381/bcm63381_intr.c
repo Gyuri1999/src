@@ -166,7 +166,7 @@ evbmips_intr_disestablish(void *cookie)
 #ifdef BCM63381_IRQDEBUG
 /*
  * Bring-up aid, called from the clock interrupt (so it works even when
- * soft interrupts do not): every 5 s print, with the polled console, what
+ * soft interrupts do not): for the first 15 s, every 5 s, print, with the polled console, what
  * the interrupt system and the console UART are doing.
  */
 void	bcm63381_irqdebug_tick(void);
@@ -179,7 +179,7 @@ bcm63381_irqdebug_tick(void)
 	struct cpu_info * const ci = curcpu();
 	const uint32_t uart = BCM63381_UART0_BASE - BCM63381_IO_BASE;
 
-	if (++bcm_dbg_ticks < 5 * hz || bcm_dbg_n >= 24)
+	if (++bcm_dbg_ticks < 5 * hz || bcm_dbg_n >= 3)
 		return;
 	bcm_dbg_ticks = 0;
 	bcm_dbg_n++;

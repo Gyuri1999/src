@@ -8,7 +8,7 @@
 .include "${NETBSDSRCDIR}/distrib/common/Makefile.distrib"
 
 IMAGE=		ramdisk.fs
-IMAGESIZE=	3072k
+IMAGESIZE=	4096k
 MAKEFS_FLAGS+=	-f 15
 IMAGEENDIAN=	be
 

@@ -20,6 +20,8 @@ if [ "X${DONEPROFILE}" = "X" ]; then
 	# make the memory disk writable and show kernel state under /kern
 	mount -u /dev/md0a /
 	mount -t kernfs /kern /kern
+	mount -t tmpfs tmpfs /tmp
+	hostname speedport
 
 	echo ''
 	echo 'NetBSD on the ZTE / OTE Speedport Entry 2i (Broadcom BCM63381, BMIPS4350)'
