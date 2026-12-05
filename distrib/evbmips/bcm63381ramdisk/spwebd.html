@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="el">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speedport · NetBSD</title>
+<style>
+:root{--bg:#f6f1ea;--panel:#fffdf9;--ink:#2b2420;--muted:#7a6d63;--line:#e6dccf;--accent:#e07a3f;--soft:#fbe6d8;
+--good:#3f9b6b;--bad:#c8463c;--fur:#f0a15c;--furd:#c9743a;--belly:#fde9d2;--nose:#d9566b;--eye:#2b2420}
+@media (prefers-color-scheme:dark){:root{--bg:#191513;--panel:#231d1a;--ink:#f3e9de;--muted:#a8998c;--line:#3a302a;
+--accent:#f0935a;--soft:#3b2a20;--good:#5fc08c;--bad:#ee6f63;--fur:#e89b5a;--furd:#b9652f;--belly:#f6dcc0;--eye:#1b1512}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:1020px;margin:0 auto;padding:18px 16px 40px}
+header{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px}
+h1{font-size:20px;margin:0}h1 small{color:var(--muted);font-weight:500;font-size:14px;margin-left:6px}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 10px}
+.sp{flex:1}.pill{display:inline-flex;align-items:center;gap:7px;padding:5px 12px;border-radius:999px;background:var(--panel);border:1px solid var(--line);font-size:13px}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--muted)}.dot.good{background:var(--good)}.dot.bad{background:var(--bad)}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:14px;min-width:0}
+.hero{display:grid;grid-template-columns:170px 1fr;gap:16px;align-items:center}
+.cat{width:100%;max-width:170px;display:block;margin:0 auto;overflow:visible}
+.cat .fur{fill:var(--fur)}.cat .dark{fill:var(--furd)}.cat .belly{fill:var(--belly)}.cat .nose{fill:var(--nose)}
+.cat .ink{stroke:var(--eye);fill:none;stroke-width:3.2;stroke-linecap:round}.cat .pupil{fill:var(--eye)}.cat .white{fill:#fff}
+.cat .whisk{stroke:var(--eye);stroke-width:1.6;stroke-linecap:round;opacity:.55}
+.cat .tail{fill:none;stroke:var(--furd);stroke-width:15;stroke-linecap:round;transform-origin:196px 196px;animation:wag 3s ease-in-out infinite}
+.cat .eyes>g,.cat .extra{display:none}
+@keyframes wag{0%,100%{transform:rotate(0)}50%{transform:rotate(13deg)}}
+@keyframes fl{0%{opacity:0;transform:translateY(6px)}30%{opacity:1}100%{opacity:0;transform:translateY(-16px)}}
+[data-mood=happy] .smile,[data-mood=happy] .hearts,[data-mood=sleep] .closed,[data-mood=sleep] .zzz,[data-mood=hunt] .open,[data-mood=hunt] .paws{display:block}
+[data-mood=hunt] .tail{animation-duration:.8s}
+.extra text{font:700 22px sans-serif;fill:var(--accent);animation:fl 2.6s ease-out infinite}.extra text:nth-child(2){animation-delay:.9s}
+@media (prefers-reduced-motion:reduce){.cat *{animation:none!important}}
+.bubble{background:var(--soft);border-radius:18px;padding:14px 18px}.bubble b{display:block;font-size:20px}.bubble span{color:var(--muted);font-size:14px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;font-size:14px;margin:0}.kv dt{color:var(--muted)}.kv dd{margin:0;text-align:right;overflow-wrap:anywhere}
+.big{font-size:26px;font-weight:700;line-height:1.15;overflow-wrap:anywhere}.note{color:var(--muted);font-size:13px;margin:8px 0 0}
+table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:5px 8px;border-bottom:1px solid var(--line)}
+th{color:var(--muted);font-weight:500;font-size:12px;text-transform:uppercase;letter-spacing:.05em}
+td.m{font-family:ui-monospace,Menlo,monospace;font-size:13px}td.r{text-align:right;white-space:nowrap}
+.scroll{overflow-x:auto}
+form .row{display:grid;grid-template-columns:190px 1fr;gap:10px;align-items:center;margin-bottom:10px}
+label{color:var(--muted);font-size:14px}
+input[type=text],input[type=password],select{width:100%;font:inherit;padding:7px 10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
+button{font:inherit;color:#fff;background:var(--accent);border:1px solid var(--accent);border-radius:10px;padding:7px 14px;cursor:pointer}
+button.x{background:none;color:var(--bad);border-color:var(--line);padding:2px 9px}
+button:disabled{opacity:.5;cursor:not-allowed}
+.inline{display:flex;gap:8px}.inline input{flex:1;min-width:0}
+.msg{margin-top:8px;font-size:14px;min-height:20px}.msg.ok{color:var(--good)}.msg.err{color:var(--bad)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:3px 4px 3px 10px;border-radius:999px;background:var(--soft);font:13px ui-monospace,Menlo,monospace}
+footer{text-align:center;color:var(--muted);font-size:13px;margin-top:18px}
+@media (max-width:760px){.hero,.grid,form .row{grid-template-columns:1fr}}
+.ports{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.port{border:1px solid var(--line);border-radius:12px;padding:10px;text-align:center}
+.port b{display:block;font-size:15px}.port span{font-size:13px;color:var(--muted)}
+.port.on{border-color:var(--good);background:color-mix(in srgb,var(--good) 10%,transparent)}
+.port .role{display:inline-block;margin-top:4px;padding:1px 8px;border-radius:999px;background:var(--soft);font-size:12px;color:var(--ink)}
+.port.wan .role{background:var(--accent);color:#fff}
+.hide{display:none!important}
+.danger{background:var(--bad);border-color:var(--bad)}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header><h1>Speedport <small>NetBSD router</small></h1><span class="sp"></span>
+<span class="pill"><span class="dot" id="dot"></span><span id="state">σύνδεση…</span></span></header>
+
+<section class="panel hero" id="hero" data-mood="sleep">
+<svg class="cat" viewBox="0 0 260 260" role="img" aria-label="Η γάτα του router">
+<path class="tail" d="M196 196 C 236 196, 244 150, 222 132"/>
+<ellipse class="fur" cx="130" cy="200" rx="74" ry="46"/><ellipse class="belly" cx="130" cy="210" rx="44" ry="28"/>
+<path class="fur" d="M72 92 L66 34 L112 66 Z"/><path class="fur" d="M188 92 L194 34 L148 66 Z"/>
+<path class="belly" d="M80 74 L77 48 L99 64 Z"/><path class="belly" d="M180 74 L183 48 L161 64 Z"/>
+<circle class="fur" cx="130" cy="112" r="66"/><path class="dark" d="M118 50 q12 14 24 0 q-6 22 -12 22 q-6 0 -12 -22z"/>
+<ellipse class="belly" cx="130" cy="138" rx="30" ry="22"/>
+<g class="eyes">
+<g class="closed"><path class="ink" d="M90 108 q12 9 24 0"/><path class="ink" d="M146 108 q12 9 24 0"/></g>
+<g class="open"><ellipse class="white" cx="102" cy="106" rx="13" ry="14"/><ellipse class="white" cx="158" cy="106" rx="13" ry="14"/><ellipse class="pupil" cx="102" cy="106" rx="5" ry="11"/><ellipse class="pupil" cx="158" cy="106" rx="5" ry="11"/></g>
+<g class="smile"><path class="ink" d="M90 110 q12 -13 24 0"/><path class="ink" d="M146 110 q12 -13 24 0"/></g>
+</g>
+<path class="nose" d="M123 128 h14 l-7 8z"/><path class="ink" d="M130 136 v5 M130 141 q-7 7 -13 1 M130 141 q7 7 13 1" style="stroke-width:2.4"/>
+<path class="whisk" d="M96 132 H58 M96 140 L60 148 M164 132 H202 M164 140 L200 148"/>
+<ellipse class="belly" cx="98" cy="240" rx="18" ry="10"/><ellipse class="belly" cx="162" cy="240" rx="18" ry="10"/>
+<g class="extra zzz"><text x="196" y="74">z</text><text x="214" y="50">Z</text></g>
+<g class="extra hearts"><text x="200" y="70">♥</text><text x="34" y="64">♥</text></g>
+<g class="extra paws"><text x="204" y="72">🐾</text><text x="22" y="60">🐾</text></g>
+</svg>
+<div class="bubble"><b id="ct">Νιάου…</b><span id="cl">Ρωτάω το router πώς είναι.</span></div>
+</section>
+
+<section class="panel hide" id="setup"><h2>Πρώτη φορά: όρισε κωδικό</h2>
+<form id="fs"><div class="row"><label for="s1">Νέος κωδικός</label><input type="password" id="s1" autocomplete="new-password" placeholder="6 έως 64 χαρακτήρες, χωρίς κενά"></div>
+<div class="row"><label for="s2">Ξανά</label><input type="password" id="s2" autocomplete="new-password"></div>
+<button type="submit">Ορισμός κωδικού</button><div class="msg" id="smsg"></div></form>
+<p class="note">Μέχρι να οριστεί κωδικός, το panel δεν δείχνει τίποτα άλλο. Όποιος μπει πρώτος από το LAN τον ορίζει.</p></section>
+
+<section class="panel hide" id="login"><h2>Σύνδεση</h2>
+<form id="fl" class="inline"><input type="password" id="key" autocomplete="current-password" placeholder="κωδικός panel">
+<button type="submit">Είσοδος</button></form><div class="msg" id="lmsg"></div></section>
+
+<div id="main" class="hide">
+<div class="grid">
+<section class="panel"><h2>Internet (WAN)</h2><div class="big" id="wip">—</div>
+<dl class="kv" style="margin-top:10px"><dt>Θύρα WAN</dt><dd id="wport">—</dd><dt>Gateway</dt><dd id="wgw">—</dd>
+<dt>DNS</dt><dd id="wdns">—</dd><dt>Συνδεδεμένο εδώ και</dt><dd id="wsince">—</dd><dt>Μίσθωση</dt><dd id="wlease">—</dd></dl>
+<p class="note">Το WAN παίρνει διεύθυνση με DHCP από το modem ή router που είναι πριν από αυτό.</p></section>
+<section class="panel"><h2>Σύστημα</h2><div class="big" id="up">—</div>
+<dl class="kv" style="margin-top:10px"><dt>Μνήμη ελεύθερη</dt><dd id="mem">—</dd><dt>CPU</dt><dd id="cpu">—</dd>
+<dt>Φορτίο</dt><dd id="load">—</dd><dt>Σύστημα</dt><dd id="rel">—</dd><dt>LAN</dt><dd id="lan">—</dd></dl></section>
+</div>
+
+<section class="panel"><h2>Θύρες</h2><div class="ports" id="ports"></div>
+<p class="note">Οι θύρες αριθμούνται όπως στο κουτί· η 4 είναι αυτή με την ένδειξη STB.</p></section>
+
+<section class="panel"><h2>Κίνηση δικτύου</h2><div class="scroll"><table><thead><tr><th>Δίκτυο</th><th style="text-align:right">Λήψη</th><th style="text-align:right">Αποστολή</th><th style="text-align:right">Σύνολο ↓ / ↑</th></tr></thead><tbody id="traf"></tbody></table></div>
+<p class="note">Ταχύτητα ανάμεσα σε δύο διαδοχικές μετρήσεις (κάθε 5 δευτερόλεπτα).</p></section>
+
+<section class="panel"><h2>Συσκευές</h2><div class="scroll"><table><thead><tr><th>Όνομα</th><th>IP</th><th>MAC</th><th style="text-align:right">Λήγει σε</th></tr></thead><tbody id="devs"></tbody></table></div></section>
+
+<div class="grid">
+<section class="panel"><h2>DHCP server</h2>
+<form id="fd"><div class="row"><label for="don">Ενεργός</label><div><input type="checkbox" id="don"></div></div>
+<div class="row"><label for="dfirst">Από</label><input type="text" id="dfirst" inputmode="decimal" spellcheck="false"></div>
+<div class="row"><label for="dlast">Έως</label><input type="text" id="dlast" inputmode="decimal" spellcheck="false"></div>
+<div class="row"><label for="dlease">Διάρκεια μίσθωσης</label><select id="dlease"><option value="3600">1 ώρα</option><option value="21600">6 ώρες</option><option value="43200">12 ώρες</option><option value="86400">1 ημέρα</option><option value="604800">1 εβδομάδα</option></select></div>
+<button type="submit">Αποθήκευση</button><div class="msg" id="dmsg"></div></form></section>
+
+<section class="panel"><h2>Θύρα WAN</h2>
+<form id="fw"><div class="row"><label for="wsel">Το internet μπαίνει από</label><select id="wsel">
+<option value="3">Θύρα 4 (STB)</option><option value="2">Θύρα 3</option><option value="1">Θύρα 2</option><option value="0">Θύρα 1</option><option value="-1">Καμία (όλες LAN)</option></select></div>
+<button type="submit">Αλλαγή</button><div class="msg" id="wmsg"></div></form>
+<p class="note">Αν βάλεις WAN τη θύρα όπου είναι συνδεδεμένος ο υπολογιστής σου, θα χάσεις τη σύνδεση με το panel. Άλλαξε καλώδιο θύρα.</p></section>
+</div>
+
+<section class="panel"><h2>Φίλτρο DNS</h2>
+<div class="big"><span id="nblk">0</span> <span style="font-size:14px;font-weight:500;color:var(--muted)">ονόματα μπλοκαρισμένα</span></div>
+<form id="fb" class="inline" style="margin-top:10px"><input type="text" id="bname" autocomplete="off" spellcheck="false" placeholder="π.χ. ads.example.com">
+<button type="submit">Μπλόκαρε</button></form>
+<div class="chips" id="chips"></div><div class="msg" id="bmsg"></div>
+<p class="note">Το router απαντάει 0.0.0.0 για αυτά τα ονόματα και για όλα τα υπο-ονόματά τους (π.χ. το example.com μπλοκάρει και το ads.example.com).</p></section>
+
+<div class="grid">
+<section class="panel"><h2>Κωδικός panel</h2>
+<form id="fk"><div class="row"><label for="k1">Νέος κωδικός</label><input type="password" id="k1" autocomplete="new-password"></div>
+<div class="row"><label for="k2">Ξανά</label><input type="password" id="k2" autocomplete="new-password"></div>
+<button type="submit">Αλλαγή κωδικού</button><div class="msg" id="kmsg"></div></form></section>
+<section class="panel"><h2>Επανεκκίνηση</h2>
+<p class="note" style="margin:0 0 12px">Το NetBSD τρέχει από τη RAM: μετά την επανεκκίνηση ξεκινάει το εργοστασιακό λογισμικό, μέχρι να ξαναφορτωθεί το NetBSD.</p>
+<button type="button" class="danger" id="rb">Επανεκκίνηση router</button><button type="button" class="x" id="lo" style="margin-left:8px;padding:7px 12px">Αποσύνδεση</button><div class="msg" id="rmsg"></div></section>
+</div>
+<p class="note" style="text-align:center">Οι ρυθμίσεις ζουν στη RAM και χάνονται όταν κλείσει το ρεύμα, μέχρι να γράφεται το NetBSD στη flash.</p>
+</div>
+<footer>ᓚᘏᗢ &nbsp; Speedport · NetBSD &nbsp; ᓚᘏᗢ</footer>
+</div>
+<script>
+var $=function(i){return document.getElementById(i)},prev=null,prevT=0,blocked=[],dirtyD=false,dirtyW=false,timer=null;
+function set(i,v){$(i).textContent=(v===undefined||v===null||v==='')?'—':v}
+function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
+function show(id,on){$(id).classList.toggle('hide',!on)}
+function key(){return sessionStorage.getItem('spkey')||''}
+function dur(s){s=Math.max(0,Math.floor(s));var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return (d?d+'η ':'')+(h?h+'ω ':'')+m+'λ'+(d?'':' '+(s%60)+'δ')}
+function bytes(n){return n>=1073741824?(n/1073741824).toFixed(2)+' GB':n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?(n/1024).toFixed(0)+' KB':n+' B'}
+function rate(b){b*=8;return b>=1e6?(b/1e6).toFixed(2)+' Mbit/s':b>=1e3?(b/1e3).toFixed(1)+' kbit/s':Math.round(b)+' bit/s'}
+function mood(m,t,l){$('hero').dataset.mood=m;set('ct',t);set('cl',l)}
+function msg(id,ok,t){var m=$(id);m.className='msg '+(ok?'ok':'err');m.textContent=t}
+function req(method,url,body,done){var x=new XMLHttpRequest();x.open(method,url);x.timeout=10000;
+ if(body!==null)x.setRequestHeader('Content-Type','application/x-www-form-urlencoded');
+ x.setRequestHeader('X-Panel-Key',key());x.setRequestHeader('X-Requested-With','spwebd');
+ x.onload=function(){var r={};try{r=JSON.parse(x.responseText)}catch(e){}done(x.status,r)};
+ x.onerror=x.ontimeout=function(){done(0,{})};x.send(body)}
+function form(o){return Object.keys(o).map(function(k){return k+'='+encodeURIComponent(o[k])}).join('&')}
+function why(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='range'?'Το εύρος πρέπει να είναι στο ίδιο δίκτυο με το router και να μην το περιέχει.':r.error==='invalid'?'Κάποια τιμή δεν είναι σωστή.':r.error==='length'?'Ο κωδικός θέλει 6 έως 64 χαρακτήρες.':r.error==='chars'?'Ο κωδικός δεν μπορεί να έχει κενά ή ελληνικά.':r.error==='name'?'Αυτό δεν μοιάζει με όνομα: '+r.name:'Δεν έγινε ('+(r.error||st)+').'}
+function fail(){$('dot').className='dot bad';set('state','χωρίς απάντηση');mood('sleep','Νιάου;','Το router δεν απαντάει.')}
+function poll(){req('GET','/api/status',null,function(st,s){
+ if(st===0)return fail();
+ $('dot').className='dot good';
+ if(st===401){show('main',false);show('setup',false);show('login',true);set('state','χρειάζεται κωδικός');mood('sleep','Ποιος είναι;','Γράψε τον κωδικό του panel.');return}
+ if(st!==200)return fail();
+ if(s.setup){show('main',false);show('login',false);show('setup',true);set('state','πρώτη φορά');mood('happy','Γεια σου!','Όρισε κωδικό για το panel.');return}
+ show('setup',false);show('login',false);show('main',true);set('state','συνδεδεμένο');render(s)})}
+function render(s){
+ var sy=s.system||{},w=s.wan||{},c=s.conf||{},ifs=s.ifs||{},lan=ifs.bcmeth0||{},wi=ifs.wan0||{};
+ var wup=w.state==='up'&&wi.ip;
+ set('wip',wup?wi.ip:'Χωρίς σύνδεση');$('wip').style.color=wup?'':'var(--bad)';
+ set('wport',s.wan_port>=0?'Θύρα '+(s.wan_port+1)+(s.wan_port==3?' (STB)':''):'καμία');
+ set('wgw',w.router);set('wdns',(s.dns||[]).join(', '));
+ set('wsince',wup&&w.since?dur(sy.now-w.since):(w.reason||''));set('wlease',w.lease?dur(+w.lease):'');
+ set('up',sy.uptime!==undefined?dur(sy.uptime):'');
+ var m=sy.mem;set('mem',m?(m.free/1048576).toFixed(1)+' από '+(m.total/1048576).toFixed(0)+' MB':'');
+ set('cpu',sy.cpu_busy!==undefined?sy.cpu_busy.toFixed(0)+' % απασχολημένη':'');
+ set('load',(sy.load||[]).join('  '));set('rel',sy.release?'NetBSD '+sy.release:'');
+ set('lan',lan.ip?lan.ip+' ('+lan.mac+')':'');
+ var pl=(s.ports||'').split(' '),pe=$('ports');pe.textContent='';
+ for(var i=0;i<4;i++){var on=pl[i]&&pl[i]!=='-',d=el('div','port'+(on?' on':'')+(i==s.wan_port?' wan':''));
+  d.appendChild(el('b','','Θύρα '+(i+1)+(i==3?' · STB':'')));
+  d.appendChild(el('span','',on?pl[i].replace(/F$/,' Mbit/s').replace(/H$/,' Mbit/s half'):'χωρίς καλώδιο'));
+  d.appendChild(el('br'));d.appendChild(el('span','role',i==s.wan_port?'WAN':'LAN'));pe.appendChild(d)}
+ var now=Date.now(),tb=$('traf'),dt=(now-prevT)/1000;tb.textContent='';
+ [['bcmeth0','Τοπικό δίκτυο (LAN)'],['wan0','Internet (WAN)']].forEach(function(p){var a=ifs[p[0]];if(!a)return;var q=prev&&prev[p[0]],tr=el('tr');
+  tr.appendChild(el('td','',p[1]));tr.appendChild(el('td','r',q&&dt>0?rate(Math.max(0,a.rx-q.rx)/dt):'…'));
+  tr.appendChild(el('td','r',q&&dt>0?rate(Math.max(0,a.tx-q.tx)/dt):'…'));tr.appendChild(el('td','r',bytes(a.rx)+' / '+bytes(a.tx)));tb.appendChild(tr)});
+ prev=ifs;prevT=now;
+ var dv=$('devs'),ls=s.leases||[];dv.textContent='';
+ ls.forEach(function(l){var tr=el('tr');tr.appendChild(el('td','',l.host&&l.host!=='-'?l.host:'(χωρίς όνομα)'));tr.appendChild(el('td','m',l.ip));
+  tr.appendChild(el('td','m',l.mac));tr.appendChild(el('td','r',dur(l.left)));dv.appendChild(tr)});
+ if(!ls.length){var tr=el('tr'),td=el('td','',c.DHCP_ON==='yes'?'Καμία συσκευή δεν έχει πάρει διεύθυνση ακόμα.':'Ο DHCP server είναι κλειστός.');td.colSpan=4;td.style.color='var(--muted)';tr.appendChild(td);dv.appendChild(tr)}
+ if(!dirtyD){var r=(c.DHCP_RANGE||'').split('-');$('don').checked=c.DHCP_ON==='yes';$('dfirst').value=r[0]||'';$('dlast').value=r[1]||'';$('dlease').value=c.DHCP_LEASE||'86400'}
+ if(!dirtyW)$('wsel').value=String(s.wan_port);
+ blocked=(s.block||'').split('\n').filter(function(x){return x});set('nblk',blocked.length);
+ var ch=$('chips');ch.textContent='';blocked.forEach(function(n){var e=el('span','chip',n),x=el('button','x','×');x.type='button';x.title='Ξεμπλόκαρε';
+  x.onclick=function(){saveBlock(blocked.filter(function(b){return b!==n}),'Ξεμπλοκαρίστηκε.')};e.appendChild(x);ch.appendChild(e)});
+ if(!wup)mood('sleep','Ζζζ…','Δεν υπάρχει internet στη θύρα WAN.');
+ else if(blocked.length)mood('hunt','Κυνηγάω!',blocked.length+' ονόματα μπλοκαρισμένα, '+ls.length+' συσκευές στο δίκτυο.');
+ else mood('happy','Γουρ γουρ ♥','Internet εντάξει, '+ls.length+' συσκευές στο δίκτυο.')}
+function saveBlock(list,okt){req('POST','/api/block',form({list:list.join('\n')}),function(st,r){
+ if(st===200){msg('bmsg',true,okt);$('bname').value='';poll()}else msg('bmsg',false,why(st,r))})}
+$('fb').addEventListener('submit',function(e){e.preventDefault();var n=$('bname').value.trim().toLowerCase().replace(/^https?:\/\//,'').replace(/\/.*$/,'');
+ if(!n)return;if(blocked.indexOf(n)>=0){msg('bmsg',true,'Ήταν ήδη στη λίστα.');return}saveBlock(blocked.concat([n]),'Μπλοκαρίστηκε.')});
+$('fd').addEventListener('input',function(){dirtyD=true});
+$('fd').addEventListener('submit',function(e){e.preventDefault();
+ if(!$('don').checked&&!confirm('Να κλείσει ο DHCP server; Οι συσκευές θα χρειαστούν σταθερή διεύθυνση.'))return;
+ req('POST','/api/dhcp',form({on:$('don').checked?'yes':'no',first:$('dfirst').value.trim(),last:$('dlast').value.trim(),lease:$('dlease').value}),function(st,r){
+  if(st===200){dirtyD=false;msg('dmsg',true,'Αποθηκεύτηκε και εφαρμόστηκε.');poll()}else msg('dmsg',false,why(st,r))})});
+$('wsel').addEventListener('change',function(){dirtyW=true});
+$('fw').addEventListener('submit',function(e){e.preventDefault();var v=$('wsel').value;
+ if(!confirm('Να γίνει WAN η επιλογή «'+$('wsel').selectedOptions[0].textContent+'»;'))return;
+ req('POST','/api/wanport',form({port:v}),function(st,r){if(st===200){dirtyW=false;msg('wmsg',true,'Άλλαξε. Το WAN θα ξαναπάρει διεύθυνση σε λίγο.');poll()}else msg('wmsg',false,why(st,r))})});
+function newkey(a,b,m,done){if($(a).value!==$(b).value){msg(m,false,'Οι δύο κωδικοί δεν είναι ίδιοι.');return}
+ var k=$(a).value;req('POST','/api/key',form({'new':k}),function(st,r){if(st===200){sessionStorage.setItem('spkey',k);$(a).value=$(b).value='';msg(m,true,'Ο κωδικός ορίστηκε.');done()}else msg(m,false,why(st,r))})}
+$('fs').addEventListener('submit',function(e){e.preventDefault();newkey('s1','s2','smsg',poll)});
+$('fk').addEventListener('submit',function(e){e.preventDefault();newkey('k1','k2','kmsg',function(){})});
+$('fl').addEventListener('submit',function(e){e.preventDefault();sessionStorage.setItem('spkey',$('key').value);$('key').value='';
+ req('GET','/api/status',null,function(st){if(st===401)msg('lmsg',false,'Λάθος κωδικός.');else $('lmsg').textContent='';poll()})});
+$('lo').onclick=function(){sessionStorage.removeItem('spkey');prev=null;poll()};
+$('rb').onclick=function(){if(!confirm('Επανεκκίνηση; Θα ξεκινήσει το εργοστασιακό λογισμικό.'))return;
+ req('POST','/api/reboot','',function(st,r){if(st===200){msg('rmsg',true,'Γίνεται επανεκκίνηση…');clearInterval(timer)}else msg('rmsg',false,why(st,r))})};
+poll();timer=setInterval(poll,5000);
+</script>
+</body>
+</html>

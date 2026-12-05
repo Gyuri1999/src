@@ -1,26 +1,68 @@
 #!/bin/sh
 #	$NetBSD$
 #
-# Router services for the Speedport NetBSD image: LAN address, IP
-# forwarding, npf, DHCP server (spdhcpd) and DNS forwarder (spdnsd).
-# Run once at boot from /.profile.  Logs go to /tmp/*.log.
+# Router services for the Speedport NetBSD image: LAN address, WAN port,
+# IP forwarding, npf, DHCP server (spdhcpd), DNS forwarder (spdnsd) and
+# the web dashboard (spwebd).  Settings come from /etc/router.conf.
+#
+#	rc.router		start everything (once, from /.profile)
+#	rc.router dhcp		restart the DHCP server with the new settings
+#	rc.router dns		restart the DNS forwarder
+#	rc.router web		restart the dashboard
+#
+# Logs go to /tmp/*.log, process ids to /var/run/*.pid.
 
 LAN_IF=bcmeth0
-WAN_IF=wan0		# switch port: sysctl hw.bcmeth0.wan_port
-LAN_IP=192.168.1.1
-LAN_MASK=255.255.255.0
-DHCP_RANGE=192.168.1.100-192.168.1.199
-DHCP_LEASE=86400
-DOMAIN=lan
-HOSTNAME=speedport
+WAN_IF=wan0
+. /etc/router.conf
 
+stop() {
+	if [ -f /var/run/$1.pid ]; then
+		kill $(cat /var/run/$1.pid) 2>/dev/null
+		rm -f /var/run/$1.pid
+		sleep 1
+	fi
+}
+
+start_dhcp() {
+	stop spdhcpd
+	[ "$DHCP_ON" = yes ] || return 0
+	spdhcpd -f -i $LAN_IF -r $DHCP_RANGE -t $DHCP_LEASE -d $LAN_IP \
+	    -n $DOMAIN -l /tmp/dhcpd.leases >>/tmp/spdhcpd.log 2>&1 &
+	echo $! > /var/run/spdhcpd.pid
+}
+
+start_dns() {
+	stop spdnsd
+	[ -f /etc/spdnsd.block ] || : > /etc/spdnsd.block
+	spdnsd -f -a $LAN_IP -h $HOSTNAME=$LAN_IP -n $DOMAIN \
+	    -b /etc/spdnsd.block -l /tmp/dhcpd.leases >>/tmp/spdnsd.log 2>&1 &
+	echo $! > /var/run/spdnsd.pid
+}
+
+start_web() {
+	stop spwebd
+	spwebd -f -a $LAN_IP >>/tmp/spwebd.log 2>&1 &
+	echo $! > /var/run/spwebd.pid
+}
+
+case "$1" in
+dhcp)	start_dhcp; exit 0 ;;
+dns)	start_dns; exit 0 ;;
+web)	start_web; exit 0 ;;
+'')	;;
+*)	echo "usage: rc.router [dhcp|dns|web]"; exit 1 ;;
+esac
+
+mkdir -p /var/run
 hostname $HOSTNAME
 ifconfig $LAN_IF inet $LAN_IP netmask $LAN_MASK up
-
+sysctl -w hw.bcmeth0.wan_port=$WAN_PORT >/dev/null
 sysctl -w net.inet.ip.forwarding=1 >/dev/null
 
 # WAN: address, gateway and DNS servers by DHCP (see /etc/dhcpcd-hook)
 mkdir -p /var/chroot/dhcpcd /var/db/dhcpcd /var/run/dhcpcd
+echo "state=down" > /tmp/wan.state
 ifconfig $WAN_IF up
 dhcpcd -b -j /tmp/dhcpcd.log $WAN_IF
 
@@ -30,10 +72,10 @@ else
 	echo 'rc.router: npf.conf has errors, firewall not started'
 fi
 
-spdhcpd -f -i $LAN_IF -r $DHCP_RANGE -t $DHCP_LEASE -d $LAN_IP -n $DOMAIN \
-    -l /tmp/dhcpd.leases >>/tmp/spdhcpd.log 2>&1 &
-spdnsd -f -a $LAN_IP -h $HOSTNAME=$LAN_IP -n $DOMAIN \
-    -l /tmp/dhcpd.leases >>/tmp/spdnsd.log 2>&1 &
+start_dhcp
+start_dns
+start_web
 
-echo "rc.router: LAN $LAN_IP on $LAN_IF, DHCP $DHCP_RANGE, DNS on $LAN_IP"
-echo "rc.router: WAN $WAN_IF by DHCP, NAT on; log in /tmp/wan.log"
+echo "rc.router: LAN $LAN_IP on $LAN_IF, DHCP $DHCP_ON $DHCP_RANGE, DNS on $LAN_IP"
+echo "rc.router: WAN $WAN_IF (port $WAN_PORT) by DHCP, NAT on; log in /tmp/wan.log"
+echo "rc.router: dashboard http://$LAN_IP/"

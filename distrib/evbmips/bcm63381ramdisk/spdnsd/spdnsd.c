@@ -6,9 +6,11 @@
  * Answers A queries for local names itself (the router's own name and
  * the hostnames in the spdhcpd lease file, with or without ".domain"),
  * and relays every other query over UDP to the upstream servers from
- * resolv.conf (re-read when it changes) or from -u.  No cache yet.
+ * resolv.conf (re-read when it changes) or from -u.  Names in the block
+ * file (-b, one per line, re-read when it changes) and every name below
+ * them are answered with 0.0.0.0.  No cache yet.
  *
- * usage: spdnsd [-a listen-addr] [-h hostname=addr] [-n domain]
+ * usage: spdnsd [-a listen-addr] [-b blockfile] [-h hostname=addr] [-n domain]
  *               [-l leasefile] [-r resolv.conf] [-u upstream]... [-f]
  */
 
@@ -55,6 +57,10 @@ static const char	*domain = "lan";
 static char		myname[64] = "speedport";
 static struct in_addr	myaddr;
 static time_t		resolv_mtime = -1;
+static const char	*blockfile;
+static time_t		block_mtime = -1;
+static char		**blocked;
+static int		nblocked;
 static int		lsock, usock;
 
 static time_t
@@ -96,6 +102,66 @@ load_resolv(void)
 	}
 	fclose(f);
 	syslog(LOG_INFO, "%d upstream server(s) from %s", nup, resolvconf);
+}
+
+static void
+load_block(void)
+{
+	struct stat st;
+	char line[300], *p, *e;
+	FILE *f;
+	int i;
+
+	if (blockfile == NULL)
+		return;
+	if (stat(blockfile, &st) < 0) {
+		st.st_mtime = 0;	/* file removed: empty list */
+	}
+	if (st.st_mtime == block_mtime)
+		return;
+	block_mtime = st.st_mtime;
+	for (i = 0; i < nblocked; i++)
+		free(blocked[i]);
+	free(blocked);
+	blocked = NULL;
+	nblocked = 0;
+	if ((f = fopen(blockfile, "r")) == NULL)
+		return;
+	while (fgets(line, sizeof(line), f) != NULL) {
+		for (p = line; isspace((u_char)*p); p++)
+			;
+		for (e = p; *e && !isspace((u_char)*e); e++)
+			*e = tolower((u_char)*e);
+		*e = '\0';
+		if (*p == '\0' || *p == '#')
+			continue;
+		char **nb = realloc(blocked, (nblocked + 1) * sizeof(*nb));
+		if (nb == NULL)
+			break;
+		blocked = nb;
+		if ((blocked[nblocked] = strdup(p)) != NULL)
+			nblocked++;
+	}
+	fclose(f);
+	syslog(LOG_INFO, "%d blocked name(s)", nblocked);
+}
+
+/* name (lower case) is a blocked name or below one */
+static bool
+is_blocked(const char *name)
+{
+	size_t nl = strlen(name), bl;
+	int i;
+
+	load_block();
+	for (i = 0; i < nblocked; i++) {
+		bl = strlen(blocked[i]);
+		if (nl == bl ? strcmp(name, blocked[i]) == 0 :
+		    nl > bl && name[nl - bl - 1] == '.' &&
+		    strcmp(name + nl - bl, blocked[i]) == 0)
+			return true;
+	}
+	return false;
 }
 
 /*
@@ -205,6 +271,11 @@ from_client(void)
 	qtype = msg[qend] << 8 | msg[qend + 1];
 	qend += 4;
 
+	if (is_blocked(name)) {
+		a.s_addr = INADDR_ANY;
+		answer(msg, qend, 0, qtype == 1 ? &a : NULL, &from);
+		return;
+	}
 	if (lookup_local(name, &a)) {
 		answer(msg, qend, 0, qtype == 1 ? &a : NULL, &from);
 		return;
@@ -303,7 +374,7 @@ static void
 usage(void)
 {
 
-	fprintf(stderr, "usage: spdnsd [-a listen-addr] [-h name=addr] "
+	fprintf(stderr, "usage: spdnsd [-a listen-addr] [-b blockfile] [-h name=addr] "
 	    "[-n domain] [-l leasefile] [-r resolv.conf] [-u server]... [-f]\n");
 	exit(1);
 }
@@ -316,11 +387,14 @@ main(int argc, char **argv)
 	char *eq;
 	int ch, fg = 0;
 
-	while ((ch = getopt(argc, argv, "a:fh:l:n:r:u:")) != -1) {
+	while ((ch = getopt(argc, argv, "a:b:fh:l:n:r:u:")) != -1) {
 		switch (ch) {
 		case 'a':
 			if (inet_aton(optarg, &listen_on) == 0)
 				usage();
+			break;
+		case 'b':
+			blockfile = optarg;
 			break;
 		case 'f':
 			fg = 1;

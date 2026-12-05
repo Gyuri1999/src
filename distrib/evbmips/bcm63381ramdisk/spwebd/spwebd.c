@@ -1,0 +1,1073 @@
+/*	$NetBSD$	*/
+
+/*
+ * spwebd: small web dashboard for the Speedport NetBSD router.
+ *
+ * Serves one page (/etc/spwebd.html) and a JSON API on the LAN address:
+ *
+ *	GET  /api/status	system, ports, WAN, traffic, DHCP clients, settings
+ *	POST /api/key		set the panel password (first time: no key needed)
+ *	POST /api/dhcp		on, first, last, lease
+ *	POST /api/wanport	port (-1..3)
+ *	POST /api/block		list (one name per line)
+ *	POST /api/reboot
+ *
+ * Every API call needs the header X-Panel-Key with the password from
+ * /etc/spwebd.key (compared in constant time); POSTs also need
+ * X-Requested-With, so another web site cannot send them from a browser.
+ * The Host header must name this router, against DNS rebinding.
+ * Until a password is set, /api/status only reports {"setup":true}.
+ *
+ * Settings are kept in /etc/router.conf (shell variables) and applied with
+ * "sh /etc/rc.router <part>".  One request at a time, Connection: close.
+ *
+ * usage: spwebd [-f] [-a addr] [-c router.conf] [-k keyfile] [-p page]
+ */
+
+#include <sys/types.h>
+#include <sys/param.h>
+#include <sys/reboot.h>
+#include <sys/sched.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <sys/time.h>
+
+#include <net/if.h>
+#include <net/if_dl.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <uvm/uvm_extern.h>
+
+#include <ctype.h>
+#include <err.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <ifaddrs.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <syslog.h>
+#include <time.h>
+#include <unistd.h>
+
+#define MAXREQ		16384	/* header + body */
+#define MAXKV		32
+#define BLOCKFILE	"/etc/spdnsd.block"
+#define LEASEFILE	"/tmp/dhcpd.leases"
+#define WANSTATE	"/tmp/wan.state"
+#define RESOLV		"/etc/resolv.conf"
+
+static const char *listen_addr = "192.168.1.1";
+static const char *conffile = "/etc/router.conf";
+static const char *keyfile = "/etc/spwebd.key";
+static const char *pagefile = "/etc/spwebd.html";
+static char myname[MAXHOSTNAMELEN];
+
+/* growing output buffer */
+struct buf {
+	char	*p;
+	size_t	len, cap;
+};
+
+static void
+bput(struct buf *b, const char *s, size_t n)
+{
+	if (b->len + n + 1 > b->cap) {
+		size_t c = b->cap ? b->cap : 4096;
+		while (c < b->len + n + 1)
+			c *= 2;
+		char *np = realloc(b->p, c);
+		if (np == NULL)
+			return;
+		b->p = np;
+		b->cap = c;
+	}
+	memcpy(b->p + b->len, s, n);
+	b->len += n;
+	b->p[b->len] = '\0';
+}
+
+static void __printflike(2, 3)
+bprintf(struct buf *b, const char *fmt, ...)
+{
+	char tmp[512];
+	va_list ap;
+	int n;
+
+	va_start(ap, fmt);
+	n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
+	va_end(ap);
+	if (n > 0)
+		bput(b, tmp, MIN((size_t)n, sizeof(tmp) - 1));
+}
+
+/* JSON string literal */
+static void
+bstr(struct buf *b, const char *s)
+{
+	char e[8];
+
+	bput(b, "\"", 1);
+	for (; s != NULL && *s; s++) {
+		u_char c = (u_char)*s;
+		if (c == '"' || c == '\\') {
+			e[0] = '\\';
+			e[1] = (char)c;
+			bput(b, e, 2);
+		} else if (c < 0x20) {
+			snprintf(e, sizeof(e), "\\u%04x", c);
+			bput(b, e, 6);
+		} else
+			bput(b, s, 1);
+	}
+	bput(b, "\"", 1);
+}
+
+/* "name":"value", */
+static void
+bkv(struct buf *b, const char *k, const char *v)
+{
+	bstr(b, k);
+	bput(b, ":", 1);
+	bstr(b, v);
+	bput(b, ",", 1);
+}
+
+static void
+bend(struct buf *b, char close)
+{
+	if (b->len > 0 && b->p[b->len - 1] == ',')
+		b->p[--b->len] = close;
+	else
+		bput(b, &close, 1);
+}
+
+static char *
+readfile(const char *path, size_t max)
+{
+	struct buf b = { NULL, 0, 0 };
+	char tmp[1024];
+	ssize_t n;
+	int fd;
+
+	if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0)
+		return NULL;
+	while (b.len < max && (n = read(fd, tmp, sizeof(tmp))) > 0)
+		bput(&b, tmp, (size_t)n);
+	close(fd);
+	if (b.p == NULL)
+		b.p = strdup("");
+	return b.p;
+}
+
+static bool
+writefile(const char *path, const char *data, mode_t mode)
+{
+	char tmp[PATH_MAX];
+	size_t len = strlen(data);
+	int fd;
+
+	snprintf(tmp, sizeof(tmp), "%s.new", path);
+	if ((fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode)) < 0)
+		return false;
+	if (write(fd, data, len) != (ssize_t)len) {
+		close(fd);
+		unlink(tmp);
+		return false;
+	}
+	close(fd);
+	return rename(tmp, path) == 0;
+}
+
+/* ---- key=value lists: router.conf, wan.state, form bodies ---- */
+
+struct kv {
+	int	n;
+	char	*k[MAXKV], *v[MAXKV];
+};
+
+static const char *
+kv_get(const struct kv *kv, const char *k)
+{
+	for (int i = 0; i < kv->n; i++)
+		if (strcmp(kv->k[i], k) == 0)
+			return kv->v[i];
+	return NULL;
+}
+
+static void
+kv_set(struct kv *kv, const char *k, const char *v)
+{
+	for (int i = 0; i < kv->n; i++)
+		if (strcmp(kv->k[i], k) == 0) {
+			free(kv->v[i]);
+			kv->v[i] = strdup(v);
+			return;
+		}
+	if (kv->n < MAXKV) {
+		kv->k[kv->n] = strdup(k);
+		kv->v[kv->n++] = strdup(v);
+	}
+}
+
+static void
+kv_free(struct kv *kv)
+{
+	for (int i = 0; i < kv->n; i++) {
+		free(kv->k[i]);
+		free(kv->v[i]);
+	}
+	kv->n = 0;
+}
+
+/* NAME=value lines; # comments, optional quotes */
+static void
+kv_load(struct kv *kv, const char *path)
+{
+	char *data, *line, *next, *eq, *v;
+	size_t l;
+
+	if ((data = readfile(path, 8192)) == NULL)
+		return;
+	for (line = data; line != NULL; line = next) {
+		if ((next = strchr(line, '\n')) != NULL)
+			*next++ = '\0';
+		while (isspace((u_char)*line))
+			line++;
+		if (*line == '#' || (eq = strchr(line, '=')) == NULL)
+			continue;
+		*eq = '\0';
+		v = eq + 1;
+		l = strlen(v);
+		while (l > 0 && isspace((u_char)v[l - 1]))
+			v[--l] = '\0';
+		if (l >= 2 && (v[0] == '"' || v[0] == '\'') && v[l - 1] == v[0]) {
+			v[l - 1] = '\0';
+			v++;
+		}
+		kv_set(kv, line, v);
+	}
+	free(data);
+}
+
+static int
+hexval(int c)
+{
+	if (isdigit(c))
+		return c - '0';
+	c = tolower(c);
+	return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+/* application/x-www-form-urlencoded, decoded in place */
+static void
+kv_form(struct kv *kv, char *s)
+{
+	char *pair, *next, *eq, *r, *w;
+
+	for (pair = s; pair != NULL && *pair; pair = next) {
+		if ((next = strchr(pair, '&')) != NULL)
+			*next++ = '\0';
+		for (r = w = pair; *r; r++) {
+			if (*r == '+')
+				*w++ = ' ';
+			else if (*r == '%' && hexval((u_char)r[1]) >= 0 &&
+			    hexval((u_char)r[2]) >= 0) {
+				*w++ = (char)(hexval((u_char)r[1]) * 16 +
+				    hexval((u_char)r[2]));
+				r += 2;
+			} else
+				*w++ = *r;
+		}
+		*w = '\0';
+		if ((eq = strchr(pair, '=')) == NULL)
+			continue;
+		*eq = '\0';
+		kv_set(kv, pair, eq + 1);
+	}
+}
+
+static bool
+conf_save(const struct kv *kv)
+{
+	struct buf b = { NULL, 0, 0 };
+	bool ok;
+
+	bprintf(&b, "# Router settings, written by spwebd.\n"
+	    "# Lives in RAM until the image can store it in flash.\n");
+	for (int i = 0; i < kv->n; i++)
+		bprintf(&b, "%s=%s\n", kv->k[i], kv->v[i]);
+	ok = b.p != NULL && writefile(conffile, b.p, 0644);
+	free(b.p);
+	return ok;
+}
+
+/* ---- status ---- */
+
+static void
+status_system(struct buf *b)
+{
+	struct timeval boot;
+	struct uvmexp_sysctl u;
+	static uint64_t pcp[CPUSTATES];
+	uint64_t cp[CPUSTATES], tot = 0;
+	uint64_t physmem = 0;
+	double la[3];
+	char s[64];
+	size_t len;
+
+	bprintf(b, "\"system\":{");
+	bkv(b, "hostname", myname);
+	len = sizeof(s);
+	if (sysctlbyname("kern.osrelease", s, &len, NULL, 0) == 0)
+		bkv(b, "release", s);
+	len = sizeof(s);
+	if (sysctlbyname("hw.model", s, &len, NULL, 0) == 0)
+		bkv(b, "cpu", s);
+	len = sizeof(boot);
+	if (sysctlbyname("kern.boottime", &boot, &len, NULL, 0) == 0)
+		bprintf(b, "\"uptime\":%lld,",
+		    (long long)(time(NULL) - boot.tv_sec));
+	if (getloadavg(la, 3) == 3)
+		bprintf(b, "\"load\":[%.2f,%.2f,%.2f],", la[0], la[1], la[2]);
+	len = sizeof(physmem);
+	sysctlbyname("hw.physmem64", &physmem, &len, NULL, 0);
+	len = sizeof(u);
+	if (sysctlbyname("vm.uvmexp2", &u, &len, NULL, 0) == 0)
+		bprintf(b, "\"mem\":{\"total\":%llu,\"free\":%llu,"
+		    "\"file\":%llu},", (unsigned long long)physmem,
+		    (unsigned long long)(u.free * u.pagesize),
+		    (unsigned long long)(u.filepages * u.pagesize));
+	len = sizeof(cp);
+	if (sysctlbyname("kern.cp_time", cp, &len, NULL, 0) == 0) {
+		for (int i = 0; i < CPUSTATES; i++)
+			tot += cp[i] - pcp[i];
+		if (tot > 0)
+			bprintf(b, "\"cpu_busy\":%.1f,", 100.0 *
+			    (double)(tot - (cp[CP_IDLE] - pcp[CP_IDLE])) /
+			    (double)tot);
+		memcpy(pcp, cp, sizeof(pcp));
+	}
+	bprintf(b, "\"now\":%lld", (long long)time(NULL));
+	bput(b, "},", 2);
+}
+
+static void
+status_ifs(struct buf *b)
+{
+	struct ifaddrs *ifa, *i;
+	char addr[INET_ADDRSTRLEN], mask[INET_ADDRSTRLEN];
+
+	if (getifaddrs(&ifa) < 0)
+		return;
+	bprintf(b, "\"ifs\":{");
+	for (i = ifa; i != NULL; i = i->ifa_next) {
+		if (i->ifa_addr == NULL || i->ifa_addr->sa_family != AF_LINK ||
+		    (i->ifa_flags & IFF_LOOPBACK) || i->ifa_data == NULL)
+			continue;
+		const struct if_data *d = i->ifa_data;
+		const struct sockaddr_dl *sdl = (void *)i->ifa_addr;
+		const u_char *m = (const u_char *)CLLADDR(sdl);
+		bstr(b, i->ifa_name);
+		bprintf(b, ":{\"up\":%s,\"link\":%s,\"rx\":%llu,\"tx\":%llu,"
+		    "\"rxp\":%llu,\"txp\":%llu,\"err\":%llu,",
+		    (i->ifa_flags & IFF_UP) ? "true" : "false",
+		    d->ifi_link_state == LINK_STATE_UP ? "true" : "false",
+		    (unsigned long long)d->ifi_ibytes,
+		    (unsigned long long)d->ifi_obytes,
+		    (unsigned long long)d->ifi_ipackets,
+		    (unsigned long long)d->ifi_opackets,
+		    (unsigned long long)(d->ifi_ierrors + d->ifi_oerrors));
+		if (sdl->sdl_alen == 6)
+			bprintf(b, "\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\",",
+			    m[0], m[1], m[2], m[3], m[4], m[5]);
+		/* first IPv4 address of the same interface */
+		for (struct ifaddrs *j = ifa; j != NULL; j = j->ifa_next) {
+			if (j->ifa_addr == NULL ||
+			    j->ifa_addr->sa_family != AF_INET ||
+			    strcmp(j->ifa_name, i->ifa_name) != 0)
+				continue;
+			inet_ntop(AF_INET,
+			    &((struct sockaddr_in *)(void *)j->ifa_addr)->sin_addr,
+			    addr, sizeof(addr));
+			bkv(b, "ip", addr);
+			if (j->ifa_netmask != NULL) {
+				inet_ntop(AF_INET, &((struct sockaddr_in *)
+				    (void *)j->ifa_netmask)->sin_addr,
+				    mask, sizeof(mask));
+				bkv(b, "mask", mask);
+			}
+			break;
+		}
+		bend(b, '}');
+		bput(b, ",", 1);
+	}
+	freeifaddrs(ifa);
+	bend(b, '}');
+	bput(b, ",", 1);
+}
+
+static void
+status_ports(struct buf *b)
+{
+	char s[64];
+	size_t len = sizeof(s);
+	int wan = -1;
+
+	if (sysctlbyname("hw.bcmeth0.ports", s, &len, NULL, 0) == 0)
+		bkv(b, "ports", s);
+	len = sizeof(wan);
+	if (sysctlbyname("hw.bcmeth0.wan_port", &wan, &len, NULL, 0) == 0)
+		bprintf(b, "\"wan_port\":%d,", wan);
+}
+
+static void
+status_file_kv(struct buf *b, const char *name, const char *path)
+{
+	struct kv kv = { 0 };
+
+	kv_load(&kv, path);
+	bstr(b, name);
+	bput(b, ":{", 2);
+	for (int i = 0; i < kv.n; i++)
+		bkv(b, kv.k[i], kv.v[i]);
+	bend(b, '}');
+	bput(b, ",", 1);
+	kv_free(&kv);
+}
+
+static void
+status_dns(struct buf *b)
+{
+	char *r = readfile(RESOLV, 4096), *line, *next, ns[64];
+
+	bprintf(b, "\"dns\":[");
+	for (line = r; line != NULL; line = next) {
+		if ((next = strchr(line, '\n')) != NULL)
+			*next++ = '\0';
+		if (sscanf(line, "nameserver %63s", ns) == 1) {
+			bstr(b, ns);
+			bput(b, ",", 1);
+		}
+	}
+	free(r);
+	bend(b, ']');
+	bput(b, ",", 1);
+}
+
+/* lease file: "mac ip secs-left [host]" per line, secs relative to mtime */
+static void
+status_leases(struct buf *b)
+{
+	struct stat st;
+	char *data = readfile(LEASEFILE, 32768), *line, *next;
+	char mac[32], ip[32], host[80];
+	long left;
+	int n;
+
+	bprintf(b, "\"leases\":[");
+	if (data != NULL && stat(LEASEFILE, &st) == 0) {
+		for (line = data; line != NULL; line = next) {
+			if ((next = strchr(line, '\n')) != NULL)
+				*next++ = '\0';
+			host[0] = '\0';
+			n = sscanf(line, "%31s %31s %ld %79s", mac, ip, &left,
+			    host);
+			if (n < 3)
+				continue;
+			left -= (long)(time(NULL) - st.st_mtime);
+			if (left <= 0)
+				continue;
+			bput(b, "{", 1);
+			bkv(b, "mac", mac);
+			bkv(b, "ip", ip);
+			bkv(b, "host", host);
+			bprintf(b, "\"left\":%ld},", left);
+		}
+	}
+	free(data);
+	bend(b, ']');
+	bput(b, ",", 1);
+}
+
+static void
+status_block(struct buf *b)
+{
+	char *data = readfile(BLOCKFILE, 65536);
+
+	bkv(b, "block", data != NULL ? data : "");
+	free(data);
+}
+
+/* ---- HTTP ---- */
+
+struct req {
+	char	*method, *path;
+	char	*host, *key, *xrw;
+	char	*body;
+	size_t	bodylen;
+};
+
+static void
+reply(int fd, int code, const char *type, const char *body, size_t len)
+{
+	struct buf h = { NULL, 0, 0 };
+	const char *msg;
+
+	switch (code) {
+	case 200: msg = "OK"; break;
+	case 400: msg = "Bad Request"; break;
+	case 401: msg = "Unauthorized"; break;
+	case 403: msg = "Forbidden"; break;
+	case 404: msg = "Not Found"; break;
+	case 405: msg = "Method Not Allowed"; break;
+	case 413: msg = "Payload Too Large"; break;
+	default: msg = "Internal Server Error"; break;
+	}
+	bprintf(&h, "HTTP/1.0 %d %s\r\nContent-Type: %s\r\n"
+	    "Content-Length: %zu\r\nConnection: close\r\n"
+	    "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
+	    "X-Frame-Options: DENY\r\n"
+	    "Content-Security-Policy: default-src 'self'; "
+	    "style-src 'unsafe-inline'; script-src 'unsafe-inline'\r\n\r\n",
+	    code, msg, type, len);
+	if (h.p != NULL) {
+		(void)write(fd, h.p, h.len);
+		size_t off = 0;
+		while (off < len) {
+			ssize_t n = write(fd, body + off, len - off);
+			if (n <= 0)
+				break;
+			off += (size_t)n;
+		}
+	}
+	free(h.p);
+}
+
+static void
+reply_json(int fd, int code, const char *json)
+{
+	reply(fd, code, "application/json; charset=utf-8", json, strlen(json));
+}
+
+static void
+reply_err(int fd, int code, const char *what)
+{
+	struct buf b = { NULL, 0, 0 };
+
+	bput(&b, "{", 1);
+	bkv(&b, "error", what);
+	bend(&b, '}');
+	reply_json(fd, code, b.p != NULL ? b.p : "{}");
+	free(b.p);
+}
+
+/* Host header must be our address or name (port 80 optional) */
+static bool
+host_ok(const char *h)
+{
+	char name[MAXHOSTNAMELEN + 8], fq[MAXHOSTNAMELEN + 8];
+	const char *dom;
+	size_t l;
+	struct kv conf = { 0 };
+	bool ok;
+
+	if (h == NULL)
+		return false;
+	strlcpy(name, h, sizeof(name));
+	l = strlen(name);
+	if (l > 3 && strcmp(name + l - 3, ":80") == 0)
+		name[l - 3] = '\0';
+	for (char *p = name; *p; p++)
+		*p = (char)tolower((u_char)*p);
+	kv_load(&conf, conffile);
+	dom = kv_get(&conf, "DOMAIN");
+	snprintf(fq, sizeof(fq), "%s.%s", myname, dom != NULL ? dom : "lan");
+	ok = strcmp(name, listen_addr) == 0 || strcmp(name, myname) == 0 ||
+	    strcmp(name, fq) == 0;
+	kv_free(&conf);
+	return ok;
+}
+
+static char *
+key_load(void)
+{
+	char *k = readfile(keyfile, 256);
+	size_t l;
+
+	if (k == NULL)
+		return NULL;
+	l = strlen(k);
+	while (l > 0 && isspace((u_char)k[l - 1]))
+		k[--l] = '\0';
+	if (l == 0) {
+		free(k);
+		return NULL;
+	}
+	return k;
+}
+
+static bool
+key_eq(const char *a, const char *b)
+{
+	size_t la = strlen(a), lb = strlen(b), n = MAX(la, lb);
+	u_char d = la != lb;
+
+	for (size_t i = 0; i < n; i++)
+		d |= (u_char)(i < la ? a[i] : 0) ^ (u_char)(i < lb ? b[i] : 0);
+	return d == 0;
+}
+
+static bool
+valid_ip(const char *s, struct in_addr *a)
+{
+	return s != NULL && inet_pton(AF_INET, s, a) == 1;
+}
+
+static bool
+num(const char *s, long lo, long hi, long *v)
+{
+	char *e;
+
+	if (s == NULL || *s == '\0')
+		return false;
+	errno = 0;
+	*v = strtol(s, &e, 10);
+	return errno == 0 && *e == '\0' && *v >= lo && *v <= hi;
+}
+
+static int
+run_rc(const char *part)
+{
+	char cmd[64];
+
+	snprintf(cmd, sizeof(cmd), "/bin/sh /etc/rc.router %s", part);
+	return system(cmd);
+}
+
+static void
+api_status(int fd, bool setup)
+{
+	struct buf b = { NULL, 0, 0 };
+
+	bput(&b, "{", 1);
+	if (setup) {
+		bprintf(&b, "\"setup\":true,");
+		bkv(&b, "hostname", myname);
+	} else {
+		status_system(&b);
+		status_ifs(&b);
+		status_ports(&b);
+		status_file_kv(&b, "wan", WANSTATE);
+		status_dns(&b);
+		status_leases(&b);
+		status_file_kv(&b, "conf", conffile);
+		status_block(&b);
+	}
+	bend(&b, '}');
+	if (b.p == NULL)
+		reply_err(fd, 500, "nomem");
+	else
+		reply_json(fd, 200, b.p);
+	free(b.p);
+}
+
+static void
+api_dhcp(int fd, struct kv *f)
+{
+	struct kv conf = { 0 };
+	struct in_addr lan, a1, a2;
+	const char *on = kv_get(f, "on");
+	char range[40];
+	long lease;
+
+	kv_load(&conf, conffile);
+	if (!valid_ip(kv_get(&conf, "LAN_IP"), &lan) ||
+	    !valid_ip(kv_get(f, "first"), &a1) ||
+	    !valid_ip(kv_get(f, "last"), &a2) ||
+	    !num(kv_get(f, "lease"), 300, 7 * 86400, &lease) ||
+	    on == NULL || (strcmp(on, "yes") != 0 && strcmp(on, "no") != 0)) {
+		kv_free(&conf);
+		reply_err(fd, 400, "invalid");
+		return;
+	}
+	/* same /24 as the LAN, first <= last, not the router itself */
+	uint32_t l = ntohl(lan.s_addr), x = ntohl(a1.s_addr),
+	    y = ntohl(a2.s_addr);
+	if ((x & ~0xffU) != (l & ~0xffU) || (y & ~0xffU) != (l & ~0xffU) ||
+	    x > y || (x & 0xff) == 0 || (y & 0xff) == 255 ||
+	    (l >= x && l <= y)) {
+		kv_free(&conf);
+		reply_err(fd, 400, "range");
+		return;
+	}
+	snprintf(range, sizeof(range), "%s-%s", kv_get(f, "first"),
+	    kv_get(f, "last"));
+	kv_set(&conf, "DHCP_ON", on);
+	kv_set(&conf, "DHCP_RANGE", range);
+	snprintf(range, sizeof(range), "%ld", lease);
+	kv_set(&conf, "DHCP_LEASE", range);
+	if (!conf_save(&conf)) {
+		kv_free(&conf);
+		reply_err(fd, 500, "save");
+		return;
+	}
+	kv_free(&conf);
+	run_rc("dhcp");
+	reply_json(fd, 200, "{\"saved\":true}");
+}
+
+static void
+api_wanport(int fd, struct kv *f)
+{
+	struct kv conf = { 0 };
+	long port;
+	int p;
+	char s[8];
+
+	if (!num(kv_get(f, "port"), -1, 3, &port)) {
+		reply_err(fd, 400, "invalid");
+		return;
+	}
+	p = (int)port;
+	if (sysctlbyname("hw.bcmeth0.wan_port", NULL, NULL, &p,
+	    sizeof(p)) < 0) {
+		reply_err(fd, 500, "sysctl");
+		return;
+	}
+	kv_load(&conf, conffile);
+	snprintf(s, sizeof(s), "%d", p);
+	kv_set(&conf, "WAN_PORT", s);
+	conf_save(&conf);
+	kv_free(&conf);
+	reply_json(fd, 200, "{\"saved\":true}");
+}
+
+static bool
+valid_name(const char *s)
+{
+	size_t l = strlen(s);
+
+	if (l == 0 || l > 253 || s[0] == '.' || s[0] == '-' ||
+	    strchr(s, '.') == NULL)
+		return false;
+	for (; *s; s++)
+		if (!isalnum((u_char)*s) && *s != '-' && *s != '.' &&
+		    *s != '_')
+			return false;
+	return true;
+}
+
+static void
+api_block(int fd, struct kv *f)
+{
+	const char *list = kv_get(f, "list");
+	struct buf out = { NULL, 0, 0 }, bad = { NULL, 0, 0 };
+	char *copy, *line, *next, *p;
+	int n = 0;
+
+	if (list == NULL || strlen(list) > 60000) {
+		reply_err(fd, 400, "invalid");
+		return;
+	}
+	copy = strdup(list);
+	for (line = copy; line != NULL; line = next) {
+		next = strpbrk(line, "\r\n ,");
+		if (next != NULL)
+			*next++ = '\0';
+		for (p = line; *p; p++)
+			*p = (char)tolower((u_char)*p);
+		if (*line == '\0')
+			continue;
+		if (!valid_name(line)) {
+			if (bad.len == 0)
+				bstr(&bad, line);
+			continue;
+		}
+		bprintf(&out, "%s\n", line);
+		n++;
+	}
+	free(copy);
+	if (bad.len > 0) {
+		struct buf r = { NULL, 0, 0 };
+		bprintf(&r, "{\"error\":\"name\",\"name\":%s}", bad.p);
+		reply_json(fd, 400, r.p != NULL ? r.p : "{}");
+		free(r.p);
+	} else if (!writefile(BLOCKFILE, out.p != NULL ? out.p : "", 0644))
+		reply_err(fd, 500, "save");
+	else {
+		char r[48];
+		snprintf(r, sizeof(r), "{\"saved\":true,\"count\":%d}", n);
+		reply_json(fd, 200, r);
+	}
+	free(out.p);
+	free(bad.p);
+}
+
+static void
+api_key(int fd, struct kv *f)
+{
+	const char *k = kv_get(f, "new");
+	char line[80];
+	size_t l;
+
+	if (k == NULL || (l = strlen(k)) < 6 || l > 64) {
+		reply_err(fd, 400, "length");
+		return;
+	}
+	for (const char *p = k; *p; p++)
+		if ((u_char)*p < 0x21 || (u_char)*p > 0x7e) {
+			reply_err(fd, 400, "chars");
+			return;
+		}
+	snprintf(line, sizeof(line), "%s\n", k);
+	if (!writefile(keyfile, line, 0600))
+		reply_err(fd, 500, "save");
+	else
+		reply_json(fd, 200, "{\"saved\":true}");
+}
+
+/* read the whole request (headers + Content-Length body) */
+static int
+read_req(int fd, char *buf, size_t size, struct req *r)
+{
+	size_t len = 0, clen = 0;
+	char *hend = NULL, *line, *next, *colon, *v;
+	ssize_t n;
+
+	memset(r, 0, sizeof(*r));
+	for (;;) {
+		if (len >= size - 1)
+			return 413;
+		n = read(fd, buf + len, size - 1 - len);
+		if (n <= 0)
+			return -1;
+		len += (size_t)n;
+		buf[len] = '\0';
+		if (hend == NULL && (hend = strstr(buf, "\r\n\r\n")) != NULL) {
+			*hend = '\0';
+			hend += 4;
+			/* request line */
+			line = buf;
+			if ((next = strstr(line, "\r\n")) != NULL) {
+				*next = '\0';
+				next += 2;
+			}
+			r->method = strsep(&line, " ");
+			r->path = strsep(&line, " ");
+			if (r->method == NULL || r->path == NULL)
+				return 400;
+			for (line = next; line != NULL; line = next) {
+				if ((next = strstr(line, "\r\n")) != NULL) {
+					*next = '\0';
+					next += 2;
+				}
+				if ((colon = strchr(line, ':')) == NULL)
+					continue;
+				*colon = '\0';
+				for (v = colon + 1; *v == ' ' || *v == '\t'; v++)
+					;
+				if (strcasecmp(line, "Host") == 0)
+					r->host = v;
+				else if (strcasecmp(line, "X-Panel-Key") == 0)
+					r->key = v;
+				else if (strcasecmp(line, "X-Requested-With") == 0)
+					r->xrw = v;
+				else if (strcasecmp(line, "Content-Length") == 0) {
+					long l;
+					if (!num(v, 0, (long)size, &l))
+						return 400;
+					clen = (size_t)l;
+				}
+			}
+			if ((size_t)(hend - buf) + clen >= size)
+				return 413;
+		}
+		if (hend != NULL && (size_t)(buf + len - hend) >= clen) {
+			r->body = hend;
+			r->bodylen = clen;
+			hend[clen] = '\0';
+			return 0;
+		}
+	}
+}
+
+static void
+handle(int fd)
+{
+	static char buf[MAXREQ];
+	struct req r;
+	struct kv form = { 0 };
+	char *key, *page;
+	bool get, post;
+	int e;
+
+	if ((e = read_req(fd, buf, sizeof(buf), &r)) != 0) {
+		if (e > 0)
+			reply_err(fd, e, "request");
+		return;
+	}
+	if (!host_ok(r.host)) {
+		reply_err(fd, 403, "host");
+		return;
+	}
+	get = strcmp(r.method, "GET") == 0;
+	post = strcmp(r.method, "POST") == 0;
+
+	if (strcmp(r.path, "/") == 0 || strcmp(r.path, "/index.html") == 0) {
+		if (!get) {
+			reply_err(fd, 405, "method");
+		} else if ((page = readfile(pagefile, 262144)) == NULL) {
+			reply_err(fd, 404, "page");
+		} else {
+			reply(fd, 200, "text/html; charset=utf-8", page,
+			    strlen(page));
+			free(page);
+		}
+		return;
+	}
+	if (strncmp(r.path, "/api/", 5) != 0) {
+		reply_err(fd, 404, "path");
+		return;
+	}
+	if (!get && !post) {
+		reply_err(fd, 405, "method");
+		return;
+	}
+	if (post && (r.xrw == NULL || *r.xrw == '\0')) {
+		reply_err(fd, 403, "xrw");
+		return;
+	}
+
+	key = key_load();
+	if (key == NULL) {
+		/* first start: only status (setup) and setting the key */
+		if (get && strcmp(r.path, "/api/status") == 0)
+			api_status(fd, true);
+		else if (post && strcmp(r.path, "/api/key") == 0) {
+			kv_form(&form, r.body);
+			api_key(fd, &form);
+		} else
+			reply_err(fd, 403, "setup");
+		kv_free(&form);
+		return;
+	}
+	if (r.key == NULL || !key_eq(r.key, key)) {
+		free(key);
+		sleep(1);	/* slow down guessing */
+		reply_err(fd, 401, "key");
+		return;
+	}
+	free(key);
+
+	if (get && strcmp(r.path, "/api/status") == 0) {
+		api_status(fd, false);
+		return;
+	}
+	if (!post) {
+		reply_err(fd, 404, "path");
+		return;
+	}
+	kv_form(&form, r.body);
+	if (strcmp(r.path, "/api/key") == 0)
+		api_key(fd, &form);
+	else if (strcmp(r.path, "/api/dhcp") == 0)
+		api_dhcp(fd, &form);
+	else if (strcmp(r.path, "/api/wanport") == 0)
+		api_wanport(fd, &form);
+	else if (strcmp(r.path, "/api/block") == 0)
+		api_block(fd, &form);
+	else if (strcmp(r.path, "/api/reboot") == 0) {
+		reply_json(fd, 200, "{\"rebooting\":true}");
+		shutdown(fd, SHUT_WR);
+		close(fd);
+		syslog(LOG_NOTICE, "reboot from the dashboard");
+		sync();
+		sleep(1);
+		reboot(RB_AUTOBOOT, NULL);
+	} else
+		reply_err(fd, 404, "path");
+	kv_free(&form);
+}
+
+static void
+usage(void)
+{
+	fprintf(stderr, "usage: spwebd [-f] [-a addr] [-c router.conf] "
+	    "[-k keyfile] [-p page]\n");
+	exit(1);
+}
+
+int
+main(int argc, char **argv)
+{
+	struct sockaddr_in sin;
+	struct timeval tv = { 5, 0 };
+	int ch, s, c, on = 1, fg = 0;
+
+	while ((ch = getopt(argc, argv, "a:c:fk:p:")) != -1) {
+		switch (ch) {
+		case 'a':
+			listen_addr = optarg;
+			break;
+		case 'c':
+			conffile = optarg;
+			break;
+		case 'f':
+			fg = 1;
+			break;
+		case 'k':
+			keyfile = optarg;
+			break;
+		case 'p':
+			pagefile = optarg;
+			break;
+		default:
+			usage();
+		}
+	}
+	if (argc != optind)
+		usage();
+
+	gethostname(myname, sizeof(myname));
+	for (char *p = myname; *p; p++)
+		*p = (char)tolower((u_char)*p);
+
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_len = sizeof(sin);
+	sin.sin_family = AF_INET;
+	sin.sin_port = htons(80);
+	if (inet_pton(AF_INET, listen_addr, &sin.sin_addr) != 1)
+		errx(1, "bad address %s", listen_addr);
+	if ((s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0)) < 0)
+		err(1, "socket");
+	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+	if (bind(s, (struct sockaddr *)&sin, sizeof(sin)) < 0)
+		err(1, "bind %s:80", listen_addr);
+	if (listen(s, 8) < 0)
+		err(1, "listen");
+
+	signal(SIGPIPE, SIG_IGN);
+	signal(SIGCHLD, SIG_DFL);
+	openlog("spwebd", LOG_PID, LOG_DAEMON);
+	if (!fg && daemon(0, 0) < 0)
+		err(1, "daemon");
+	syslog(LOG_INFO, "listening on %s:80", listen_addr);
+
+	for (;;) {
+		c = accept4(s, NULL, NULL, SOCK_CLOEXEC);
+		if (c < 0) {
+			if (errno != EINTR)
+				sleep(1);
+			continue;
+		}
+		setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+		setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+		handle(c);
+		close(c);
+	}
+}

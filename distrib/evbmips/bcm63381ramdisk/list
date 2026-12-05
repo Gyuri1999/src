@@ -61,6 +61,7 @@ PROG	sbin/npfctl
 PROG	sbin/dhcpcd
 PROG	usr/sbin/spdhcpd
 PROG	usr/sbin/spdnsd
+PROG	usr/sbin/spwebd
 
 SPECIAL	ifconfig	srcdir	distrib/utils/x_ifconfig
 SPECIAL	ping		srcdir	distrib/utils/x_ping
@@ -73,6 +74,7 @@ SPECIAL	dhcpcd		srcdir	external/bsd/dhcpcd/sbin/dhcpcd
 SPECIAL	npfctl		srcdir	usr.sbin/npf/npfctl
 SPECIAL	spdhcpd		srcdir	distrib/evbmips/bcm63381ramdisk/spdhcpd
 SPECIAL	spdnsd		srcdir	distrib/evbmips/bcm63381ramdisk/spdnsd
+SPECIAL	spwebd		srcdir	distrib/evbmips/bcm63381ramdisk/spwebd
 
 LIBS	libhack.o -lnpf -lpcap -ly -ledit -lutil -lcurses -lterminfo -lkvm -lcrypt -ll -lm -lprop -lbz2 -llzma -lz
 
@@ -86,3 +88,5 @@ COPY	${CURDIR}/rc.router			etc/rc.router
 COPY	${CURDIR}/npf.conf			etc/npf.conf
 COPY	${CURDIR}/dhcpcd.conf			etc/dhcpcd.conf
 COPY	${CURDIR}/dhcpcd-hook			etc/dhcpcd-hook	555
+COPY	${CURDIR}/router.conf			etc/router.conf
+COPY	${CURDIR}/spwebd.html			etc/spwebd.html

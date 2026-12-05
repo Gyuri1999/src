@@ -2,7 +2,8 @@
 #	$NetBSD$
 #
 # dhcpcd hook: DNS servers from the WAN go to /etc/resolv.conf (read by
-# spdnsd), and npf is reloaded so NAT uses the new WAN address.
+# spdnsd), npf is reloaded so NAT uses the new WAN address, and the
+# state goes to /tmp/wan.state for the dashboard.
 
 case "$reason" in
 BOUND|RENEW|REBIND|REBOOT|STATIC)
@@ -12,10 +13,23 @@ BOUND|RENEW|REBIND|REBOOT|STATIC)
 	done
 	mv /etc/resolv.conf.new /etc/resolv.conf
 	npfctl reload /etc/npf.conf
+	cat > /tmp/wan.state <<EOT
+state=up
+reason=$reason
+ip=$new_ip_address
+mask=$new_subnet_mask
+router=$new_routers
+dns=$new_domain_name_servers
+lease=$new_dhcp_lease_time
+server=$new_dhcp_server_identifier
+since=$(date +%s)
+EOT
 	echo "$(date): $reason $interface $new_ip_address" \
 	    "router $new_routers dns $new_domain_name_servers" >> /tmp/wan.log
 	;;
 EXPIRE|FAIL|RELEASE|STOP|NOCARRIER)
 	echo "$(date): $reason $interface" >> /tmp/wan.log
+	printf 'state=down\nreason=%s\nsince=%s\n' "$reason" "$(date +%s)" \
+	    > /tmp/wan.state
 	;;
 esac

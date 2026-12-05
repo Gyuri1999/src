@@ -358,6 +358,29 @@ bcmeth_sysctl_wanport(SYSCTLFN_ARGS)
 	return 0;
 }
 
+/* "100F - - 100F": speed and duplex of each port, "-" without link. */
+static int
+bcmeth_sysctl_ports(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bcmeth_softc * const sc = node.sysctl_data;
+	char buf[8 * NPORTS], *b = buf;
+	int p;
+
+	for (p = 0; p < NPORTS; p++) {
+		uint8_t lk = sc->sc_link[p];
+		if (lk == 0)
+			b += snprintf(b, buf + sizeof(buf) - b, "%s-", p ? " " : "");
+		else
+			b += snprintf(b, buf + sizeof(buf) - b, "%s%s%c",
+			    p ? " " : "", (lk & OVR_100) ? "100" : "10",
+			    (lk & OVR_FDX) ? 'F' : 'H');
+	}
+	node.sysctl_data = buf;
+	node.sysctl_size = strlen(buf) + 1;
+	return sysctl_lookup(SYSCTLFN_CALL(&node));
+}
+
 static void
 bcmeth_attach_if(struct bcmeth_softc *sc, int idx, const char *name,
     const uint8_t *enaddr)
@@ -464,6 +487,11 @@ bcmeth_attach(device_t parent, device_t self, void *aux)
 		    CTLFLAG_READWRITE, CTLTYPE_INT, "wan_port",
 		    SYSCTL_DESCR("switch port of wan0 (-1: none)"),
 		    bcmeth_sysctl_wanport, 0, (void *)sc, 0,
+		    CTL_CREATE, CTL_EOL),
+		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
+		    CTLFLAG_READONLY, CTLTYPE_STRING, "ports",
+		    SYSCTL_DESCR("link of switch ports 0-3"),
+		    bcmeth_sysctl_ports, 0, (void *)sc, 0,
 		    CTL_CREATE, CTL_EOL);
 
 	sc->sc_ih = evbmips_intr_establish(RX_IRQ, bcmeth_intr, sc);

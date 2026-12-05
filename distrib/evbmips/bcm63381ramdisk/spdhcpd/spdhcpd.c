@@ -103,6 +103,8 @@ static const char	*domain = "lan";
 static const char	*leasefile = "/tmp/dhcpd.leases";
 static int		bpf = -1, usock = -1;
 
+static bool	in_pool(struct in_addr);
+
 static time_t
 now(void)
 {
@@ -133,6 +135,33 @@ save_leases(void)
 	}
 	fclose(f);
 	rename(tmp, leasefile);
+}
+
+/* Take over the leases a previous run wrote (after a restart). */
+static void
+load_leases(void)
+{
+	char line[256], mac[32], ip[32], host[64];
+	long long left;
+	struct ether_addr *ea;
+	struct in_addr a;
+	FILE *f;
+
+	if ((f = fopen(leasefile, "r")) == NULL)
+		return;
+	while (nlease < MAXLEASE && fgets(line, sizeof(line), f) != NULL) {
+		if (sscanf(line, "%31s %31s %lld %63s", mac, ip, &left,
+		    host) != 4 || left <= 0 || (ea = ether_aton(mac)) == NULL ||
+		    inet_aton(ip, &a) == 0 || !in_pool(a))
+			continue;
+		memcpy(leases[nlease].mac, ea, ETHER_ADDR_LEN);
+		leases[nlease].ip = a;
+		leases[nlease].expire = now() + left;
+		strlcpy(leases[nlease].host, strcmp(host, "-") ? host : "",
+		    sizeof(leases[nlease].host));
+		nlease++;
+	}
+	fclose(f);
 }
 
 static struct lease *
@@ -573,6 +602,7 @@ main(int argc, char **argv)
 	syslog(LOG_INFO, "serving %s on %s, pool %s-", inet_ntoa(myip),
 	    ifname, inet_ntoa(first));
 	syslog(LOG_INFO, "... %s, lease %us", inet_ntoa(last), leasetime);
+	load_leases();
 	save_leases();
 
 	for (;;) {
