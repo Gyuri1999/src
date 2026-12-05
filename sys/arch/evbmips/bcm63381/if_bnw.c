@@ -9,6 +9,8 @@
  * Stage 2 (after root is mounted): load the b43 microcode
  * (/libdata/firmware/bnw/ucode30_mimo.fw, cut from Broadcom's wl driver
  * with b43-fwcutter) into the core and start it.
+ * Stage 3: hand the chip to the b43 PHY code (sys/external/gpl2/b43):
+ * SPROM image, initial values, PHY and radio init, channel.
  * No interface is attached yet.
  *
  * BAR0 (32 KiB): 0x0000 window 1 (backplane address in config 0x80),
@@ -31,6 +33,8 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <dev/pci/pcidevs.h>
 
 #include <dev/firmload.h>
+
+#include <external/gpl2/b43/bnw_phy.h>
 
 #define	BNW_PCI_BAR0_WIN	0x80
 #define	BNW_PCI_BAR0_WIN2	0x84
@@ -94,6 +98,11 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	SHM_SH_UCODETIME	0x0006
 
 #define	BNW_FW_UCODE		"ucode30_mimo.fw"
+#define	BNW_FW_INITVALS		"n16initvals30.fw"
+#define	BNW_FW_BSINITVALS	"n16bsinitvals30.fw"
+#define	BNW_FW_SPROM		"sprom.bin"
+#define	 D11_MACCTL_SHM_EN	0x00000100
+#define	 D11_MACCTL_INFRA	0x00020000
 #define	D11_RADIO_CTL		0x3d8
 #define	D11_RADIO_DATA		0x3da
 #define	D11_PHY_VER		0x3e0
@@ -109,6 +118,10 @@ struct bnw_softc {
 	bool			sc_swap16;
 	bool			sc_core_up;
 	uint16_t		sc_fwrev, sc_fwpatch;
+	uint32_t		sc_chipid;
+	uint32_t		sc_win2;	/* backplane address of window 2 */
+	uint8_t			sc_d11rev;
+	struct bnw_phy		*sc_phy;
 };
 
 static int	bnw_match(device_t, cfdata_t, void *);
@@ -142,6 +155,59 @@ bnw_wr2(struct bnw_softc *sc, bus_size_t o, uint16_t v)
 {
 	bus_space_write_2(sc->sc_bst, sc->sc_bsh, o ^ sc->sc_x16,
 	    sc->sc_swap16 ? bswap16(v) : v);
+}
+
+/* 802.11 core registers and backplane access for the PHY code */
+uint16_t
+bnw_reg_read2(void *v, uint16_t o)
+{
+	return bnw_rd2(v, BNW_WIN1 + o);
+}
+
+void
+bnw_reg_write2(void *v, uint16_t o, uint16_t val)
+{
+	bnw_wr2(v, BNW_WIN1 + o, val);
+}
+
+uint32_t
+bnw_reg_read4(void *v, uint16_t o)
+{
+	return bnw_rd4(v, BNW_WIN1 + o);
+}
+
+void
+bnw_reg_write4(void *v, uint16_t o, uint32_t val)
+{
+	bnw_wr4(v, BNW_WIN1 + o, val);
+}
+
+static bus_size_t
+bnw_win2(struct bnw_softc *sc, uint32_t addr)
+{
+	const uint32_t base = addr & ~0xfffU;
+
+	if (sc->sc_win2 != base) {
+		pci_conf_write(sc->sc_pc, sc->sc_tag, BNW_PCI_BAR0_WIN2, base);
+		sc->sc_win2 = base;
+	}
+	return BNW_WIN2 + (addr & 0xfff);
+}
+
+uint32_t
+bnw_bp_read4(void *v, uint32_t addr)
+{
+	struct bnw_softc *sc = v;
+
+	return bnw_rd4(sc, bnw_win2(sc, addr));
+}
+
+void
+bnw_bp_write4(void *v, uint32_t addr, uint32_t val)
+{
+	struct bnw_softc *sc = v;
+
+	bnw_wr4(sc, bnw_win2(sc, addr), val);
 }
 
 /*
@@ -318,7 +384,8 @@ bnw_ucode_start(struct bnw_softc *sc)
 	bnw_wr4(sc, D11_IRQ_MASK, 0);
 	macctl = bnw_rd4(sc, D11_MACCTL);
 	macctl &= ~D11_MACCTL_PSM_RUN;
-	macctl |= D11_MACCTL_GMODE | D11_MACCTL_IHR_EN | D11_MACCTL_PSM_JMP0;
+	macctl |= D11_MACCTL_GMODE | D11_MACCTL_IHR_EN | D11_MACCTL_SHM_EN |
+	    D11_MACCTL_INFRA | D11_MACCTL_PSM_JMP0;
 	bnw_wr4(sc, D11_MACCTL, macctl);
 
 	for (i = 0; i < 64; i++)
@@ -367,13 +434,92 @@ bnw_ucode_start(struct bnw_softc *sc)
 	return 0;
 }
 
+/* a file without b43 header (the SPROM image) */
+static int
+bnw_file_load(struct bnw_softc *sc, const char *name, uint8_t **bufp,
+    size_t *lenp)
+{
+	firmware_handle_t fh;
+	int error;
+
+	if ((error = firmware_open("bnw", name, &fh)) != 0) {
+		aprint_error_dev(sc->sc_dev, "can't open %s (%d)\n", name,
+		    error);
+		return error;
+	}
+	*lenp = firmware_get_size(fh);
+	if (*lenp == 0 || *lenp > 4096) {
+		firmware_close(fh);
+		return EINVAL;
+	}
+	*bufp = firmware_malloc(*lenp);
+	error = firmware_read(fh, 0, *bufp, *lenp);
+	firmware_close(fh);
+	if (error != 0)
+		firmware_free(*bufp, *lenp);
+	return error;
+}
+
+static void
+bnw_phy_start(struct bnw_softc *sc)
+{
+	struct bnw_phy_args a;
+	uint8_t *sprom = NULL, *iv = NULL, *bsiv = NULL;
+	size_t spromlen = 0, ivlen = 0, bsivlen = 0;
+	int error;
+
+	if (bnw_file_load(sc, BNW_FW_SPROM, &sprom, &spromlen) != 0)
+		return;
+	memset(&a, 0, sizeof(a));
+	a.sc = sc;
+	a.name = device_xname(sc->sc_dev);
+	a.chip_id = sc->sc_chipid & 0xffff;
+	a.chip_rev = (sc->sc_chipid >> 16) & 0xf;
+	a.chip_pkg = (sc->sc_chipid >> 20) & 0xf;
+	a.core_rev = sc->sc_d11rev;
+	a.cc_addr = BNW_ADDR_CC;
+	a.d11_addr = BNW_ADDR_D11;
+	a.d11_wrap = BNW_ADDR_D11_WRAP;
+	a.sprom = sprom;
+	a.sprom_len = spromlen;
+	a.fw_rev = sc->sc_fwrev;
+	a.fw_patch = sc->sc_fwpatch;
+	sc->sc_phy = bnw_phy_attach(&a);
+	firmware_free(sprom, spromlen);
+	if (sc->sc_phy == NULL) {
+		aprint_error_dev(sc->sc_dev, "PHY attach failed\n");
+		return;
+	}
+
+	if (bnw_fw_load(sc, BNW_FW_INITVALS, 'i', &iv, &ivlen) != 0)
+		return;
+	if (bnw_fw_load(sc, BNW_FW_BSINITVALS, 'i', &bsiv, &bsivlen) != 0) {
+		firmware_free(iv, ivlen);
+		return;
+	}
+	error = bnw_phy_chip_init(sc->sc_phy, iv, ivlen, bsiv, bsivlen, 1);
+	firmware_free(iv, ivlen);
+	firmware_free(bsiv, bsivlen);
+	if (error != 0) {
+		aprint_error_dev(sc->sc_dev, "PHY init failed (%d)\n", error);
+		return;
+	}
+	aprint_normal_dev(sc->sc_dev, "PHY and radio initialized, channel 1; "
+	    "macctl 0x%08x\n", bnw_rd4(sc, D11_MACCTL));
+	for (int ch = 6; ch <= 11; ch += 5) {
+		error = bnw_phy_set_channel(sc->sc_phy, ch);
+		aprint_normal_dev(sc->sc_dev, "channel %d: %s (%d)\n", ch,
+		    error == 0 ? "ok" : "failed", error);
+	}
+}
+
 static void
 bnw_mountroot(device_t self)
 {
 	struct bnw_softc *sc = device_private(self);
 
-	if (sc->sc_core_up)
-		(void)bnw_ucode_start(sc);
+	if (sc->sc_core_up && bnw_ucode_start(sc) == 0)
+		bnw_phy_start(sc);
 }
 
 static int
@@ -417,6 +563,7 @@ bnw_attach(device_t parent, device_t self, void *aux)
 
 	pci_conf_write(sc->sc_pc, sc->sc_tag, BNW_PCI_BAR0_WIN, BNW_ADDR_CC);
 	chipid = bnw_rd4(sc, BNW_CC + CC_CHIPID);
+	sc->sc_chipid = chipid;
 	aprint_normal(": BCM%u rev %u, pkg %u\n", chipid & 0xffff,
 	    (chipid >> 16) & 0xf, (chipid >> 20) & 0xf);
 
@@ -437,6 +584,9 @@ bnw_attach(device_t parent, device_t self, void *aux)
 	/* window 2 on the 802.11 core's wrapper: always readable */
 	pci_conf_write(sc->sc_pc, sc->sc_tag, BNW_PCI_BAR0_WIN2,
 	    BNW_ADDR_D11_WRAP);
+	sc->sc_win2 = BNW_ADDR_D11_WRAP;
+	/* 802.11 core revision of this chip (from its EROM) */
+	sc->sc_d11rev = 30;
 	ioctl = bnw_rd4(sc, BNW_WIN2 + AI_IOCTL);
 	iost = bnw_rd4(sc, BNW_WIN2 + AI_IOST);
 	rst = bnw_rd4(sc, BNW_WIN2 + AI_RESETCTL);

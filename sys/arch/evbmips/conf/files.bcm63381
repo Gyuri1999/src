@@ -47,6 +47,15 @@ file	arch/evbmips/bcm63381/bcmpcie.c		bcmpcie
 device	bnw: firmload
 attach	bnw at pci
 file	arch/evbmips/bcm63381/if_bnw.c		bnw
+# N-PHY and 2057 radio code imported from Linux b43 (GPL-2.0)
+makeoptions	bnw	CPPFLAGS+="-I$S/external/gpl2/b43 -I$S/external/gpl2/b43/compat -I$S/external/gpl2/b43/dist"
+file	external/gpl2/b43/b43_glue.c		bnw
+file	external/gpl2/b43/b43_phy_n.c		bnw
+file	external/gpl2/b43/b43_phy_common.c	bnw
+file	external/gpl2/b43/b43_tables_nphy.c	bnw
+file	external/gpl2/b43/b43_radio_2057.c	bnw
+file	external/gpl2/b43/b43_ppr.c		bnw
+file	external/gpl2/b43/b43_cordic.c		bnw
 
 # Memory disk
 file	dev/md_root.c				memory_disk_hooks
