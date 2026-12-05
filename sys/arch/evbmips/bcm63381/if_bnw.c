@@ -4,8 +4,11 @@
  * bnw: Broadcom BCM43217 (and relatives) 802.11 N-PHY wireless, on an AI
  * (BCMA) backplane behind a PCIe host interface.
  *
- * First stage: map BAR0, check PMU/clocks, take the 802.11 core out of
+ * Stage 1: map BAR0, check PMU/clocks, take the 802.11 core out of
  * reset through its AI wrapper and read the PHY and radio identification.
+ * Stage 2 (after root is mounted): load the b43 microcode
+ * (/libdata/firmware/bnw/ucode30_mimo.fw, cut from Broadcom's wl driver
+ * with b43-fwcutter) into the core and start it.
  * No interface is attached yet.
  *
  * BAR0 (32 KiB): 0x0000 window 1 (backplane address in config 0x80),
@@ -20,11 +23,14 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <sys/param.h>
 #include <sys/bus.h>
 #include <sys/device.h>
+#include <sys/endian.h>
 #include <sys/systm.h>
 
 #include <dev/pci/pcireg.h>
 #include <dev/pci/pcivar.h>
 #include <dev/pci/pcidevs.h>
+
+#include <dev/firmload.h>
 
 #define	BNW_PCI_BAR0_WIN	0x80
 #define	BNW_PCI_BAR0_WIN2	0x84
@@ -61,7 +67,33 @@ __KERNEL_RCSID(0, "$NetBSD$");
 
 /* 802.11 core */
 #define	D11_MACCTL		0x120
+#define	 D11_MACCTL_PSM_RUN	0x00000002
+#define	 D11_MACCTL_PSM_JMP0	0x00000004
+#define	 D11_MACCTL_IHR_EN	0x00000400
+#define	 D11_MACCTL_GMODE	0x80000000
+#define	D11_IRQ_REASON		0x128
+#define	 D11_IRQ_MAC_SUSPENDED	0x00000001
+#define	D11_IRQ_MASK		0x12c
+#define	D11_SHM_CTL		0x160
+#define	D11_SHM_DATA		0x164
+#define	D11_SHM_DATA_UNAL	0x166
 #define	D11_CLKCTLST		0x1e0
+#define	 D11_CLKCTLST_FORCEHT	0x00000002
+#define	 D11_CLKCTLST_PLLREQ	0x00000300	/* 802.11 + PHY PLL */
+#define	 D11_CLKCTLST_HTAVAIL	0x00020000
+#define	 D11_CLKCTLST_PLLST	0x03000000
+
+/* shared memory routing */
+#define	SHM_UCODE		0x0000
+#define	SHM_SHARED		0x0001
+#define	SHM_SCRATCH		0x0002
+#define	SHM_AUTOINC_W		0x0100
+#define	SHM_SH_UCODEREV		0x0000
+#define	SHM_SH_UCODEPATCH	0x0002
+#define	SHM_SH_UCODEDATE	0x0004
+#define	SHM_SH_UCODETIME	0x0006
+
+#define	BNW_FW_UCODE		"ucode30_mimo.fw"
 #define	D11_RADIO_CTL		0x3d8
 #define	D11_RADIO_DATA		0x3da
 #define	D11_PHY_VER		0x3e0
@@ -75,6 +107,8 @@ struct bnw_softc {
 	bus_size_t		sc_size;
 	int			sc_x16;		/* address fix for 16-bit */
 	bool			sc_swap16;
+	bool			sc_core_up;
+	uint16_t		sc_fwrev, sc_fwpatch;
 };
 
 static int	bnw_match(device_t, cfdata_t, void *);
@@ -170,6 +204,176 @@ bnw_core_reset(struct bnw_softc *sc)
 	bnw_wr4(sc, w + AI_IOCTL, flags);
 	(void)bnw_rd4(sc, w + AI_IOCTL);
 	delay(2000);
+}
+
+static void
+bnw_shm_ctl(struct bnw_softc *sc, uint16_t routing, uint16_t off)
+{
+	bnw_wr4(sc, D11_SHM_CTL, ((uint32_t)routing << 16) | off);
+}
+
+static uint16_t
+bnw_shm_read2(struct bnw_softc *sc, uint16_t routing, uint16_t off)
+{
+	if (routing == SHM_SHARED) {
+		if (off & 3) {
+			bnw_shm_ctl(sc, routing, off >> 2);
+			return bnw_rd2(sc, D11_SHM_DATA_UNAL);
+		}
+		off >>= 2;
+	}
+	bnw_shm_ctl(sc, routing, off);
+	return bnw_rd2(sc, D11_SHM_DATA);
+}
+
+static void
+bnw_shm_write2(struct bnw_softc *sc, uint16_t routing, uint16_t off,
+    uint16_t v)
+{
+	if (routing == SHM_SHARED) {
+		if (off & 3) {
+			bnw_shm_ctl(sc, routing, off >> 2);
+			bnw_wr2(sc, D11_SHM_DATA_UNAL, v);
+			return;
+		}
+		off >>= 2;
+	}
+	bnw_shm_ctl(sc, routing, off);
+	bnw_wr2(sc, D11_SHM_DATA, v);
+}
+
+/* A b43 firmware file: 8 byte header, then big-endian words. */
+struct bnw_fw_hdr {
+	uint8_t		type;		/* 'u' ucode, 'p' pcm, 'i' initvals */
+	uint8_t		ver;		/* 1 */
+	uint8_t		pad[2];
+	uint32_t	size;		/* big-endian; bytes for 'u' */
+} __packed;
+
+static int
+bnw_fw_load(struct bnw_softc *sc, const char *name, char type,
+    uint8_t **bufp, size_t *lenp)
+{
+	firmware_handle_t fh;
+	struct bnw_fw_hdr *h;
+	uint8_t *buf;
+	size_t len;
+	int error;
+
+	if ((error = firmware_open("bnw", name, &fh)) != 0) {
+		aprint_error_dev(sc->sc_dev, "can't open firmware %s (%d)\n",
+		    name, error);
+		return error;
+	}
+	len = firmware_get_size(fh);
+	if (len <= sizeof(*h) || len > 1024 * 1024) {
+		firmware_close(fh);
+		return EINVAL;
+	}
+	buf = firmware_malloc(len);
+	error = firmware_read(fh, 0, buf, len);
+	firmware_close(fh);
+	h = (struct bnw_fw_hdr *)buf;
+	if (error == 0 && (h->type != type || h->ver != 1 ||
+	    (type == 'u' && (be32toh(h->size) != len - sizeof(*h) ||
+	    (len & 3) != 0)))) {
+		aprint_error_dev(sc->sc_dev, "firmware %s: bad header\n", name);
+		error = EINVAL;
+	}
+	if (error != 0) {
+		firmware_free(buf, len);
+		return error;
+	}
+	*bufp = buf;
+	*lenp = len;
+	return 0;
+}
+
+/* As Linux b43_upload_microcode(). */
+static int
+bnw_ucode_start(struct bnw_softc *sc)
+{
+	uint8_t *fw;
+	size_t fwlen, n;
+	uint32_t macctl, irq = 0;
+	uint16_t date, time;
+	int error, i;
+
+	if ((error = bnw_fw_load(sc, BNW_FW_UCODE, 'u', &fw, &fwlen)) != 0)
+		return error;
+
+	/* fast clock, PLLs for MAC and PHY */
+	bnw_wr4(sc, D11_CLKCTLST, bnw_rd4(sc, D11_CLKCTLST) |
+	    D11_CLKCTLST_FORCEHT | D11_CLKCTLST_PLLREQ);
+	for (i = 0; i < 1500; i++) {
+		if ((bnw_rd4(sc, D11_CLKCTLST) & (D11_CLKCTLST_HTAVAIL |
+		    D11_CLKCTLST_PLLST)) == (D11_CLKCTLST_HTAVAIL |
+		    D11_CLKCTLST_PLLST))
+			break;
+		delay(10);
+	}
+	aprint_normal_dev(sc->sc_dev, "d11 clkctlst 0x%08x\n",
+	    bnw_rd4(sc, D11_CLKCTLST));
+
+	bnw_wr4(sc, D11_IRQ_MASK, 0);
+	macctl = bnw_rd4(sc, D11_MACCTL);
+	macctl &= ~D11_MACCTL_PSM_RUN;
+	macctl |= D11_MACCTL_GMODE | D11_MACCTL_IHR_EN | D11_MACCTL_PSM_JMP0;
+	bnw_wr4(sc, D11_MACCTL, macctl);
+
+	for (i = 0; i < 64; i++)
+		bnw_shm_write2(sc, SHM_SCRATCH, i, 0);
+	for (i = 0; i < 4096; i += 2)
+		bnw_shm_write2(sc, SHM_SHARED, i, 0);
+
+	bnw_shm_ctl(sc, SHM_UCODE | SHM_AUTOINC_W, 0);
+	for (n = sizeof(struct bnw_fw_hdr); n < fwlen; n += 4) {
+		bnw_wr4(sc, D11_SHM_DATA, be32dec(fw + n));
+		delay(10);
+	}
+	firmware_free(fw, fwlen);
+
+	bnw_wr4(sc, D11_IRQ_REASON, 0xffffffff);
+	macctl = bnw_rd4(sc, D11_MACCTL);
+	bnw_wr4(sc, D11_MACCTL,
+	    (macctl & ~D11_MACCTL_PSM_JMP0) | D11_MACCTL_PSM_RUN);
+
+	for (i = 0; i < 100; i++) {
+		irq = bnw_rd4(sc, D11_IRQ_REASON);
+		if (irq == D11_IRQ_MAC_SUSPENDED)
+			break;
+		delay(10000);
+	}
+	if (irq != D11_IRQ_MAC_SUSPENDED) {
+		aprint_error_dev(sc->sc_dev, "microcode does not respond "
+		    "(irq reason 0x%08x, macctl 0x%08x)\n", irq,
+		    bnw_rd4(sc, D11_MACCTL));
+		macctl = bnw_rd4(sc, D11_MACCTL);
+		bnw_wr4(sc, D11_MACCTL,
+		    (macctl & ~D11_MACCTL_PSM_RUN) | D11_MACCTL_PSM_JMP0);
+		return ENXIO;
+	}
+	(void)bnw_rd4(sc, D11_IRQ_REASON);
+
+	sc->sc_fwrev = bnw_shm_read2(sc, SHM_SHARED, SHM_SH_UCODEREV);
+	sc->sc_fwpatch = bnw_shm_read2(sc, SHM_SHARED, SHM_SH_UCODEPATCH);
+	date = bnw_shm_read2(sc, SHM_SHARED, SHM_SH_UCODEDATE);
+	time = bnw_shm_read2(sc, SHM_SHARED, SHM_SH_UCODETIME);
+	aprint_normal_dev(sc->sc_dev, "microcode %u.%u (20%02u-%02u-%02u "
+	    "%02u:%02u:%02u) running after %d ms\n", sc->sc_fwrev,
+	    sc->sc_fwpatch, (date >> 12) & 0xf, (date >> 8) & 0xf,
+	    date & 0xff, (time >> 11) & 0x1f, (time >> 5) & 0x3f,
+	    time & 0x1f, i * 10);
+	return 0;
+}
+
+static void
+bnw_mountroot(device_t self)
+{
+	struct bnw_softc *sc = device_private(self);
+
+	if (sc->sc_core_up)
+		(void)bnw_ucode_start(sc);
 }
 
 static int
@@ -272,4 +476,7 @@ bnw_attach(device_t parent, device_t self, void *aux)
 	    "radio 0x%04x rev %u (%04x %04x %04x)\n",
 	    (phyver >> 12) & 0xf, (phyver >> 8) & 0xf, phyver & 0xff, phyver,
 	    (r[2] << 8) | r[1], r[0] & 0xf, r[0], r[1], r[2]);
+
+	sc->sc_core_up = true;
+	config_mountroot(self, bnw_mountroot);
 }

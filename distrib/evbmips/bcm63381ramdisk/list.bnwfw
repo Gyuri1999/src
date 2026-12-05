@@ -1,0 +1,7 @@
+#	$NetBSD$
+#
+# Firmware for bnw(4); only used when BNWFWDIR has the files.
+
+COPY	${BNWFWDIR}/ucode30_mimo.fw	libdata/firmware/bnw/ucode30_mimo.fw
+COPY	${BNWFWDIR}/n16initvals30.fw	libdata/firmware/bnw/n16initvals30.fw
+COPY	${BNWFWDIR}/n16bsinitvals30.fw	libdata/firmware/bnw/n16bsinitvals30.fw

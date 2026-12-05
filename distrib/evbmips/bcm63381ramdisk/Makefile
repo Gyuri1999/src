@@ -17,7 +17,15 @@ DBG=		-Os
 
 CRUNCHBIN=	ramdiskbin
 LISTS=		${.CURDIR}/list
-MTREECONF=	${DISTRIBDIR}/common/mtree.common
+.if exists(${BNWFWDIR}/ucode30_mimo.fw)
+LISTS+=		${.CURDIR}/list.bnwfw
+.endif
+MTREECONF=	${DISTRIBDIR}/common/mtree.common ${.CURDIR}/mtree.conf
+
+# b43 firmware for the Wi-Fi chip (bnw), cut from Broadcom's wl driver with
+# b43-fwcutter.  Not redistributable, so it is not in the tree.
+BNWFWDIR?=	/Volumes/nbsd63381/wifi-ref/fw/out/b43
+PARSELISTENV+=	BNWFWDIR=${BNWFWDIR:Q}
 IMAGEDEPENDS=	${CRUNCHBIN} \
 		dot.profile rc.router npf.conf dhcpcd.conf dhcpcd-hook \
 		router.conf spwebd.html \

@@ -44,7 +44,7 @@ attach	bcmpcie at mainbus
 file	arch/evbmips/bcm63381/bcmpcie.c		bcmpcie
 
 # Broadcom N-PHY wireless (BCM43217) behind bcmpcie
-device	bnw
+device	bnw: firmload
 attach	bnw at pci
 file	arch/evbmips/bcm63381/if_bnw.c		bnw
 
