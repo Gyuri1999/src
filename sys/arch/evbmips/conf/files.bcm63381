@@ -3,6 +3,7 @@
 file	arch/evbmips/bcm63381/autoconf.c
 file	arch/evbmips/bcm63381/machdep.c
 file	arch/evbmips/bcm63381/bcm63381_bus.c
+file	arch/evbmips/bcm63381/bcm63381_pcimem.c
 file	arch/evbmips/bcm63381/bcm63381_dma.c
 file	arch/evbmips/bcm63381/bcm63381_intr.c
 
@@ -30,6 +31,17 @@ file	arch/evbmips/bcm63381/bcmuart.c		bcmuart
 device	bcmeth: ether, ifnet, arp
 attach	bcmeth at mainbus
 file	arch/evbmips/bcm63381/bcmeth.c		bcmeth
+
+# PCIe root complex (the Wi-Fi chip sits behind it)
+include "dev/i2o/files.i2o"
+include "dev/ata/files.ata"
+include "dev/scsipi/files.scsipi"
+include "dev/usb/files.usb"
+include "dev/bluetooth/files.bluetooth"
+include "dev/pci/files.pci"
+device	bcmpcie: pcibus
+attach	bcmpcie at mainbus
+file	arch/evbmips/bcm63381/bcmpcie.c		bcmpcie
 
 # Memory disk
 file	dev/md_root.c				memory_disk_hooks

@@ -408,7 +408,10 @@ __BS(map)(void *v, bus_addr_t addr, bus_size_t size, int flags,
 
 		s = splhigh();
 		while (size != 0) {
-			pmap_kenter_pa(va, pa, VM_PROT_READ | VM_PROT_WRITE, 0);
+			/* device registers must not go through the cache */
+			pmap_kenter_pa(va, pa, VM_PROT_READ | VM_PROT_WRITE,
+			    (flags & BUS_SPACE_MAP_CACHEABLE) ? 0 :
+			    PMAP_NOCACHE);
 			pa += PAGE_SIZE;
 			va += PAGE_SIZE;
 			size -= PAGE_SIZE;

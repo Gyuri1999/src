@@ -30,6 +30,12 @@
 #define	BCM63381_IO_BASE	0x10000000
 #define	BCM63381_IO_SIZE	0x00100000
 
+/* PCIe root complex (one lane); see bcmpcie.c */
+#define	BCM63381_PCIE_BASE	0x10020000
+#define	BCM63381_PCIE_MEM_BASE	0xa0000000
+#define	BCM63381_PCIE_MEM_SIZE	0x20000000
+#define	BCM63381_IRQ_PCIE	28	/* Linux IRQ 36: the Wi-Fi chip */
+
 #define	BCM63381_REG(off)						\
 	(*(volatile uint32_t *)MIPS_PHYS_TO_KSEG1(BCM63381_IO_BASE + (off)))
 

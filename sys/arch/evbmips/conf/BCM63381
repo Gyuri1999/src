@@ -38,6 +38,10 @@ mainbus0 	at root
 cpu* 		at mainbus?
 bcmuart*	at mainbus?
 bcmeth*		at mainbus?
+bcmpcie0	at mainbus?
+pci*		at bcmpcie?
+ppb*		at pci? dev ? function ?
+pci*		at ppb?
 
 pseudo-device	loop		# network loopback
 pseudo-device	pty		# pseudo-terminals

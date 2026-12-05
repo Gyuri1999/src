@@ -142,6 +142,7 @@ mach_init(u_long arg0, u_long arg1, u_long arg2, u_long arg3)
 	uvm_md_init();
 
 	bcm63381_bus_mem_init(&bcp->bc_memt, bcp);
+	bcm63381_pcie_bus_mem_init(&bcp->bc_pcimemt, bcp);
 	bcm63381_dma_init(bcp);
 
 	bcmuart_cnattach(BCM63381_UART0_BASE);
