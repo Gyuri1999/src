@@ -506,10 +506,24 @@ bnw_phy_start(struct bnw_softc *sc)
 	}
 	aprint_normal_dev(sc->sc_dev, "PHY and radio initialized, channel 1; "
 	    "macctl 0x%08x\n", bnw_rd4(sc, D11_MACCTL));
-	for (int ch = 6; ch <= 11; ch += 5) {
-		error = bnw_phy_set_channel(sc->sc_phy, ch);
-		aprint_normal_dev(sc->sc_dev, "channel %d: %s (%d)\n", ch,
-		    error == 0 ? "ok" : "failed", error);
+	/* is the receiver alive?  count what the microcode sees */
+	for (int ch = 1; ch <= 11; ch += 5) {
+		uint16_t st[64];
+
+		error = bnw_phy_rxtest(sc->sc_phy, ch, 1500, st);
+		if (error != 0) {
+			aprint_error_dev(sc->sc_dev, "channel %d: failed "
+			    "(%d)\n", ch, error);
+			continue;
+		}
+		aprint_normal_dev(sc->sc_dev, "channel %d: macctl 0x%08x, "
+		    "microcode statistics:\n", ch, bnw_rd4(sc, D11_MACCTL));
+		for (int i = 0; i < 64; i += 16) {
+			aprint_normal_dev(sc->sc_dev, " %2d:", i);
+			for (int j = i; j < i + 16; j++)
+				aprint_normal(" %04x", st[j]);
+			aprint_normal("\n");
+		}
 	}
 }
 

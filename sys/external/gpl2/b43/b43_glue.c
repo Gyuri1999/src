@@ -287,6 +287,9 @@ bnw_phy_attach(const struct bnw_phy_args *a)
 	sprom = kmalloc_array(words, sizeof(*sprom), GFP_KERNEL);
 	for (i = 0; i < words; i++)
 		sprom[i] = be16dec(a->sprom + i * 2);
+	/* as bcma_sprom_valid(): the revision is in the last word */
+	bp->bus.sprom.revision = sprom[SSB_SPROMSIZE_WORDS_R4 - 1] &
+	    SSB_SPROM_REVISION_REV;
 	bcma_sprom_extract_r8(&bp->bus, sprom);
 	kfree(sprom);
 	memcpy(bp->macaddr, bp->bus.sprom.il0mac, 6);
@@ -444,4 +447,35 @@ bnw_phy_set_channel(struct bnw_phy *bp, int chan)
 	err = b43_switch_channel(dev, chan);
 	b43_mac_enable(dev);
 	return err;
+}
+
+/*
+ * Receive test without DMA: let the MAC run on a channel for a while and
+ * return the microcode's statistics block (64 words at SHM 0x1c0, as
+ * brcmsmac's M_UCODE_MACSTAT), which counts frame starts and CRC errors.
+ */
+int
+bnw_phy_rxtest(struct bnw_phy *bp, int chan, unsigned int ms, uint16_t *stat)
+{
+	struct b43_wldev *dev = &bp->wldev;
+	int err, i;
+
+	if (chan < 1 || chan > 14)
+		return -EINVAL;
+	bp->hw.conf.chandef.chan = &bp->chans[chan - 1];
+	bp->hw.conf.chandef.center_freq1 = bp->chans[chan - 1].center_freq;
+	err = b43_switch_channel(dev, chan);
+	if (err)
+		return err;
+	for (i = 0; i < 64; i++)
+		b43_shm_write16(dev, B43_SHM_SHARED, 0x1c0 + i * 2, 0);
+	b43_maskset32(dev, B43_MMIO_MACCTL, ~0, B43_MACCTL_PROMISC |
+	    B43_MACCTL_KEEP_BAD | B43_MACCTL_KEEP_BADPLCP |
+	    B43_MACCTL_BEACPROMISC);
+	b43_mac_enable(dev);
+	b43_compat_msleep(ms);
+	b43_mac_suspend(dev);
+	for (i = 0; i < 64; i++)
+		stat[i] = b43_shm_read16(dev, B43_SHM_SHARED, 0x1c0 + i * 2);
+	return 0;
 }
