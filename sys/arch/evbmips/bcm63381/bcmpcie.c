@@ -200,17 +200,14 @@ bcmpcie_conf_interrupt(void *v, int bus, int dev, int pin, int swiz,
 }
 
 /*
- * First look at the device on bus 2 (the Wi-Fi chip): its ID, BAR0, the
- * BAR0 backplane window (config 0x80) and the first word through BAR0,
- * raw and as little-endian, to learn the byte order of the window.
+ * The device on bus 2 is the Wi-Fi chip: print its ID and BAR0 and stop
+ * its DMA.
  */
 static void
 bcmpcie_probe_wifi(struct bcmpcie_softc *sc)
 {
 	pcitag_t tag = bcmpcie_make_tag(sc, PCIE_RC_BUS + 1, 0, 0);
 	pcireg_t id, bar, win, cmd;
-	bus_space_tag_t mt = &bcm63381_configuration.bc_pcimemt;
-	bus_space_handle_t mh;
 
 	id = bcmpcie_conf_read(sc, tag, PCI_ID_REG);
 	bar = bcmpcie_conf_read(sc, tag, PCI_BAR(0));
@@ -229,43 +226,6 @@ bcmpcie_probe_wifi(struct bcmpcie_softc *sc)
 	    PCI_COMMAND_MEM_ENABLE);
 	aprint_normal_dev(sc->sc_dev, "command 0x%04x, bus master off\n",
 	    cmd & 0xffff);
-	if (bus_space_map(mt, PCI_MAPREG_MEM_ADDR(bar), 0x2000, 0, &mh) != 0) {
-		aprint_error_dev(sc->sc_dev, "can't map bar0\n");
-		return;
-	}
-	/*
-	 * Only ChipCommon (0x18000000) and the enumeration ROM are read here:
-	 * the other backplane cores answer a read with a bus error while
-	 * they are in reset, and that bus error arrives late (imprecise).
-	 */
-	bcmpcie_conf_write(sc, tag, 0x80, 0x18000000);
-	uint32_t chipid = bus_space_read_4(mt, mh, 0x00);
-	uint32_t caps = bus_space_read_4(mt, mh, 0x04);
-	uint32_t chipst = bus_space_read_4(mt, mh, 0x2c);
-	uint32_t erom = bus_space_read_4(mt, mh, 0xfc);
-	aprint_normal_dev(sc->sc_dev, "chip %u (0x%04x) rev %u pkg %u, "
-	    "%u cores, caps 0x%08x, chipstatus 0x%08x, erom 0x%08x\n",
-	    chipid & 0xffff, chipid & 0xffff, (chipid >> 16) & 0xf,
-	    (chipid >> 20) & 0xf, (chipid >> 24) & 0xf, caps, chipst, erom);
-	if ((erom & 0xff000fff) == 0x18000000) {
-		bcmpcie_conf_write(sc, tag, 0x80, erom);
-		for (u_int i = 0; i < 128; i += 8) {
-			uint32_t w[8];
-			for (u_int j = 0; j < 8; j++)
-				w[j] = bus_space_read_4(mt, mh, (i + j) * 4);
-			aprint_normal_dev(sc->sc_dev, "erom %02x: %08x %08x "
-			    "%08x %08x %08x %08x %08x %08x\n", i * 4,
-			    w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
-			bool end = false;
-			for (u_int j = 0; j < 8; j++)
-				if (w[j] == 0x0000000f)
-					end = true;
-			if (end)
-				break;
-		}
-	}
-	bcmpcie_conf_write(sc, tag, 0x80, win);
-	bus_space_unmap(mt, mh, 0x2000);
 }
 
 static int

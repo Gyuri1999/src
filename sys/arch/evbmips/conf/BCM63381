@@ -42,6 +42,7 @@ bcmpcie0	at mainbus?
 pci*		at bcmpcie?
 ppb*		at pci? dev ? function ?
 pci*		at ppb?
+bnw*		at pci? dev ? function ?
 
 pseudo-device	loop		# network loopback
 pseudo-device	pty		# pseudo-terminals
