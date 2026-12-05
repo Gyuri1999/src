@@ -164,6 +164,10 @@ struct bnw_softc {
 	bool			sc_txbusy[32], sc_txnoack[32];
 	struct ieee80211_node	*sc_txni[32];
 	u_int			sc_nintr, sc_nrx, sc_ntx, sc_ntxack;
+	struct mbuf		*sc_beacon;	/* access point mode */
+	struct ieee80211_beacon_offsets sc_bo;
+	bool			sc_beacon_dirty;
+	void			(*sc_set_tim)(struct ieee80211_node *, int);
 };
 
 static int	bnw_match(device_t, cfdata_t, void *);
@@ -561,6 +565,7 @@ bnw_file_load(struct bnw_softc *sc, const char *name, uint8_t **bufp,
 
 static void	bnw_start(struct ifnet *);
 static void	bnw_stop(struct ifnet *, int);
+static void	bnw_beacon_upload(struct bnw_softc *);
 
 static int
 bnw_dma_alloc(struct bnw_softc *sc, bus_dma_segment_t *seg, uint8_t **kvap)
@@ -764,6 +769,8 @@ bnw_softintr(void *arg)
 			bnw_reg_write4(sc, D11_DMA0_REASON, dma);
 		bnw_rxeof(sc);
 		bnw_txeof(sc);
+		if (sc->sc_beacon_dirty)
+			bnw_beacon_upload(sc);
 		bnw_reg_write4(sc, D11_IRQ_MASK, BNW_IRQ_MASK);
 	}
 	splx(s);
@@ -1125,6 +1132,48 @@ bnw_stop(struct ifnet *ifp, int disable)
 	bnw_txflush(sc);
 }
 
+/*
+ * Access point: give the microcode the current beacon.  It is called
+ * again when the TIM changes, or when both templates were busy.
+ */
+static void
+bnw_beacon_upload(struct bnw_softc *sc)
+{
+	struct ieee80211com *ic = &sc->sc_ic;
+	uint8_t buf[0x200];
+	int len;
+
+	if (sc->sc_beacon == NULL || !sc->sc_running)
+		return;
+	ieee80211_beacon_update(ic, ic->ic_bss, &sc->sc_bo, sc->sc_beacon, 0);
+	len = MIN(sc->sc_beacon->m_pkthdr.len, (int)sizeof(buf) - 6);
+	m_copydata(sc->sc_beacon, 0, len, buf);
+	sc->sc_beacon_dirty =
+	    bnw_phy_beacon_set(sc->sc_phy, buf, len) == EBUSY;
+}
+
+static void
+bnw_set_tim(struct ieee80211_node *ni, int set)
+{
+	struct bnw_softc *sc = ni->ni_ic->ic_ifp->if_softc;
+
+	(*sc->sc_set_tim)(ni, set);
+	sc->sc_beacon_dirty = true;
+	bnw_beacon_upload(sc);
+}
+
+/* No rate control yet: start at 24 Mb/s or the best rate below it. */
+static void
+bnw_newassoc(struct ieee80211_node *ni, int isnew)
+{
+	int i;
+
+	for (i = ni->ni_rates.rs_nrates - 1; i > 0 &&
+	    (ni->ni_rates.rs_rates[i] & IEEE80211_RATE_VAL) > 48; i--)
+		continue;
+	ni->ni_txrate = MAX(i, 0);
+}
+
 static int
 bnw_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
 {
@@ -1138,9 +1187,25 @@ bnw_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
 		bnw_phy_set_addrs(sc->sc_phy, ic->ic_myaddr,
 		    nstate == IEEE80211_S_SCAN ? zero : ic->ic_bss->ni_bssid);
 	}
+	if (sc->sc_beacon != NULL) {
+		m_freem(sc->sc_beacon);
+		sc->sc_beacon = NULL;
+	}
 	error = (*sc->sc_newstate)(ic, nstate, arg);
 	if (nstate == IEEE80211_S_SCAN && sc->sc_running)
 		callout_schedule(&sc->sc_scan_ch, hz / 5);
+	if (nstate == IEEE80211_S_RUN && sc->sc_running) {
+		bnw_newassoc(ic->ic_bss, 1);
+		if (ic->ic_opmode == IEEE80211_M_HOSTAP) {
+			sc->sc_beacon = ieee80211_beacon_alloc(ic, ic->ic_bss,
+			    &sc->sc_bo);
+			if (sc->sc_beacon == NULL)
+				aprint_error_dev(sc->sc_dev, "no beacon\n");
+			bnw_phy_beacon_interval(sc->sc_phy,
+			    ic->ic_bss->ni_intval);
+			bnw_beacon_upload(sc);
+		}
+	}
 	return error;
 }
 
@@ -1280,7 +1345,8 @@ bnw_net_attach(struct bnw_softc *sc)
 	ic->ic_phytype = IEEE80211_T_OFDM;
 	ic->ic_opmode = IEEE80211_M_STA;
 	ic->ic_state = IEEE80211_S_INIT;
-	ic->ic_caps = IEEE80211_C_MONITOR | IEEE80211_C_SHPREAMBLE |
+	ic->ic_caps = IEEE80211_C_HOSTAP | IEEE80211_C_MONITOR |
+	    IEEE80211_C_SHPREAMBLE |
 	    IEEE80211_C_SHSLOT | IEEE80211_C_WPA;
 	ic->ic_sup_rates[IEEE80211_MODE_11B] = ieee80211_std_rateset_11b;
 	ic->ic_sup_rates[IEEE80211_MODE_11G] = ieee80211_std_rateset_11g;
@@ -1299,6 +1365,9 @@ bnw_net_attach(struct bnw_softc *sc)
 	if_register(ifp);
 	sc->sc_newstate = ic->ic_newstate;
 	ic->ic_newstate = bnw_newstate;
+	ic->ic_newassoc = bnw_newassoc;
+	sc->sc_set_tim = ic->ic_set_tim;
+	ic->ic_set_tim = bnw_set_tim;
 	ieee80211_media_init(ic, bnw_media_change, ieee80211_media_status);
 	ieee80211_announce(ic);
 }

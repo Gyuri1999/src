@@ -432,9 +432,9 @@ bnw_mac_setup(struct b43_wldev *dev)
 		    b43_shm_read16(dev, B43_SHM_SHARED, off));
 	}
 	/* b43_set_phytxctl_defaults(): CCK, antenna auto, full power */
-	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_BEACPHYCTL, 0xff00);
-	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_ACKCTSPHYCTL, 0xff00);
-	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_PRPHYCTL, 0xff00);
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_BEACPHYCTL, 0xfcc0);
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_ACKCTSPHYCTL, 0xfcc0);
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_PRPHYCTL, 0xfcc0);
 	b43_shm_write16(dev, B43_SHM_SCRATCH, B43_SHM_SC_MINCONT, 0xf);
 	b43_shm_write16(dev, B43_SHM_SCRATCH, B43_SHM_SC_MAXCONT, 0x3ff);
 	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_PHYTYPE, phy->type);
@@ -691,4 +691,108 @@ bnw_phy_set_opmode(struct bnw_phy *bp, int ap, int promisc, int allbeacons)
 		ctl |= B43_MACCTL_BEACPROMISC;
 	b43_write32(dev, B43_MMIO_MACCTL, ctl);
 	b43_write16(dev, 0x612, ap ? 2 : 50);
+}
+
+/*
+ * Access point beacons, as Linux b43_write_beacon_template() and
+ * handle_irq_beacon(): the microcode sends the beacon from one of two
+ * templates; a new one goes to the template it is not using.
+ */
+static bool bnw_beacon_virgin = true;
+
+static void
+bnw_ram_write(struct b43_wldev *dev, uint16_t off, uint32_t v)
+{
+	if (b43_read32(dev, B43_MMIO_MACCTL) & B43_MACCTL_BE)
+		v = bswap32(v);
+	b43_write32(dev, B43_MMIO_RAM_CONTROL, off);
+	b43_write32(dev, B43_MMIO_RAM_DATA, v);
+}
+
+static void
+bnw_beacon_template(struct b43_wldev *dev, const uint8_t *d, size_t len,
+    uint16_t ram, uint16_t shmlen)
+{
+	uint32_t plen, v;
+	uint16_t ctl, timpos = len + 6, dtim = 0;
+	size_t i;
+
+	/* PLCP header for 1 Mb/s: rate code, service, length in us */
+	plen = (len + 4) * 8;
+	bnw_ram_write(dev, ram, 0x0a | 0x04 << 8 | plen << 16);
+	bnw_ram_write(dev, ram + 4, (uint32_t)d[0] << 16 | (uint32_t)d[1] << 24);
+	for (i = 2; i < len; i += 4) {
+		v = d[i];
+		if (i + 1 < len)
+			v |= d[i + 1] << 8;
+		if (i + 2 < len)
+			v |= d[i + 2] << 16;
+		if (i + 3 < len)
+			v |= (uint32_t)d[i + 3] << 24;
+		bnw_ram_write(dev, ram + 8 + i - 2, v);
+	}
+	b43_shm_write16(dev, B43_SHM_SHARED, shmlen, len + 6);
+
+	ctl = b43_shm_read16(dev, B43_SHM_SHARED, B43_SHM_SH_BEACPHYCTL);
+	ctl &= ~(0x0010 | 0x03c0 | 0x0003);	/* long preamble, CCK */
+	ctl |= 0x00c0;				/* antenna 0/1 auto */
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_BEACPHYCTL, ctl);
+
+	/* the TIM element, after the 24 byte header and 12 fixed bytes */
+	for (i = 36; i + 2 <= len; i += d[i + 1] + 2) {
+		if (d[i] == 5 && d[i + 1] >= 4 && i + 2 + d[i + 1] <= len) {
+			timpos = 6 + i;
+			dtim = d[i + 3];
+			break;
+		}
+	}
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_TIMBPOS, timpos);
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_DTIMPER, dtim);
+}
+
+/* 0, or EBUSY when both templates are still waiting to be sent */
+int
+bnw_phy_beacon_set(struct bnw_phy *bp, const uint8_t *d, size_t len)
+{
+	struct b43_wldev *dev = &bp->wldev;
+	uint32_t cmd;
+
+	if (len < 36 || len > 0x200 - 6)
+		return EINVAL;
+	cmd = b43_read32(dev, B43_MMIO_MACCMD);
+	if ((cmd & B43_MACCMD_BEACON0_VALID) &&
+	    (cmd & B43_MACCMD_BEACON1_VALID))
+		return EBUSY;
+	if (bnw_beacon_virgin) {
+		bnw_beacon_virgin = false;
+		bnw_beacon_template(dev, d, len, B43_SHM_SH_BT_BASE1,
+		    B43_SHM_SH_BTL1);
+		cmd &= ~B43_MACCMD_BEACON0_VALID;
+	}
+	if (!(cmd & B43_MACCMD_BEACON0_VALID)) {
+		bnw_beacon_template(dev, d, len, B43_SHM_SH_BT_BASE0,
+		    B43_SHM_SH_BTL0);
+		cmd = B43_MACCMD_BEACON0_VALID;
+	} else {
+		bnw_beacon_template(dev, d, len, B43_SHM_SH_BT_BASE1,
+		    B43_SHM_SH_BTL1);
+		cmd = B43_MACCMD_BEACON1_VALID;
+	}
+	b43_write32(dev, B43_MMIO_MACCMD,
+	    b43_read32(dev, B43_MMIO_MACCMD) | cmd);
+	return 0;
+}
+
+/* As Linux b43_set_beacon_int(); interval in TU */
+void
+bnw_phy_beacon_interval(struct bnw_phy *bp, int intval)
+{
+	struct b43_wldev *dev = &bp->wldev;
+
+	b43_maskset32(dev, B43_MMIO_MACCTL, ~0, B43_MACCTL_TBTTHOLD);
+	(void)b43_read32(dev, B43_MMIO_MACCTL);
+	b43_write32(dev, B43_MMIO_TSF_CFP_REP, intval << 16);
+	b43_write32(dev, B43_MMIO_TSF_CFP_START, intval << 10);
+	b43_maskset32(dev, B43_MMIO_MACCTL, ~B43_MACCTL_TBTTHOLD, 0);
+	(void)b43_read32(dev, B43_MMIO_MACCTL);
 }

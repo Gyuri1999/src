@@ -48,6 +48,8 @@ void		bnw_phy_mac_suspend(struct bnw_phy *);
 void		bnw_phy_set_addrs(struct bnw_phy *, const uint8_t *,
 		    const uint8_t *);
 void		bnw_phy_set_opmode(struct bnw_phy *, int, int, int);
+int		bnw_phy_beacon_set(struct bnw_phy *, const uint8_t *, size_t);
+void		bnw_phy_beacon_interval(struct bnw_phy *, int);
 void		bnw_phy_get_macaddr(struct bnw_phy *, uint8_t *);
 
 #endif /* _BNW_PHY_H_ */
