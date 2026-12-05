@@ -141,7 +141,7 @@ static void
 bend(struct buf *b, char close)
 {
 	if (b->len > 0 && b->p[b->len - 1] == ',')
-		b->p[--b->len] = close;
+		b->p[b->len - 1] = close;
 	else
 		bput(b, &close, 1);
 }
