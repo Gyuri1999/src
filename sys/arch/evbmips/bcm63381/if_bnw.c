@@ -64,6 +64,7 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	 AI_IOCTL_FGC		0x0002
 #define	 AI_IOCTL_PHY_CLKEN	0x0004
 #define	 AI_IOCTL_PHY_RESET	0x0008
+#define	 AI_IOCTL_PHY_BW_20MHZ	0x0040	/* 20 MHz channel, 80 MHz PHY clock */
 #define	 AI_IOCTL_GMODE		0x2000
 #define	AI_IOST			0x500
 #define	AI_RESETCTL		0x800
@@ -240,7 +241,7 @@ bnw_core_reset(struct bnw_softc *sc)
 {
 	const bus_size_t w = BNW_WIN2;
 	uint32_t flags = AI_IOCTL_PHY_CLKEN | AI_IOCTL_PHY_RESET |
-	    AI_IOCTL_GMODE;
+	    AI_IOCTL_PHY_BW_20MHZ | AI_IOCTL_GMODE;
 
 	/* into reset */
 	if ((bnw_rd4(sc, w + AI_RESETCTL) & AI_RESETCTL_RESET) == 0) {

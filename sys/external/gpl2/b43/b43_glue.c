@@ -377,6 +377,73 @@ bnw_phy_initvals(struct b43_wldev *dev, const void *fw, size_t len)
  * The part of b43_wireless_core_init()/b43_chip_init() that follows the
  * microcode upload: GPIO, initial values, PHY and radio init, channel.
  */
+/*
+ * The parts of Linux b43_chip_init() and b43_wireless_core_init() that
+ * only set registers and shared memory: the microcode reads these when
+ * the MAC is enabled.
+ */
+static void
+bnw_mac_setup(struct b43_wldev *dev)
+{
+	static const uint8_t ofdm[] = { 0xb, 0xf, 0xa, 0xe, 0x9, 0xd, 0x8, 0xc };
+	static const uint8_t cck[] = { 0xa, 0x4, 0x7, 0xe };
+	static const uint8_t self[6] = { 0x02, 0x10, 0x18, 0x43, 0x21, 0x70 };
+	struct b43_phy *phy = &dev->phy;
+	uint32_t cap;
+	uint16_t off;
+	int i;
+
+	b43_write32(dev, 0x0100, 0x01000000);
+	b43_maskset32(dev, B43_MMIO_MACCTL, ~B43_MACCTL_INFRA, 0);
+	b43_maskset32(dev, B43_MMIO_MACCTL, ~0, B43_MACCTL_INFRA);
+	b43_write32(dev, 0x0188, 0x80000000);
+	b43_write32(dev, 0x018C, 0x02000000);
+	b43_write32(dev, B43_MMIO_GEN_IRQ_REASON, 0x00004000);
+	b43_write32(dev, B43_MMIO_DMA0_IRQ_MASK, 0x0001FC00);
+	b43_write32(dev, B43_MMIO_DMA1_IRQ_MASK, 0x0000DC00);
+	b43_write32(dev, B43_MMIO_DMA2_IRQ_MASK, 0x0000DC00);
+	b43_write32(dev, B43_MMIO_DMA3_IRQ_MASK, 0x0001DC00);
+	b43_write32(dev, B43_MMIO_DMA4_IRQ_MASK, 0x0000DC00);
+	b43_write32(dev, B43_MMIO_DMA5_IRQ_MASK, 0x0000DC00);
+
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_WLCOREREV,
+	    dev->dev->core_rev);
+	b43_hf_write(dev, b43_hf_read(dev) & ~B43_HF_SKCFPUP);
+	cap = b43_read32(dev, B43_MMIO_MAC_HW_CAP);
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_MACHW_L, cap & 0xffff);
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_MACHW_H, cap >> 16);
+	b43_shm_write16(dev, B43_SHM_SCRATCH, B43_SHM_SC_SRLIMIT, 7);
+	b43_shm_write16(dev, B43_SHM_SCRATCH, B43_SHM_SC_LRLIMIT, 4);
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_SFFBLIM, 3);
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_LFFBLIM, 2);
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_PRMAXTIME, 1);
+	/* b43_rate_memory_init() */
+	for (i = 0; i < 8; i++) {
+		off = 0x480 + ofdm[i] * 2;
+		b43_shm_write16(dev, B43_SHM_SHARED, off + 0x20,
+		    b43_shm_read16(dev, B43_SHM_SHARED, off));
+	}
+	for (i = 0; i < 4; i++) {
+		off = 0x4c0 + cck[i] * 2;
+		b43_shm_write16(dev, B43_SHM_SHARED, off + 0x20,
+		    b43_shm_read16(dev, B43_SHM_SHARED, off));
+	}
+	/* b43_set_phytxctl_defaults(): CCK, antenna auto, full power */
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_BEACPHYCTL, 0xff00);
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_ACKCTSPHYCTL, 0xff00);
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_PRPHYCTL, 0xff00);
+	b43_shm_write16(dev, B43_SHM_SCRATCH, B43_SHM_SC_MINCONT, 0xf);
+	b43_shm_write16(dev, B43_SHM_SCRATCH, B43_SHM_SC_MAXCONT, 0x3ff);
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_PHYTYPE, phy->type);
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_PHYVER, phy->rev);
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_SPUWKUP, 500);
+	/* a locally administered address until the driver has its own */
+	b43_write16(dev, B43_MMIO_MACFILTER_CONTROL, B43_MACFILTER_SELF | 0x20);
+	for (i = 0; i < 6; i += 2)
+		b43_write16(dev, B43_MMIO_MACFILTER_DATA,
+		    self[i] | self[i + 1] << 8);
+}
+
 int
 bnw_phy_chip_init(struct bnw_phy *bp, const void *iv, size_t ivlen,
     const void *bsiv, size_t bsivlen, int chan)
@@ -426,6 +493,7 @@ bnw_phy_chip_init(struct bnw_phy *bp, const void *iv, size_t ivlen,
 		phy->ops->interf_mitigation(dev, B43_INTERFMODE_NONE);
 	if (phy->ops->set_rx_antenna)
 		phy->ops->set_rx_antenna(dev, B43_ANTENNA_DEFAULT);
+	bnw_mac_setup(dev);
 
 	b43_mac_phy_clock_set(dev, true);
 	b43_write16(dev, B43_MMIO_POWERUP_DELAY, 0xE74);
@@ -458,6 +526,8 @@ int
 bnw_phy_rxtest(struct bnw_phy *bp, int chan, unsigned int ms, uint16_t *stat)
 {
 	struct b43_wldev *dev = &bp->wldev;
+	uint16_t before[64];
+	uint32_t irq;
 	int err, i;
 
 	if (chan < 1 || chan > 14)
@@ -467,15 +537,48 @@ bnw_phy_rxtest(struct bnw_phy *bp, int chan, unsigned int ms, uint16_t *stat)
 	err = b43_switch_channel(dev, chan);
 	if (err)
 		return err;
+	/*
+	 * brcmsmac: M_UCODE_MACSTAT is at 0xe0 and M_UCODE_DBGST at 0x40 in
+	 * the shared memory; psmdebug (the microcode program counter) is the
+	 * register 0x154, phydebug 0x158 and psm_brc 0x490.
+	 */
 	for (i = 0; i < 64; i++)
-		b43_shm_write16(dev, B43_SHM_SHARED, 0x1c0 + i * 2, 0);
-	b43_maskset32(dev, B43_MMIO_MACCTL, ~0, B43_MACCTL_PROMISC |
-	    B43_MACCTL_KEEP_BAD | B43_MACCTL_KEEP_BADPLCP |
-	    B43_MACCTL_BEACPROMISC);
+		before[i] = b43_shm_read16(dev, B43_SHM_SHARED, 0xe0 + i * 2);
+	printf("%s: rxtest ch %d before: dbgst %u irq 0x%08x psmdebug 0x%08x "
+	    "tsf 0x%08x\n", bp->name, chan,
+	    b43_shm_read16(dev, B43_SHM_SHARED, 0x40),
+	    b43_read32(dev, B43_MMIO_GEN_IRQ_REASON), b43_read32(dev, 0x154),
+	    b43_read32(dev, B43_MMIO_REV3PLUS_TSF_LOW));
+	b43_write32(dev, B43_MMIO_GEN_IRQ_REASON,
+	    b43_read32(dev, B43_MMIO_GEN_IRQ_REASON));
+	/*
+	 * Not B43_MACCTL_KEEP_BADPLCP: on this core bit 21 is brcmsmac's
+	 * MCTL_PHYLOCK, and the microcode waits for it to clear before each
+	 * of its PHY register accesses (the loop at 0xce in ucode30_mimo).
+	 */
+	b43_maskset32(dev, B43_MMIO_MACCTL, ~B43_MACCTL_KEEP_BADPLCP,
+	    B43_MACCTL_PROMISC | B43_MACCTL_KEEP_BAD | B43_MACCTL_BEACPROMISC);
 	b43_mac_enable(dev);
+	b43_compat_msleep(20);
+	printf("%s: rxtest enabled: macctl 0x%08x dbgst %u irq 0x%08x "
+	    "psm_brc 0x%04x phydebug 0x%08x psmdebug", bp->name,
+	    b43_read32(dev, B43_MMIO_MACCTL),
+	    b43_shm_read16(dev, B43_SHM_SHARED, 0x40),
+	    b43_read32(dev, B43_MMIO_GEN_IRQ_REASON), b43_read16(dev, 0x490),
+	    b43_read32(dev, 0x158));
+	for (i = 0; i < 8; i++)
+		printf(" %04x", b43_read32(dev, 0x154) & 0xffff);
+	printf("\n");
 	b43_compat_msleep(ms);
+	irq = b43_read32(dev, B43_MMIO_GEN_IRQ_REASON);
 	b43_mac_suspend(dev);
+	printf("%s: rxtest after: dbgst %u irq 0x%08x -> 0x%08x psmdebug 0x%08x "
+	    "tsf 0x%08x\n", bp->name,
+	    b43_shm_read16(dev, B43_SHM_SHARED, 0x40), irq,
+	    b43_read32(dev, B43_MMIO_GEN_IRQ_REASON), b43_read32(dev, 0x154),
+	    b43_read32(dev, B43_MMIO_REV3PLUS_TSF_LOW));
 	for (i = 0; i < 64; i++)
-		stat[i] = b43_shm_read16(dev, B43_SHM_SHARED, 0x1c0 + i * 2);
+		stat[i] = b43_shm_read16(dev, B43_SHM_SHARED, 0xe0 + i * 2) -
+		    before[i];
 	return 0;
 }
