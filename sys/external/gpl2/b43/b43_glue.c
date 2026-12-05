@@ -582,3 +582,32 @@ bnw_phy_rxtest(struct bnw_phy *bp, int chan, unsigned int ms, uint16_t *stat)
 		    before[i];
 	return 0;
 }
+
+/* Receive on a channel: beacons and data of all networks, good FCS only. */
+int
+bnw_phy_rx_start(struct bnw_phy *bp, int chan)
+{
+	struct b43_wldev *dev = &bp->wldev;
+	int err;
+
+	if (chan < 1 || chan > 14)
+		return -EINVAL;
+	bp->hw.conf.chandef.chan = &bp->chans[chan - 1];
+	bp->hw.conf.chandef.center_freq1 = bp->chans[chan - 1].center_freq;
+	err = b43_switch_channel(dev, chan);
+	if (err)
+		return err;
+	b43_write32(dev, B43_MMIO_GEN_IRQ_REASON,
+	    b43_read32(dev, B43_MMIO_GEN_IRQ_REASON));
+	b43_maskset32(dev, B43_MMIO_MACCTL,
+	    ~(B43_MACCTL_KEEP_BADPLCP | B43_MACCTL_KEEP_BAD),
+	    B43_MACCTL_PROMISC | B43_MACCTL_BEACPROMISC);
+	b43_mac_enable(dev);
+	return 0;
+}
+
+void
+bnw_phy_rx_stop(struct bnw_phy *bp)
+{
+	b43_mac_suspend(&bp->wldev);
+}

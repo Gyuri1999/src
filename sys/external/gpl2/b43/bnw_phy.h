@@ -40,6 +40,8 @@ int		bnw_phy_chip_init(struct bnw_phy *, const void *, size_t,
 		    const void *, size_t, int);
 int		bnw_phy_set_channel(struct bnw_phy *, int);
 int		bnw_phy_rxtest(struct bnw_phy *, int, unsigned int, uint16_t *);
+int		bnw_phy_rx_start(struct bnw_phy *, int);
+void		bnw_phy_rx_stop(struct bnw_phy *);
 void		bnw_phy_get_macaddr(struct bnw_phy *, uint8_t *);
 
 #endif /* _BNW_PHY_H_ */

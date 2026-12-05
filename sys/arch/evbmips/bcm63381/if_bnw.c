@@ -28,6 +28,9 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <sys/endian.h>
 #include <sys/systm.h>
 
+#include <mips/cache.h>
+#include <mips/cpuregs.h>
+
 #include <dev/pci/pcireg.h>
 #include <dev/pci/pcivar.h>
 #include <dev/pci/pcidevs.h>
@@ -123,6 +126,9 @@ struct bnw_softc {
 	uint32_t		sc_win2;	/* backplane address of window 2 */
 	uint8_t			sc_d11rev;
 	struct bnw_phy		*sc_phy;
+	bus_dma_tag_t		sc_dmat;
+	bus_dma_segment_t	sc_rxseg;
+	uint8_t			*sc_rxkva;
 };
 
 static int	bnw_match(device_t, cfdata_t, void *);
@@ -461,6 +467,155 @@ bnw_file_load(struct bnw_softc *sc, const char *name, uint8_t **bufp,
 	return error;
 }
 
+/*
+ * Receive DMA test, polled: one 64-bit ring on FIFO 0, as Linux b43 sets
+ * it up for firmware >= 598 (receive header, then the frame at offset 38).
+ * Prints the networks whose beacons arrive on channels 1, 6 and 11.
+ */
+#define	D11_DMA0_RXCTL		0x220
+#define	 DMA64_RXENABLE		0x00000001
+#define	 DMA64_RXPARITYDIS	0x00000800
+#define	D11_DMA0_RXINDEX	0x224
+#define	D11_DMA0_RXRINGLO	0x228
+#define	D11_DMA0_RXRINGHI	0x22c
+#define	D11_DMA0_RXSTATUS	0x230
+#define	D11_DMA0_RXERROR	0x234
+#define	DMA64_CTL0_TABLEEND	0x10000000
+#define	DMA64_ADDRHI_CMT	0x80000000	/* PCI client mode translation */
+#define	BNW_RX_RINGSIZE		8192
+#define	BNW_RX_NSLOTS		32
+#define	BNW_RX_BUFSIZE		4096
+#define	BNW_RX_FRAMEOFF		38
+#define	BNW_RX_SIZE		(BNW_RX_RINGSIZE + BNW_RX_NSLOTS * BNW_RX_BUFSIZE)
+
+static void
+bnw_rxdma_test(struct bnw_softc *sc)
+{
+	uint8_t seen[24][6];
+	uint32_t *desc, st;
+	bus_addr_t pa;
+	void *kva;
+	pcireg_t cmd;
+	int rseg, error, idx = 0, i;
+
+	if ((error = bus_dmamem_alloc(sc->sc_dmat, BNW_RX_SIZE,
+	    BNW_RX_RINGSIZE, 0, &sc->sc_rxseg, 1, &rseg, BUS_DMA_NOWAIT)) != 0 ||
+	    (error = bus_dmamem_map(sc->sc_dmat, &sc->sc_rxseg, 1, BNW_RX_SIZE,
+	    &kva, BUS_DMA_NOWAIT | BUS_DMA_COHERENT)) != 0) {
+		aprint_error_dev(sc->sc_dev, "rx dma memory: %d\n", error);
+		return;
+	}
+	pa = sc->sc_rxseg.ds_addr;
+	mips_dcache_wbinv_range(MIPS_PHYS_TO_KSEG0(pa), BNW_RX_SIZE);
+	sc->sc_rxkva = kva;
+	memset(kva, 0, BNW_RX_SIZE);
+	desc = kva;
+	for (i = 0; i < BNW_RX_NSLOTS; i++) {
+		desc[i * 4 + 0] = htole32(i == BNW_RX_NSLOTS - 1 ?
+		    DMA64_CTL0_TABLEEND : 0);
+		desc[i * 4 + 1] = htole32(BNW_RX_BUFSIZE);
+		desc[i * 4 + 2] = htole32(pa + BNW_RX_RINGSIZE +
+		    i * BNW_RX_BUFSIZE);
+		desc[i * 4 + 3] = htole32(DMA64_ADDRHI_CMT);
+	}
+
+	cmd = pci_conf_read(sc->sc_pc, sc->sc_tag, PCI_COMMAND_STATUS_REG);
+	pci_conf_write(sc->sc_pc, sc->sc_tag, PCI_COMMAND_STATUS_REG,
+	    (cmd & 0xffff) | PCI_COMMAND_MASTER_ENABLE);
+
+	bnw_reg_write4(sc, D11_DMA0_RXCTL, 0);
+	delay(1000);
+	bnw_reg_write4(sc, D11_DMA0_RXCTL, (BNW_RX_FRAMEOFF << 1) |
+	    DMA64_RXENABLE | DMA64_RXPARITYDIS);
+	bnw_reg_write4(sc, D11_DMA0_RXRINGLO, pa);
+	bnw_reg_write4(sc, D11_DMA0_RXRINGHI, DMA64_ADDRHI_CMT);
+	bnw_reg_write4(sc, D11_DMA0_RXINDEX, BNW_RX_NSLOTS * 16);
+	aprint_normal_dev(sc->sc_dev, "rx dma: ring at 0x%08lx, rxctl 0x%08x "
+	    "status 0x%08x error 0x%08x\n", (u_long)pa,
+	    bnw_reg_read4(sc, D11_DMA0_RXCTL),
+	    bnw_reg_read4(sc, D11_DMA0_RXSTATUS),
+	    bnw_reg_read4(sc, D11_DMA0_RXERROR));
+
+	for (int ch = 1; ch <= 11; ch += 5) {
+		int nframes = 0, nbeacon = 0, nbad = 0, nseen = 0, dumped = 0;
+
+		if ((error = bnw_phy_rx_start(sc->sc_phy, ch)) != 0) {
+			aprint_error_dev(sc->sc_dev, "channel %d: %d\n", ch,
+			    error);
+			continue;
+		}
+		for (int t = 0; t < 150; t++) {
+			int cur;
+
+			delay(10000);
+			st = bnw_reg_read4(sc, D11_DMA0_RXSTATUS);
+			cur = (st & 0x1fff) / 16;
+			while (idx != cur && cur < BNW_RX_NSLOTS) {
+				uint8_t *b = sc->sc_rxkva + BNW_RX_RINGSIZE +
+				    idx * BNW_RX_BUFSIZE;
+				uint16_t len = le16dec(b);
+				uint32_t macst = le32dec(b + 16);
+				uint8_t *h = b + BNW_RX_FRAMEOFF +
+				    ((macst & 4) ? 2 : 0) + 6;
+
+				nframes++;
+				if (dumped < 2) {
+					dumped++;
+					aprint_normal_dev(sc->sc_dev,
+					    "ch %d frame len %u:", ch, len);
+					for (i = 0; i < 76; i++)
+						aprint_normal("%s%02x",
+						    (i & 3) ? "" : " ", b[i]);
+					aprint_normal("\n");
+				}
+				if (macst & 1)
+					nbad++;
+				else if ((h[0] == 0x80 || h[0] == 0x50) &&
+				    len >= 6 + 38 && h[36] == 0 &&
+				    h[37] <= 32) {
+					char ssid[33];
+					int n;
+
+					nbeacon++;
+					for (n = 0; n < nseen; n++)
+						if (memcmp(seen[n], h + 16,
+						    6) == 0)
+							break;
+					if (n == nseen && nseen < 24) {
+						memcpy(seen[nseen++], h + 16,
+						    6);
+						for (i = 0; i < h[37]; i++)
+							ssid[i] = (h[38 + i] >=
+							    0x20 && h[38 + i] <
+							    0x7f) ? h[38 + i] :
+							    '?';
+						ssid[i] = '\0';
+						aprint_normal_dev(sc->sc_dev,
+						    "ch %d: %02x:%02x:%02x:"
+						    "%02x:%02x:%02x \"%s\" "
+						    "power %d/%d\n", ch,
+						    h[16], h[17], h[18], h[19],
+						    h[20], h[21], ssid,
+						    (int8_t)b[6], (int8_t)b[7]);
+					}
+				}
+				memset(b, 0, 64);
+				idx = (idx + 1) % BNW_RX_NSLOTS;
+			}
+			bnw_reg_write4(sc, D11_DMA0_RXINDEX, idx * 16);
+		}
+		bnw_phy_rx_stop(sc->sc_phy);
+		aprint_normal_dev(sc->sc_dev, "channel %d: %d frames by DMA, "
+		    "%d bad FCS, %d beacons from %d networks; rx status "
+		    "0x%08x error 0x%08x\n", ch, nframes, nbad, nbeacon,
+		    nseen, bnw_reg_read4(sc, D11_DMA0_RXSTATUS),
+		    bnw_reg_read4(sc, D11_DMA0_RXERROR));
+	}
+	bnw_reg_write4(sc, D11_DMA0_RXCTL, 0);
+	pci_conf_write(sc->sc_pc, sc->sc_tag, PCI_COMMAND_STATUS_REG,
+	    cmd & 0xffff);
+}
+
 static void
 bnw_phy_start(struct bnw_softc *sc)
 {
@@ -508,10 +663,10 @@ bnw_phy_start(struct bnw_softc *sc)
 	aprint_normal_dev(sc->sc_dev, "PHY and radio initialized, channel 1; "
 	    "macctl 0x%08x\n", bnw_rd4(sc, D11_MACCTL));
 	/* is the receiver alive?  count what the microcode sees */
-	for (int ch = 1; ch <= 11; ch += 5) {
+	for (int ch = 1; ch <= 1; ch += 5) {
 		uint16_t st[64];
 
-		error = bnw_phy_rxtest(sc->sc_phy, ch, 1500, st);
+		error = bnw_phy_rxtest(sc->sc_phy, ch, 300, st);
 		if (error != 0) {
 			aprint_error_dev(sc->sc_dev, "channel %d: failed "
 			    "(%d)\n", ch, error);
@@ -526,6 +681,7 @@ bnw_phy_start(struct bnw_softc *sc)
 			aprint_normal("\n");
 		}
 	}
+	bnw_rxdma_test(sc);
 }
 
 static void
@@ -565,6 +721,7 @@ bnw_attach(device_t parent, device_t self, void *aux)
 	sc->sc_dev = self;
 	sc->sc_pc = pa->pa_pc;
 	sc->sc_tag = pa->pa_tag;
+	sc->sc_dmat = pa->pa_dmat;
 
 	if (pci_mapreg_map(pa, PCI_BAR(0),
 	    pci_mapreg_type(pa->pa_pc, pa->pa_tag, PCI_BAR(0)), 0,
