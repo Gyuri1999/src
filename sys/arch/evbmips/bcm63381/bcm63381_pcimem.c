@@ -3,7 +3,8 @@
 /*
  * Bus space for the BCM63381 PCIe memory window (0xa0000000-0xbfffffff).
  * PCI bus addresses equal CPU physical addresses; the window lies above
- * KSEG1, so mappings go through the TLB (uncached).
+ * KSEG1, so mappings go through the TLB (uncached).  The bridge already
+ * swaps byte lanes: a 32-bit read returns the register value as is.
  */
 
 #include <sys/cdefs.h>
@@ -16,7 +17,6 @@ __KERNEL_RCSID(0, "$NetBSD$");
 
 #define	CHIP		bcm63381_pcie
 #define	CHIP_MEM	/* defined */
-#define	CHIP_LITTLE_ENDIAN
 
 #define	CHIP_EX_MALLOC_SAFE(v)	(((struct bcm63381_config *)(v))->bc_mallocsafe)
 #define	CHIP_EXTENT(v)		(((struct bcm63381_config *)(v))->bc_pcimem_ex)
