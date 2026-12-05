@@ -11,7 +11,8 @@
  * with b43-fwcutter) into the core and start it.
  * Stage 3: hand the chip to the b43 PHY code (sys/external/gpl2/b43):
  * SPROM image, initial values, PHY and radio init, channel.
- * No interface is attached yet.
+ * Stage 4: DMA rings, interrupt and a net80211 interface (station and
+ * monitor mode).
  *
  * BAR0 (32 KiB): 0x0000 window 1 (backplane address in config 0x80),
  * 0x1000 window 2 (config 0x84).
@@ -24,9 +25,23 @@ __KERNEL_RCSID(0, "$NetBSD$");
 
 #include <sys/param.h>
 #include <sys/bus.h>
+#include <sys/callout.h>
 #include <sys/device.h>
 #include <sys/endian.h>
+#include <sys/intr.h>
+#include <sys/kernel.h>
+#include <sys/mbuf.h>
+#include <sys/socket.h>
+#include <sys/sockio.h>
 #include <sys/systm.h>
+
+#include <net/if.h>
+#include <net/if_dl.h>
+#include <net/if_ether.h>
+#include <net/if_media.h>
+#include <net/bpf.h>
+
+#include <net80211/ieee80211_var.h>
 
 #include <mips/cache.h>
 #include <mips/cpuregs.h>
@@ -41,6 +56,7 @@ __KERNEL_RCSID(0, "$NetBSD$");
 
 #define	BNW_PCI_BAR0_WIN	0x80
 #define	BNW_PCI_BAR0_WIN2	0x84
+#define	BNW_PCI_IRQMASK		0x94
 #define	BNW_WIN1		0x0000
 #define	BNW_WIN2		0x1000
 #define	BNW_CC			BNW_WIN1	/* while window 1 is on it */
@@ -127,8 +143,27 @@ struct bnw_softc {
 	uint8_t			sc_d11rev;
 	struct bnw_phy		*sc_phy;
 	bus_dma_tag_t		sc_dmat;
-	bus_dma_segment_t	sc_rxseg;
-	uint8_t			*sc_rxkva;
+
+	struct ethercom		sc_ec;
+#define	sc_if			sc_ec.ec_if
+	struct ieee80211com	sc_ic;
+	int			(*sc_newstate)(struct ieee80211com *,
+				    enum ieee80211_state, int);
+	pci_intr_handle_t	sc_pih;
+	bool			sc_intr_ok;
+	void			*sc_ih;
+	void			*sc_sih;
+	struct callout		sc_scan_ch;
+	struct callout		sc_tick_ch;
+	bool			sc_running;
+	int			sc_curchan;
+	bus_dma_segment_t	sc_rxseg, sc_txseg;
+	uint8_t			*sc_rxkva, *sc_txkva;
+	int			sc_rxidx;
+	int			sc_txidx, sc_txused, sc_tx_timer;
+	bool			sc_txbusy[32], sc_txnoack[32];
+	struct ieee80211_node	*sc_txni[32];
+	u_int			sc_nintr, sc_nrx, sc_ntx, sc_ntxack;
 };
 
 static int	bnw_match(device_t, cfdata_t, void *);
@@ -468,152 +503,804 @@ bnw_file_load(struct bnw_softc *sc, const char *name, uint8_t **bufp,
 }
 
 /*
- * Receive DMA test, polled: one 64-bit ring on FIFO 0, as Linux b43 sets
- * it up for firmware >= 598 (receive header, then the frame at offset 38).
- * Prints the networks whose beacons arrive on channels 1, 6 and 11.
+ * Network interface.
+ *
+ * Receive: one 64-bit DMA ring on FIFO 0.  Each buffer gets the receive
+ * header of firmware >= 598, then at offset 38 (plus 2 if the header
+ * says so) the PLCP header and the frame with its FCS.
+ * Transmit: one ring on FIFO 1; each buffer holds the 118 byte transmit
+ * header, as Linux b43_generate_txhdr() fills it, and the frame.
+ * Both use fixed uncached buffers and copy, which is slow but simple.
+ * PCI DMA addresses are physical addresses; the high address word is
+ * 0x80000000 (client mode translation).
  */
-#define	D11_DMA0_RXCTL		0x220
-#define	 DMA64_RXENABLE		0x00000001
-#define	 DMA64_RXPARITYDIS	0x00000800
-#define	D11_DMA0_RXINDEX	0x224
-#define	D11_DMA0_RXRINGLO	0x228
-#define	D11_DMA0_RXRINGHI	0x22c
-#define	D11_DMA0_RXSTATUS	0x230
-#define	D11_DMA0_RXERROR	0x234
+#define	D11_DMA0_REASON		0x020
+#define	D11_IRQ_REASON		0x128
+#define	D11_IRQ_MASK		0x12c
+#define	 D11_IRQ_DMA		0x00008000
+#define	 D11_IRQ_TX_OK		0x20000000
+#define	 BNW_IRQ_MASK		(D11_IRQ_DMA | D11_IRQ_TX_OK)
+#define	D11_XMITSTAT0		0x170
+#define	D11_XMITSTAT1		0x174
+
+#define	D11_DMA_RX		0x200		/* FIFO 0 */
+#define	D11_DMA_TX		0x240		/* FIFO 1 */
+#define	DMA64_TXCTL		0x00
+#define	DMA64_TXINDEX		0x04
+#define	DMA64_TXRINGLO		0x08
+#define	DMA64_TXRINGHI		0x0c
+#define	DMA64_TXSTATUS		0x10
+#define	DMA64_RXCTL		0x20
+#define	DMA64_RXINDEX		0x24
+#define	DMA64_RXRINGLO		0x28
+#define	DMA64_RXRINGHI		0x2c
+#define	DMA64_RXSTATUS		0x30
+#define	 DMA64_ENABLE		0x00000001
+#define	 DMA64_PARITYDIS	0x00000800
+#define	 DMA64_STATE		0xf0000000
 #define	DMA64_CTL0_TABLEEND	0x10000000
-#define	DMA64_ADDRHI_CMT	0x80000000	/* PCI client mode translation */
-#define	BNW_RX_RINGSIZE		8192
-#define	BNW_RX_NSLOTS		32
-#define	BNW_RX_BUFSIZE		4096
+#define	DMA64_CTL0_IRQ		0x20000000
+#define	DMA64_CTL0_FRAMEEND	0x40000000
+#define	DMA64_CTL0_FRAMESTART	0x80000000
+#define	DMA64_ADDRHI_CMT	0x80000000
+
+#define	BNW_RINGSIZE		8192
+#define	BNW_NSLOTS		32
+#define	BNW_BUFSIZE		4096
+#define	BNW_DMASIZE		(BNW_RINGSIZE + BNW_NSLOTS * BNW_BUFSIZE)
 #define	BNW_RX_FRAMEOFF		38
-#define	BNW_RX_SIZE		(BNW_RX_RINGSIZE + BNW_RX_NSLOTS * BNW_RX_BUFSIZE)
+#define	BNW_RXH_MACSTAT		16
+#define	 BNW_RXH_FCSERR		0x1
+#define	 BNW_RXH_PADDING	0x4
+#define	BNW_RXH_MACTIME		20
+#define	BNW_PLCP_LEN		6
+#define	BNW_TXH_LEN		118
+#define	BNW_TX_COOKIE		0x2000		/* (FIFO + 1) << 12 */
+
+#define	BNW_BUF(kva, i)		((kva) + BNW_RINGSIZE + (i) * BNW_BUFSIZE)
+
+static void	bnw_start(struct ifnet *);
+static void	bnw_stop(struct ifnet *, int);
+
+static int
+bnw_dma_alloc(struct bnw_softc *sc, bus_dma_segment_t *seg, uint8_t **kvap)
+{
+	void *kva;
+	int rseg, error;
+
+	if ((error = bus_dmamem_alloc(sc->sc_dmat, BNW_DMASIZE, BNW_RINGSIZE,
+	    0, seg, 1, &rseg, BUS_DMA_NOWAIT)) != 0)
+		return error;
+	if ((error = bus_dmamem_map(sc->sc_dmat, seg, 1, BNW_DMASIZE, &kva,
+	    BUS_DMA_NOWAIT | BUS_DMA_COHERENT)) != 0) {
+		bus_dmamem_free(sc->sc_dmat, seg, rseg);
+		return error;
+	}
+	mips_dcache_wbinv_range(MIPS_PHYS_TO_KSEG0(seg->ds_addr), BNW_DMASIZE);
+	memset(kva, 0, BNW_DMASIZE);
+	*kvap = kva;
+	return 0;
+}
 
 static void
-bnw_rxdma_test(struct bnw_softc *sc)
+bnw_dma_stop(struct bnw_softc *sc)
 {
-	uint8_t seen[24][6];
-	uint32_t *desc, st;
-	bus_addr_t pa;
-	void *kva;
-	pcireg_t cmd;
-	int rseg, error, idx = 0, i;
+	int i;
 
-	if ((error = bus_dmamem_alloc(sc->sc_dmat, BNW_RX_SIZE,
-	    BNW_RX_RINGSIZE, 0, &sc->sc_rxseg, 1, &rseg, BUS_DMA_NOWAIT)) != 0 ||
-	    (error = bus_dmamem_map(sc->sc_dmat, &sc->sc_rxseg, 1, BNW_RX_SIZE,
-	    &kva, BUS_DMA_NOWAIT | BUS_DMA_COHERENT)) != 0) {
-		aprint_error_dev(sc->sc_dev, "rx dma memory: %d\n", error);
+	bnw_reg_write4(sc, D11_DMA_RX + DMA64_RXCTL, 0);
+	bnw_reg_write4(sc, D11_DMA_TX + DMA64_TXCTL, 0);
+	for (i = 0; i < 100; i++) {
+		if ((bnw_reg_read4(sc, D11_DMA_RX + DMA64_RXSTATUS) &
+		    DMA64_STATE) == 0 &&
+		    (bnw_reg_read4(sc, D11_DMA_TX + DMA64_TXSTATUS) &
+		    DMA64_STATE) == 0)
+			break;
+		delay(100);
+	}
+}
+
+static void
+bnw_dma_start(struct bnw_softc *sc)
+{
+	uint32_t *d;
+	int i;
+
+	bnw_dma_stop(sc);
+
+	d = (uint32_t *)sc->sc_rxkva;
+	for (i = 0; i < BNW_NSLOTS; i++) {
+		d[i * 4 + 0] = htole32(i == BNW_NSLOTS - 1 ?
+		    DMA64_CTL0_TABLEEND : 0);
+		d[i * 4 + 1] = htole32(BNW_BUFSIZE);
+		d[i * 4 + 2] = htole32(sc->sc_rxseg.ds_addr + BNW_RINGSIZE +
+		    i * BNW_BUFSIZE);
+		d[i * 4 + 3] = htole32(DMA64_ADDRHI_CMT);
+		memset(BNW_BUF(sc->sc_rxkva, i), 0, 32);
+	}
+	sc->sc_rxidx = 0;
+	bnw_reg_write4(sc, D11_DMA_RX + DMA64_RXCTL, (BNW_RX_FRAMEOFF << 1) |
+	    DMA64_ENABLE | DMA64_PARITYDIS);
+	bnw_reg_write4(sc, D11_DMA_RX + DMA64_RXRINGLO, sc->sc_rxseg.ds_addr);
+	bnw_reg_write4(sc, D11_DMA_RX + DMA64_RXRINGHI, DMA64_ADDRHI_CMT);
+	bnw_reg_write4(sc, D11_DMA_RX + DMA64_RXINDEX, BNW_NSLOTS * 16);
+
+	memset(sc->sc_txkva, 0, BNW_RINGSIZE);
+	sc->sc_txidx = sc->sc_txused = 0;
+	bnw_reg_write4(sc, D11_DMA_TX + DMA64_TXCTL, DMA64_ENABLE |
+	    DMA64_PARITYDIS);
+	bnw_reg_write4(sc, D11_DMA_TX + DMA64_TXRINGLO, sc->sc_txseg.ds_addr);
+	bnw_reg_write4(sc, D11_DMA_TX + DMA64_TXRINGHI, DMA64_ADDRHI_CMT);
+}
+
+static void
+bnw_set_chan(struct bnw_softc *sc, struct ieee80211_channel *c)
+{
+	struct ieee80211com *ic = &sc->sc_ic;
+	int chan;
+
+	if (c == NULL || c == IEEE80211_CHAN_ANYC)
+		return;
+	chan = ieee80211_chan2ieee(ic, c);
+	if (chan < 1 || chan > 14 || chan == sc->sc_curchan)
+		return;
+	if (bnw_phy_set_channel(sc->sc_phy, chan) != 0)
+		aprint_error_dev(sc->sc_dev, "can't set channel %d\n", chan);
+	else
+		sc->sc_curchan = chan;
+}
+
+static void
+bnw_rxeof(struct bnw_softc *sc)
+{
+	struct ieee80211com *ic = &sc->sc_ic;
+	struct ifnet *ifp = &sc->sc_if;
+	struct ieee80211_node *ni;
+	struct mbuf *m;
+	uint32_t macst;
+	uint8_t *b;
+	int cur, len, flen, pad, i, rssi;
+
+	cur = (bnw_reg_read4(sc, D11_DMA_RX + DMA64_RXSTATUS) & 0x1fff) / 16;
+	if (cur >= BNW_NSLOTS)
+		return;
+	while (sc->sc_rxidx != cur) {
+		b = BNW_BUF(sc->sc_rxkva, sc->sc_rxidx);
+		len = le16dec(b);
+		for (i = 0; len == 0 && i < 5; i++) {
+			delay(2);
+			len = le16dec(b);
+		}
+		macst = le32dec(b + BNW_RXH_MACSTAT);
+		pad = (macst & BNW_RXH_PADDING) ? 2 : 0;
+		flen = len - pad - BNW_PLCP_LEN;
+		if (len == 0 || (macst & BNW_RXH_FCSERR) ||
+		    flen < (int)sizeof(struct ieee80211_frame_min) +
+		    IEEE80211_CRC_LEN || flen > MCLBYTES ||
+		    len > BNW_BUFSIZE - BNW_RX_FRAMEOFF) {
+			if_statinc(ifp, if_ierrors);
+			goto next;
+		}
+		MGETHDR(m, M_DONTWAIT, MT_DATA);
+		if (m != NULL && flen > MHLEN) {
+			MCLGET(m, M_DONTWAIT);
+			if ((m->m_flags & M_EXT) == 0) {
+				m_freem(m);
+				m = NULL;
+			}
+		}
+		if (m == NULL) {
+			if_statinc(ifp, if_ierrors);
+			goto next;
+		}
+		memcpy(mtod(m, void *), b + BNW_RX_FRAMEOFF + pad +
+		    BNW_PLCP_LEN, flen);
+		m->m_len = m->m_pkthdr.len = flen - IEEE80211_CRC_LEN;
+		m_set_rcvif(m, ifp);
+		/* N-PHY: received power of the two chains in dBm */
+		rssi = MAX((int8_t)b[6], (int8_t)b[7]) + 95;
+		rssi = MAX(0, MIN(rssi, 127));
+		sc->sc_nrx++;
+		ni = ieee80211_find_rxnode(ic,
+		    mtod(m, struct ieee80211_frame_min *));
+		ieee80211_input(ic, m, ni, rssi, le16dec(b + BNW_RXH_MACTIME));
+		ieee80211_free_node(ni);
+next:
+		memset(b, 0, 32);
+		sc->sc_rxidx = (sc->sc_rxidx + 1) % BNW_NSLOTS;
+	}
+	bnw_reg_write4(sc, D11_DMA_RX + DMA64_RXINDEX, sc->sc_rxidx * 16);
+}
+
+static void
+bnw_txeof(struct bnw_softc *sc)
+{
+	struct ifnet *ifp = &sc->sc_if;
+	uint32_t v0;
+	int slot, done = 0;
+
+	while ((v0 = bnw_reg_read4(sc, D11_XMITSTAT0)) & 1) {
+		(void)bnw_reg_read4(sc, D11_XMITSTAT1);
+		if (v0 & 0x60)		/* intermediate, or for an A-MPDU */
+			continue;
+		slot = (v0 >> 16) & 0xfff;
+		if (((v0 >> 16) & 0xf000) != BNW_TX_COOKIE ||
+		    slot >= BNW_NSLOTS || !sc->sc_txbusy[slot])
+			continue;
+		sc->sc_txbusy[slot] = false;
+		if (sc->sc_txni[slot] != NULL) {
+			ieee80211_free_node(sc->sc_txni[slot]);
+			sc->sc_txni[slot] = NULL;
+		}
+		if ((v0 & 2) || sc->sc_txnoack[slot]) {
+			if_statinc(ifp, if_opackets);
+			if (v0 & 2)
+				sc->sc_ntxack++;
+		} else
+			if_statinc(ifp, if_oerrors);
+		sc->sc_txused--;
+		done = 1;
+	}
+	if (done) {
+		sc->sc_tx_timer = sc->sc_txused ? 5 : 0;
+		ifp->if_flags &= ~IFF_OACTIVE;
+		bnw_start(ifp);
+	}
+}
+
+static void
+bnw_softintr(void *arg)
+{
+	struct bnw_softc *sc = arg;
+	uint32_t reason, dma;
+	int s;
+
+	s = splnet();
+	if (sc->sc_running) {
+		reason = bnw_reg_read4(sc, D11_IRQ_REASON);
+		if (reason != 0)
+			bnw_reg_write4(sc, D11_IRQ_REASON, reason);
+		dma = bnw_reg_read4(sc, D11_DMA0_REASON);
+		if (dma != 0)
+			bnw_reg_write4(sc, D11_DMA0_REASON, dma);
+		bnw_rxeof(sc);
+		bnw_txeof(sc);
+		bnw_reg_write4(sc, D11_IRQ_MASK, BNW_IRQ_MASK);
+	}
+	splx(s);
+}
+
+static int
+bnw_intr(void *arg)
+{
+	struct bnw_softc *sc = arg;
+	uint32_t reason;
+
+	if (!sc->sc_running)
+		return 0;
+	reason = bnw_reg_read4(sc, D11_IRQ_REASON);
+	if (reason == 0xffffffff || (reason & BNW_IRQ_MASK) == 0)
+		return 0;
+	bnw_reg_write4(sc, D11_IRQ_MASK, 0);
+	if (sc->sc_nintr++ == 0)
+		aprint_normal_dev(sc->sc_dev, "first interrupt, reason "
+		    "0x%08x\n", reason);
+	softint_schedule(sc->sc_sih);
+	return 1;
+}
+
+/*
+ * Until an interrupt has been seen, poll every tick; afterwards this
+ * only catches a lost one.
+ */
+static void
+bnw_tick(void *arg)
+{
+	struct bnw_softc *sc = arg;
+
+	if (!sc->sc_running)
+		return;
+	softint_schedule(sc->sc_sih);
+	callout_schedule(&sc->sc_tick_ch, sc->sc_nintr != 0 ? hz / 2 : 1);
+}
+
+static void
+bnw_next_scan(void *arg)
+{
+	struct bnw_softc *sc = arg;
+	struct ieee80211com *ic = &sc->sc_ic;
+	int s;
+
+	s = splnet();
+	if (ic->ic_state == IEEE80211_S_SCAN)
+		ieee80211_next_scan(ic);
+	splx(s);
+}
+
+static bool
+bnw_rate_is_ofdm(int rate)
+{
+	return rate != 2 && rate != 4 && rate != 11 && rate != 22;
+}
+
+/* SIFS and an ACK at the control rate for this rate, in microseconds */
+static int
+bnw_ack_dur(int rate)
+{
+	if (!bnw_rate_is_ofdm(rate))
+		return 10 + 192 + (14 * 8 * 2 + 1) / (rate <= 2 ? 2 : 4);
+	if (rate >= 48)
+		return 10 + 28 + 6;
+	if (rate >= 24)
+		return 10 + 32 + 6;
+	return 10 + 44 + 6;
+}
+
+/* Linux b43_generate_plcp_hdr(); rate in 500 kb/s, octets with the FCS */
+static void
+bnw_plcp(uint8_t *p, int octets, int rate)
+{
+	static const uint8_t ofdm[] = { 0xb, 0xf, 0xa, 0xe, 0x9, 0xd, 0x8, 0xc };
+	static const uint8_t ofdmrate[] = { 12, 18, 24, 36, 48, 72, 96, 108 };
+	uint32_t plen;
+	int i;
+
+	memset(p, 0, BNW_PLCP_LEN);
+	if (bnw_rate_is_ofdm(rate)) {
+		for (i = 0; i < 7 && ofdmrate[i] != rate; i++)
+			continue;
+		le32enc(p, ofdm[i] | (octets << 5));
 		return;
 	}
-	pa = sc->sc_rxseg.ds_addr;
-	mips_dcache_wbinv_range(MIPS_PHYS_TO_KSEG0(pa), BNW_RX_SIZE);
-	sc->sc_rxkva = kva;
-	memset(kva, 0, BNW_RX_SIZE);
-	desc = kva;
-	for (i = 0; i < BNW_RX_NSLOTS; i++) {
-		desc[i * 4 + 0] = htole32(i == BNW_RX_NSLOTS - 1 ?
-		    DMA64_CTL0_TABLEEND : 0);
-		desc[i * 4 + 1] = htole32(BNW_RX_BUFSIZE);
-		desc[i * 4 + 2] = htole32(pa + BNW_RX_RINGSIZE +
-		    i * BNW_RX_BUFSIZE);
-		desc[i * 4 + 3] = htole32(DMA64_ADDRHI_CMT);
+	plen = octets * 16 / rate;
+	p[1] = 0x04;
+	if (octets * 16 % rate > 0) {
+		plen++;
+		if (rate == 22 && octets * 8 % 11 < 4)
+			p[1] = 0x84;
 	}
+	p[0] = rate * 5;	/* 0x0a, 0x14, 0x37, 0x6e */
+	le16enc(p + 2, plen);
+}
 
+/* PHY TX control word 1: 20 MHz, SISO, coding rate and modulation */
+static uint16_t
+bnw_phy_ctl1(int rate)
+{
+	switch (rate) {
+	case 12:	return 0x0002;			/* 1/2 BPSK */
+	case 18:	return 0x0002 | 0x0200;		/* 3/4 BPSK */
+	case 24:	return 0x0002 | 0x0800;		/* 1/2 QPSK */
+	case 36:	return 0x0002 | 0x0200 | 0x0800;
+	case 48:	return 0x0002 | 0x1000;		/* 1/2 QAM16 */
+	case 72:	return 0x0002 | 0x0200 | 0x1000;
+	case 96:	return 0x0002 | 0x0100 | 0x1800;	/* 2/3 QAM64 */
+	case 108:	return 0x0002 | 0x0200 | 0x1800;
+	default:	return 0x0002;			/* CCK */
+	}
+}
+
+/* Queue one frame; takes the mbuf and the node reference. */
+static void
+bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni)
+{
+	struct ieee80211com *ic = &sc->sc_ic;
+	struct ifnet *ifp = &sc->sc_if;
+	struct ieee80211_frame *wh;
+	uint32_t *d, ctl0;
+	uint8_t *h;
+	int slot = sc->sc_txidx, len = m->m_pkthdr.len, rate, fb;
+	bool mcast;
+
+	if (len < (int)sizeof(struct ieee80211_frame_min) ||
+	    len > BNW_BUFSIZE - BNW_TXH_LEN - IEEE80211_CRC_LEN) {
+		m_freem(m);
+		if (ni != NULL)
+			ieee80211_free_node(ni);
+		if_statinc(ifp, if_oerrors);
+		return;
+	}
+	h = BNW_BUF(sc->sc_txkva, slot);
+	wh = (struct ieee80211_frame *)(h + BNW_TXH_LEN);
+	m_copydata(m, 0, len, wh);
+	m_freem(m);
+	mcast = IEEE80211_IS_MULTICAST(wh->i_addr1);
+
+	rate = 2;
+	if ((wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) ==
+	    IEEE80211_FC0_TYPE_DATA && !mcast && ni != NULL &&
+	    ni->ni_rates.rs_nrates > 0) {
+		if (ic->ic_fixed_rate != -1 &&
+		    ic->ic_fixed_rate < ni->ni_rates.rs_nrates)
+			rate = ni->ni_rates.rs_rates[ic->ic_fixed_rate];
+		else
+			rate = ni->ni_rates.rs_rates[ni->ni_txrate];
+		rate &= IEEE80211_RATE_VAL;
+		if (rate == 0)
+			rate = 2;
+	}
+	fb = bnw_rate_is_ofdm(rate) ? 12 : 2;
+	if (!mcast && len >= (int)sizeof(struct ieee80211_frame))
+		le16enc(wh->i_dur, bnw_ack_dur(rate));
+
+	memset(h, 0, BNW_TXH_LEN);
+	le32enc(h + 0, 0x8 /* start of MSDU */ | (mcast ? 0 : 0x1 /* ACK */));
+	h[4] = wh->i_fc[0];
+	h[5] = wh->i_fc[1];
+	le16enc(h + 8, (bnw_rate_is_ofdm(rate) ? 1 : 0) | 0x00c0);
+	le16enc(h + 10, bnw_phy_ctl1(rate));
+	le16enc(h + 12, bnw_phy_ctl1(fb));
+	bnw_plcp(h + 112, len + IEEE80211_CRC_LEN, rate);
+	h[18] = bnw_rate_is_ofdm(rate) ? (h[112] & 0xf) : h[112];
+	h[20] = bnw_rate_is_ofdm(fb) ? 0x01 : 0x00;
+	h[21] = sc->sc_curchan;
+	memcpy(h + 38, wh->i_addr1, 6);
+	bnw_plcp(h + 54, len + IEEE80211_CRC_LEN, fb);
+	memcpy(h + 60, wh->i_dur, 2);
+	le16enc(h + 76, BNW_TX_COOKIE | slot);
+
+	d = (uint32_t *)sc->sc_txkva + slot * 4;
+	ctl0 = DMA64_CTL0_FRAMESTART | DMA64_CTL0_FRAMEEND | DMA64_CTL0_IRQ;
+	if (slot == BNW_NSLOTS - 1)
+		ctl0 |= DMA64_CTL0_TABLEEND;
+	d[0] = htole32(ctl0);
+	d[1] = htole32(BNW_TXH_LEN + len);
+	d[2] = htole32(sc->sc_txseg.ds_addr + BNW_RINGSIZE +
+	    slot * BNW_BUFSIZE);
+	d[3] = htole32(DMA64_ADDRHI_CMT);
+
+	sc->sc_txbusy[slot] = true;
+	sc->sc_txnoack[slot] = mcast;
+	sc->sc_txni[slot] = ni;
+	sc->sc_txused++;
+	sc->sc_ntx++;
+	sc->sc_txidx = (slot + 1) % BNW_NSLOTS;
+	bnw_reg_write4(sc, D11_DMA_TX + DMA64_TXINDEX, sc->sc_txidx * 16);
+	sc->sc_tx_timer = 5;
+	ifp->if_timer = 1;
+}
+
+static void
+bnw_start(struct ifnet *ifp)
+{
+	struct bnw_softc *sc = ifp->if_softc;
+	struct ieee80211com *ic = &sc->sc_ic;
+	struct ieee80211_node *ni;
+	struct ieee80211_frame *wh;
+	struct ether_header *eh;
+	struct mbuf *m;
+
+	if ((ifp->if_flags & (IFF_RUNNING | IFF_OACTIVE)) != IFF_RUNNING)
+		return;
+	for (;;) {
+		if (sc->sc_txused >= BNW_NSLOTS - 1 ||
+		    sc->sc_txbusy[sc->sc_txidx]) {
+			ifp->if_flags |= IFF_OACTIVE;
+			break;
+		}
+		IF_DEQUEUE(&ic->ic_mgtq, m);
+		if (m != NULL) {
+			ni = M_GETCTX(m, struct ieee80211_node *);
+			M_CLEARCTX(m);
+		} else {
+			if (ic->ic_state != IEEE80211_S_RUN)
+				break;
+			IFQ_DEQUEUE(&ifp->if_snd, m);
+			if (m == NULL)
+				break;
+			if (m->m_len < (int)sizeof(*eh) &&
+			    (m = m_pullup(m, sizeof(*eh))) == NULL) {
+				if_statinc(ifp, if_oerrors);
+				continue;
+			}
+			eh = mtod(m, struct ether_header *);
+			ni = ieee80211_find_txnode(ic, eh->ether_dhost);
+			if (ni == NULL) {
+				m_freem(m);
+				if_statinc(ifp, if_oerrors);
+				continue;
+			}
+			if ((ni->ni_flags & IEEE80211_NODE_PWR_MGT) &&
+			    (m->m_flags & M_PWR_SAV) == 0) {
+				ieee80211_pwrsave(ic, ni, m);
+				ieee80211_free_node(ni);
+				continue;
+			}
+			if (ieee80211_classify(ic, m, ni)) {
+				m_freem(m);
+				ieee80211_free_node(ni);
+				if_statinc(ifp, if_oerrors);
+				continue;
+			}
+			bpf_mtap(ifp, m, BPF_D_OUT);
+			m = ieee80211_encap(ic, m, ni);
+			if (m == NULL) {
+				ieee80211_free_node(ni);
+				if_statinc(ifp, if_oerrors);
+				continue;
+			}
+		}
+		bpf_mtap3(ic->ic_rawbpf, m, BPF_D_OUT);
+		wh = mtod(m, struct ieee80211_frame *);
+		if ((wh->i_fc[1] & IEEE80211_FC1_WEP) &&
+		    ieee80211_crypto_encap(ic, ni, m) == NULL) {
+			m_freem(m);
+			if (ni != NULL)
+				ieee80211_free_node(ni);
+			if_statinc(ifp, if_oerrors);
+			continue;
+		}
+		bnw_tx(sc, m, ni);
+	}
+}
+
+static void
+bnw_txflush(struct bnw_softc *sc)
+{
+	int i;
+
+	for (i = 0; i < BNW_NSLOTS; i++) {
+		if (sc->sc_txni[i] != NULL)
+			ieee80211_free_node(sc->sc_txni[i]);
+		sc->sc_txni[i] = NULL;
+		sc->sc_txbusy[i] = false;
+	}
+	sc->sc_txused = 0;
+	sc->sc_tx_timer = 0;
+}
+
+static void
+bnw_watchdog(struct ifnet *ifp)
+{
+	struct bnw_softc *sc = ifp->if_softc;
+
+	ifp->if_timer = 0;
+	if (!sc->sc_running)
+		return;
+	if (sc->sc_tx_timer > 0 && --sc->sc_tx_timer == 0) {
+		aprint_error_dev(sc->sc_dev, "transmit timeout: %d frames "
+		    "queued, tx status 0x%08x, irq 0x%08x\n", sc->sc_txused,
+		    bnw_reg_read4(sc, D11_DMA_TX + DMA64_TXSTATUS),
+		    bnw_reg_read4(sc, D11_IRQ_REASON));
+		if_statinc(ifp, if_oerrors);
+		bnw_txflush(sc);
+		ifp->if_flags &= ~IFF_OACTIVE;
+	}
+	ieee80211_watchdog(&sc->sc_ic);
+	ifp->if_timer = 1;
+}
+
+static int
+bnw_init(struct ifnet *ifp)
+{
+	static const uint8_t zero[IEEE80211_ADDR_LEN];
+	struct bnw_softc *sc = ifp->if_softc;
+	struct ieee80211com *ic = &sc->sc_ic;
+
+	bnw_stop(ifp, 0);
+
+	IEEE80211_ADDR_COPY(ic->ic_myaddr, CLLADDR(ifp->if_sadl));
+	bnw_dma_start(sc);
+	bnw_phy_set_addrs(sc->sc_phy, ic->ic_myaddr, zero);
+	bnw_phy_set_opmode(sc->sc_phy, ic->ic_opmode == IEEE80211_M_HOSTAP,
+	    (ifp->if_flags & IFF_PROMISC) != 0 ||
+	    ic->ic_opmode == IEEE80211_M_MONITOR, 1);
+	bnw_reg_write4(sc, D11_IRQ_REASON, bnw_reg_read4(sc, D11_IRQ_REASON));
+	bnw_reg_write4(sc, D11_DMA0_REASON, bnw_reg_read4(sc, D11_DMA0_REASON));
+	while (bnw_reg_read4(sc, D11_XMITSTAT0) & 1)
+		(void)bnw_reg_read4(sc, D11_XMITSTAT1);
+	bnw_phy_mac_enable(sc->sc_phy);
+	sc->sc_running = true;
+	bnw_set_chan(sc, ic->ic_curchan);
+	bnw_reg_write4(sc, D11_IRQ_MASK, BNW_IRQ_MASK);
+
+	ifp->if_flags |= IFF_RUNNING;
+	ifp->if_flags &= ~IFF_OACTIVE;
+	ifp->if_timer = 1;
+	callout_schedule(&sc->sc_tick_ch, 1);
+
+	if (ic->ic_opmode == IEEE80211_M_MONITOR)
+		ieee80211_new_state(ic, IEEE80211_S_RUN, -1);
+	else if (ic->ic_roaming != IEEE80211_ROAMING_MANUAL)
+		ieee80211_new_state(ic, IEEE80211_S_SCAN, -1);
+	return 0;
+}
+
+static void
+bnw_stop(struct ifnet *ifp, int disable)
+{
+	struct bnw_softc *sc = ifp->if_softc;
+	struct ieee80211com *ic = &sc->sc_ic;
+
+	callout_stop(&sc->sc_scan_ch);
+	callout_stop(&sc->sc_tick_ch);
+	ieee80211_new_state(ic, IEEE80211_S_INIT, -1);
+	ifp->if_flags &= ~(IFF_RUNNING | IFF_OACTIVE);
+	ifp->if_timer = 0;
+	if (!sc->sc_running)
+		return;
+	sc->sc_running = false;
+	bnw_reg_write4(sc, D11_IRQ_MASK, 0);
+	bnw_phy_mac_suspend(sc->sc_phy);
+	bnw_dma_stop(sc);
+	bnw_txflush(sc);
+}
+
+static int
+bnw_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
+{
+	static const uint8_t zero[IEEE80211_ADDR_LEN];
+	struct bnw_softc *sc = ic->ic_ifp->if_softc;
+	int error;
+
+	callout_stop(&sc->sc_scan_ch);
+	if (nstate != IEEE80211_S_INIT && sc->sc_running) {
+		bnw_set_chan(sc, ic->ic_curchan);
+		bnw_phy_set_addrs(sc->sc_phy, ic->ic_myaddr,
+		    nstate == IEEE80211_S_SCAN ? zero : ic->ic_bss->ni_bssid);
+	}
+	error = (*sc->sc_newstate)(ic, nstate, arg);
+	if (nstate == IEEE80211_S_SCAN && sc->sc_running)
+		callout_schedule(&sc->sc_scan_ch, hz / 5);
+	return error;
+}
+
+static int
+bnw_ioctl(struct ifnet *ifp, u_long cmd, void *data)
+{
+	struct bnw_softc *sc = ifp->if_softc;
+	struct ieee80211com *ic = &sc->sc_ic;
+	int s, error = 0;
+
+	s = splnet();
+	switch (cmd) {
+	case SIOCSIFFLAGS:
+		if ((error = ifioctl_common(ifp, cmd, data)) != 0)
+			break;
+		if (ifp->if_flags & IFF_UP) {
+			if ((ifp->if_flags & IFF_RUNNING) == 0)
+				error = bnw_init(ifp);
+			else
+				bnw_phy_set_opmode(sc->sc_phy,
+				    ic->ic_opmode == IEEE80211_M_HOSTAP,
+				    (ifp->if_flags & IFF_PROMISC) != 0 ||
+				    ic->ic_opmode == IEEE80211_M_MONITOR, 1);
+		} else if (ifp->if_flags & IFF_RUNNING)
+			bnw_stop(ifp, 1);
+		break;
+	case SIOCADDMULTI:
+	case SIOCDELMULTI:
+		/* all multicast frames of the BSS are received anyway */
+		if ((error = ether_ioctl(ifp, cmd, data)) == ENETRESET)
+			error = 0;
+		break;
+	default:
+		error = ieee80211_ioctl(ic, cmd, data);
+		break;
+	}
+	if (error == ENETRESET) {
+		if ((ifp->if_flags & (IFF_UP | IFF_RUNNING)) ==
+		    (IFF_UP | IFF_RUNNING) &&
+		    ic->ic_roaming != IEEE80211_ROAMING_MANUAL)
+			error = bnw_init(ifp);
+		else
+			error = 0;
+	}
+	splx(s);
+	return error;
+}
+
+static int
+bnw_media_change(struct ifnet *ifp)
+{
+	int error;
+
+	error = ieee80211_media_change(ifp);
+	if (error != ENETRESET)
+		return error;
+	if ((ifp->if_flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING))
+		return bnw_init(ifp);
+	return 0;
+}
+
+static void
+bnw_net_attach(struct bnw_softc *sc)
+{
+	struct ieee80211com *ic = &sc->sc_ic;
+	struct ifnet *ifp = &sc->sc_if, *eth;
+	char intrbuf[PCI_INTRSTR_LEN];
+	pcireg_t cmd, irqmask;
+	int i, error;
+
+	if ((error = bnw_dma_alloc(sc, &sc->sc_rxseg, &sc->sc_rxkva)) != 0 ||
+	    (error = bnw_dma_alloc(sc, &sc->sc_txseg, &sc->sc_txkva)) != 0) {
+		aprint_error_dev(sc->sc_dev, "DMA memory: %d\n", error);
+		return;
+	}
 	cmd = pci_conf_read(sc->sc_pc, sc->sc_tag, PCI_COMMAND_STATUS_REG);
 	pci_conf_write(sc->sc_pc, sc->sc_tag, PCI_COMMAND_STATUS_REG,
 	    (cmd & 0xffff) | PCI_COMMAND_MASTER_ENABLE);
 
-	bnw_reg_write4(sc, D11_DMA0_RXCTL, 0);
-	delay(1000);
-	bnw_reg_write4(sc, D11_DMA0_RXCTL, (BNW_RX_FRAMEOFF << 1) |
-	    DMA64_RXENABLE | DMA64_RXPARITYDIS);
-	bnw_reg_write4(sc, D11_DMA0_RXRINGLO, pa);
-	bnw_reg_write4(sc, D11_DMA0_RXRINGHI, DMA64_ADDRHI_CMT);
-	bnw_reg_write4(sc, D11_DMA0_RXINDEX, BNW_RX_NSLOTS * 16);
-	aprint_normal_dev(sc->sc_dev, "rx dma: ring at 0x%08lx, rxctl 0x%08x "
-	    "status 0x%08x error 0x%08x\n", (u_long)pa,
-	    bnw_reg_read4(sc, D11_DMA0_RXCTL),
-	    bnw_reg_read4(sc, D11_DMA0_RXSTATUS),
-	    bnw_reg_read4(sc, D11_DMA0_RXERROR));
-
-	for (int ch = 1; ch <= 11; ch += 5) {
-		int nframes = 0, nbeacon = 0, nbad = 0, nseen = 0, dumped = 0;
-
-		if ((error = bnw_phy_rx_start(sc->sc_phy, ch)) != 0) {
-			aprint_error_dev(sc->sc_dev, "channel %d: %d\n", ch,
-			    error);
-			continue;
-		}
-		for (int t = 0; t < 150; t++) {
-			int cur;
-
-			delay(10000);
-			st = bnw_reg_read4(sc, D11_DMA0_RXSTATUS);
-			cur = (st & 0x1fff) / 16;
-			while (idx != cur && cur < BNW_RX_NSLOTS) {
-				uint8_t *b = sc->sc_rxkva + BNW_RX_RINGSIZE +
-				    idx * BNW_RX_BUFSIZE;
-				uint16_t len = le16dec(b);
-				uint32_t macst = le32dec(b + 16);
-				uint8_t *h = b + BNW_RX_FRAMEOFF +
-				    ((macst & 4) ? 2 : 0) + 6;
-
-				nframes++;
-				if (dumped < 2) {
-					dumped++;
-					aprint_normal_dev(sc->sc_dev,
-					    "ch %d frame len %u:", ch, len);
-					for (i = 0; i < 76; i++)
-						aprint_normal("%s%02x",
-						    (i & 3) ? "" : " ", b[i]);
-					aprint_normal("\n");
-				}
-				if (macst & 1)
-					nbad++;
-				else if ((h[0] == 0x80 || h[0] == 0x50) &&
-				    len >= 6 + 38 && h[36] == 0 &&
-				    h[37] <= 32) {
-					char ssid[33];
-					int n;
-
-					nbeacon++;
-					for (n = 0; n < nseen; n++)
-						if (memcmp(seen[n], h + 16,
-						    6) == 0)
-							break;
-					if (n == nseen && nseen < 24) {
-						memcpy(seen[nseen++], h + 16,
-						    6);
-						for (i = 0; i < h[37]; i++)
-							ssid[i] = (h[38 + i] >=
-							    0x20 && h[38 + i] <
-							    0x7f) ? h[38 + i] :
-							    '?';
-						ssid[i] = '\0';
-						aprint_normal_dev(sc->sc_dev,
-						    "ch %d: %02x:%02x:%02x:"
-						    "%02x:%02x:%02x \"%s\" "
-						    "power %d/%d\n", ch,
-						    h[16], h[17], h[18], h[19],
-						    h[20], h[21], ssid,
-						    (int8_t)b[6], (int8_t)b[7]);
-					}
-				}
-				memset(b, 0, 64);
-				idx = (idx + 1) % BNW_RX_NSLOTS;
-			}
-			bnw_reg_write4(sc, D11_DMA0_RXINDEX, idx * 16);
-		}
-		bnw_phy_rx_stop(sc->sc_phy);
-		aprint_normal_dev(sc->sc_dev, "channel %d: %d frames by DMA, "
-		    "%d bad FCS, %d beacons from %d networks; rx status "
-		    "0x%08x error 0x%08x\n", ch, nframes, nbad, nbeacon,
-		    nseen, bnw_reg_read4(sc, D11_DMA0_RXSTATUS),
-		    bnw_reg_read4(sc, D11_DMA0_RXERROR));
-	}
-	bnw_reg_write4(sc, D11_DMA0_RXCTL, 0);
+	callout_init(&sc->sc_scan_ch, 0);
+	callout_setfunc(&sc->sc_scan_ch, bnw_next_scan, sc);
+	callout_init(&sc->sc_tick_ch, 0);
+	callout_setfunc(&sc->sc_tick_ch, bnw_tick, sc);
+	sc->sc_sih = softint_establish(SOFTINT_NET, bnw_softintr, sc);
+	bnw_reg_write4(sc, D11_IRQ_MASK, 0);
+	/*
+	 * As Linux bcma_host_pci_irq_ctl(): route the 802.11 core's
+	 * interrupt (core index 1) to PCI INTA, and allow INTx.
+	 */
+	irqmask = pci_conf_read(sc->sc_pc, sc->sc_tag, BNW_PCI_IRQMASK);
+	pci_conf_write(sc->sc_pc, sc->sc_tag, BNW_PCI_IRQMASK,
+	    irqmask | (1 << (8 + 1)));
+	cmd = pci_conf_read(sc->sc_pc, sc->sc_tag, PCI_COMMAND_STATUS_REG);
 	pci_conf_write(sc->sc_pc, sc->sc_tag, PCI_COMMAND_STATUS_REG,
+	    (cmd & 0xffff) & ~PCI_COMMAND_INTERRUPT_DISABLE);
+	aprint_normal_dev(sc->sc_dev, "PCI irqmask 0x%08x -> 0x%08x, "
+	    "command 0x%04x\n", irqmask,
+	    pci_conf_read(sc->sc_pc, sc->sc_tag, BNW_PCI_IRQMASK),
 	    cmd & 0xffff);
+	if (sc->sc_intr_ok)
+		sc->sc_ih = pci_intr_establish(sc->sc_pc, sc->sc_pih, IPL_NET,
+		    bnw_intr, sc);
+	if (sc->sc_ih != NULL)
+		aprint_normal_dev(sc->sc_dev, "interrupting at %s\n",
+		    pci_intr_string(sc->sc_pc, sc->sc_pih, intrbuf,
+		    sizeof(intrbuf)));
+	else
+		aprint_error_dev(sc->sc_dev, "no interrupt, polling\n");
+	sc->sc_curchan = 1;
+	bnw_phy_run(sc->sc_phy);
+
+	/*
+	 * The board's SROM has no address for the wireless interface:
+	 * use the Ethernet address, locally administered.
+	 */
+	if ((eth = ifunit("bcmeth0")) != NULL && eth->if_sadl != NULL) {
+		IEEE80211_ADDR_COPY(ic->ic_myaddr, CLLADDR(eth->if_sadl));
+		ic->ic_myaddr[0] = (ic->ic_myaddr[0] | 0x02) & ~0x01;
+		ic->ic_myaddr[5] ^= 0x10;
+	} else {
+		static const uint8_t a[] = { 0x02, 0x10, 0x18, 0x43, 0x21, 0x70 };
+
+		IEEE80211_ADDR_COPY(ic->ic_myaddr, a);
+	}
+
+	ifp->if_softc = sc;
+	ifp->if_init = bnw_init;
+	ifp->if_ioctl = bnw_ioctl;
+	ifp->if_start = bnw_start;
+	ifp->if_watchdog = bnw_watchdog;
+	ifp->if_stop = bnw_stop;
+	ifp->if_flags = IFF_SIMPLEX | IFF_BROADCAST | IFF_MULTICAST;
+	strlcpy(ifp->if_xname, device_xname(sc->sc_dev), IFNAMSIZ);
+	IFQ_SET_READY(&ifp->if_snd);
+
+	ic->ic_ifp = ifp;
+	ic->ic_phytype = IEEE80211_T_OFDM;
+	ic->ic_opmode = IEEE80211_M_STA;
+	ic->ic_state = IEEE80211_S_INIT;
+	ic->ic_caps = IEEE80211_C_MONITOR | IEEE80211_C_SHPREAMBLE |
+	    IEEE80211_C_SHSLOT | IEEE80211_C_WPA;
+	ic->ic_sup_rates[IEEE80211_MODE_11B] = ieee80211_std_rateset_11b;
+	ic->ic_sup_rates[IEEE80211_MODE_11G] = ieee80211_std_rateset_11g;
+	/* the imported 2057 rev 14 channel table ends at channel 11 */
+	for (i = 1; i <= 11; i++) {
+		ic->ic_channels[i].ic_freq =
+		    ieee80211_ieee2mhz(i, IEEE80211_CHAN_2GHZ);
+		ic->ic_channels[i].ic_flags = IEEE80211_CHAN_CCK |
+		    IEEE80211_CHAN_OFDM | IEEE80211_CHAN_DYN |
+		    IEEE80211_CHAN_2GHZ;
+	}
+
+	if_initialize(ifp);
+	ieee80211_ifattach(ic);
+	ifp->if_percpuq = if_percpuq_create(ifp);
+	if_register(ifp);
+	sc->sc_newstate = ic->ic_newstate;
+	ic->ic_newstate = bnw_newstate;
+	ieee80211_media_init(ic, bnw_media_change, ieee80211_media_status);
+	ieee80211_announce(ic);
 }
 
 static void
@@ -662,26 +1349,7 @@ bnw_phy_start(struct bnw_softc *sc)
 	}
 	aprint_normal_dev(sc->sc_dev, "PHY and radio initialized, channel 1; "
 	    "macctl 0x%08x\n", bnw_rd4(sc, D11_MACCTL));
-	/* is the receiver alive?  count what the microcode sees */
-	for (int ch = 1; ch <= 1; ch += 5) {
-		uint16_t st[64];
-
-		error = bnw_phy_rxtest(sc->sc_phy, ch, 300, st);
-		if (error != 0) {
-			aprint_error_dev(sc->sc_dev, "channel %d: failed "
-			    "(%d)\n", ch, error);
-			continue;
-		}
-		aprint_normal_dev(sc->sc_dev, "channel %d: macctl 0x%08x, "
-		    "microcode statistics:\n", ch, bnw_rd4(sc, D11_MACCTL));
-		for (int i = 0; i < 64; i += 16) {
-			aprint_normal_dev(sc->sc_dev, " %2d:", i);
-			for (int j = i; j < i + 16; j++)
-				aprint_normal(" %04x", st[j]);
-			aprint_normal("\n");
-		}
-	}
-	bnw_rxdma_test(sc);
+	bnw_net_attach(sc);
 }
 
 static void
@@ -722,6 +1390,7 @@ bnw_attach(device_t parent, device_t self, void *aux)
 	sc->sc_pc = pa->pa_pc;
 	sc->sc_tag = pa->pa_tag;
 	sc->sc_dmat = pa->pa_dmat;
+	sc->sc_intr_ok = pci_intr_map(pa, &sc->sc_pih) == 0;
 
 	if (pci_mapreg_map(pa, PCI_BAR(0),
 	    pci_mapreg_type(pa->pa_pc, pa->pa_tag, PCI_BAR(0)), 0,

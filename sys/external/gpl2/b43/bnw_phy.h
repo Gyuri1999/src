@@ -42,6 +42,12 @@ int		bnw_phy_set_channel(struct bnw_phy *, int);
 int		bnw_phy_rxtest(struct bnw_phy *, int, unsigned int, uint16_t *);
 int		bnw_phy_rx_start(struct bnw_phy *, int);
 void		bnw_phy_rx_stop(struct bnw_phy *);
+void		bnw_phy_run(struct bnw_phy *);
+void		bnw_phy_mac_enable(struct bnw_phy *);
+void		bnw_phy_mac_suspend(struct bnw_phy *);
+void		bnw_phy_set_addrs(struct bnw_phy *, const uint8_t *,
+		    const uint8_t *);
+void		bnw_phy_set_opmode(struct bnw_phy *, int, int, int);
 void		bnw_phy_get_macaddr(struct bnw_phy *, uint8_t *);
 
 #endif /* _BNW_PHY_H_ */

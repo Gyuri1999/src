@@ -52,10 +52,13 @@ b43_compat_warn_on(bool cond, const char *file, int line)
 	return cond;
 }
 
+/* set once the interface runs: channel changes come from callouts */
+static bool bnw_compat_nosleep;
+
 void
 b43_compat_msleep(unsigned int ms)
 {
-	if (cold || ms < 2)
+	if (cold || ms < 2 || bnw_compat_nosleep)
 		DELAY(ms * 1000);
 	else
 		kpause("bnwphy", false, mstohz(ms) + 1, NULL);
@@ -610,4 +613,82 @@ void
 bnw_phy_rx_stop(struct bnw_phy *bp)
 {
 	b43_mac_suspend(&bp->wldev);
+}
+
+/*
+ * Run time interface for the network driver.  After bnw_phy_run() the
+ * PHY code no longer sleeps, because net80211 changes channels from
+ * callouts and software interrupts.
+ */
+void
+bnw_phy_run(struct bnw_phy *bp)
+{
+	bnw_compat_nosleep = true;
+}
+
+void
+bnw_phy_mac_enable(struct bnw_phy *bp)
+{
+	b43_mac_enable(&bp->wldev);
+}
+
+void
+bnw_phy_mac_suspend(struct bnw_phy *bp)
+{
+	b43_mac_suspend(&bp->wldev);
+}
+
+static void
+bnw_macfilter(struct b43_wldev *dev, uint16_t which, const uint8_t *a)
+{
+	int i;
+
+	b43_write16(dev, B43_MMIO_MACFILTER_CONTROL, which | 0x20);
+	for (i = 0; i < 6; i += 2)
+		b43_write16(dev, B43_MMIO_MACFILTER_DATA, a[i] | a[i + 1] << 8);
+}
+
+/* As Linux b43_write_mac_bssid_templates(). */
+void
+bnw_phy_set_addrs(struct bnw_phy *bp, const uint8_t *mac,
+    const uint8_t *bssid)
+{
+	struct b43_wldev *dev = &bp->wldev;
+	uint8_t both[12];
+	uint32_t v;
+	int i;
+
+	bnw_macfilter(dev, B43_MACFILTER_SELF, mac);
+	bnw_macfilter(dev, B43_MACFILTER_BSSID, bssid);
+	memcpy(both, mac, 6);
+	memcpy(both + 6, bssid, 6);
+	for (i = 0; i < 12; i += 4) {
+		v = both[i] | both[i + 1] << 8 | both[i + 2] << 16 |
+		    (uint32_t)both[i + 3] << 24;
+		if (b43_read32(dev, B43_MMIO_MACCTL) & B43_MACCTL_BE)
+			v = bswap32(v);
+		b43_write32(dev, B43_MMIO_RAM_CONTROL, 0x20 + i);
+		b43_write32(dev, B43_MMIO_RAM_DATA, v);
+	}
+}
+
+/* As Linux b43_adjust_opmode(); bit 21 is the PHY lock here, keep it 0. */
+void
+bnw_phy_set_opmode(struct bnw_phy *bp, int ap, int promisc, int allbeacons)
+{
+	struct b43_wldev *dev = &bp->wldev;
+	uint32_t ctl;
+
+	ctl = b43_read32(dev, B43_MMIO_MACCTL);
+	ctl &= ~(B43_MACCTL_AP | B43_MACCTL_KEEP_CTL | B43_MACCTL_KEEP_BADPLCP |
+	    B43_MACCTL_KEEP_BAD | B43_MACCTL_PROMISC | B43_MACCTL_BEACPROMISC);
+	ctl |= B43_MACCTL_INFRA;
+	if (ap)
+		ctl |= B43_MACCTL_AP;
+	if (promisc)
+		ctl |= B43_MACCTL_PROMISC;
+	if (allbeacons)
+		ctl |= B43_MACCTL_BEACPROMISC;
+	b43_write32(dev, B43_MMIO_MACCTL, ctl);
+	b43_write16(dev, 0x612, ap ? 2 : 50);
 }
