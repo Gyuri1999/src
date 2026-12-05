@@ -164,6 +164,7 @@ struct bnw_softc {
 	bool			sc_txbusy[32], sc_txnoack[32];
 	struct ieee80211_node	*sc_txni[32];
 	u_int			sc_nintr, sc_nrx, sc_ntx, sc_ntxack;
+	int			sc_dbgtick;
 	struct mbuf		*sc_beacon;	/* access point mode */
 	struct ieee80211_beacon_offsets sc_bo;
 	bool			sc_beacon_dirty;
@@ -523,7 +524,7 @@ bnw_file_load(struct bnw_softc *sc, const char *name, uint8_t **bufp,
 #define	D11_IRQ_MASK		0x12c
 #define	 D11_IRQ_DMA		0x00008000
 #define	 D11_IRQ_TX_OK		0x20000000
-#define	 BNW_IRQ_MASK		(D11_IRQ_DMA | D11_IRQ_TX_OK)
+#define	 BNW_IRQ_MASK		(D11_IRQ_DMA | D11_IRQ_TX_OK | 0x00000040)
 #define	D11_XMITSTAT0		0x170
 #define	D11_XMITSTAT1		0x174
 
@@ -767,6 +768,8 @@ bnw_softintr(void *arg)
 		dma = bnw_reg_read4(sc, D11_DMA0_REASON);
 		if (dma != 0)
 			bnw_reg_write4(sc, D11_DMA0_REASON, dma);
+		if (reason & 0x00000040)	/* PMQ entries */
+			bnw_phy_pmq_drain(sc->sc_phy);
 		bnw_rxeof(sc);
 		bnw_txeof(sc);
 		if (sc->sc_beacon_dirty)
@@ -807,6 +810,12 @@ bnw_tick(void *arg)
 	if (!sc->sc_running)
 		return;
 	softint_schedule(sc->sc_sih);
+	if ((sc->sc_if.if_flags & IFF_DEBUG) && ++sc->sc_dbgtick >= 10) {
+		sc->sc_dbgtick = 0;
+		printf("%s: tx %u acked %u rx %u\n", device_xname(sc->sc_dev),
+		    sc->sc_ntx, sc->sc_ntxack, sc->sc_nrx);
+		bnw_phy_debug(sc->sc_phy, device_xname(sc->sc_dev));
+	}
 	callout_schedule(&sc->sc_tick_ch, sc->sc_nintr != 0 ? hz / 2 : 1);
 }
 
@@ -1172,6 +1181,24 @@ bnw_newassoc(struct ieee80211_node *ni, int isnew)
 	    (ni->ni_rates.rs_rates[i] & IEEE80211_RATE_VAL) > 48; i--)
 		continue;
 	ni->ni_txrate = MAX(i, 0);
+	if (ni != ni->ni_ic->ic_bss)
+		printf("%s: station %s %sassociated, aid %d, %d rates, "
+		    "start %d.%d Mb/s\n", ni->ni_ic->ic_ifp->if_xname,
+		    ether_sprintf(ni->ni_macaddr), isnew ? "" : "re",
+		    IEEE80211_AID(ni->ni_associd), ni->ni_rates.rs_nrates,
+		    (ni->ni_rates.rs_rates[ni->ni_txrate] &
+		    IEEE80211_RATE_VAL) / 2,
+		    (ni->ni_rates.rs_rates[ni->ni_txrate] & 1) * 5);
+}
+
+static void
+bnw_updateslot(struct ifnet *ifp)
+{
+	struct bnw_softc *sc = ifp->if_softc;
+
+	if (sc->sc_running)
+		bnw_phy_set_slot(sc->sc_phy,
+		    (sc->sc_ic.ic_flags & IEEE80211_F_SHSLOT) != 0);
 }
 
 static int
@@ -1196,6 +1223,7 @@ bnw_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
 		callout_schedule(&sc->sc_scan_ch, hz / 5);
 	if (nstate == IEEE80211_S_RUN && sc->sc_running) {
 		bnw_newassoc(ic->ic_bss, 1);
+		bnw_updateslot(ic->ic_ifp);
 		if (ic->ic_opmode == IEEE80211_M_HOSTAP) {
 			sc->sc_beacon = ieee80211_beacon_alloc(ic, ic->ic_bss,
 			    &sc->sc_bo);
@@ -1366,6 +1394,7 @@ bnw_net_attach(struct bnw_softc *sc)
 	sc->sc_newstate = ic->ic_newstate;
 	ic->ic_newstate = bnw_newstate;
 	ic->ic_newassoc = bnw_newassoc;
+	ic->ic_updateslot = bnw_updateslot;
 	sc->sc_set_tim = ic->ic_set_tim;
 	ic->ic_set_tim = bnw_set_tim;
 	ieee80211_media_init(ic, bnw_media_change, ieee80211_media_status);

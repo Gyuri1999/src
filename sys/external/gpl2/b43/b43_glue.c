@@ -431,6 +431,21 @@ bnw_mac_setup(struct b43_wldev *dev)
 		b43_shm_write16(dev, B43_SHM_SHARED, off + 0x20,
 		    b43_shm_read16(dev, B43_SHM_SHARED, off));
 	}
+	/*
+	 * b43_update_basic_rates(): the rate a frame is answered at (ACK,
+	 * CTS).  The basic map entry of each rate points to the direct map
+	 * entry of its response rate; without it the microcode sends no
+	 * usable ACK.  CCK rates answer at their own rate, OFDM rates at
+	 * the mandatory rate below them (6, 12, 24 Mb/s).  The real maps
+	 * are at 0x1c0 (OFDM direct), 0x1e0, 0x200 (CCK direct), 0x220.
+	 */
+	for (i = 0; i < 8; i++)
+		b43_shm_write16(dev, B43_SHM_SHARED, 0x1e0 + ofdm[i] * 2,
+		    b43_shm_read16(dev, B43_SHM_SHARED,
+		    0x1c0 + ofdm[MIN(i & ~1, 4)] * 2));
+	for (i = 0; i < 4; i++)
+		b43_shm_write16(dev, B43_SHM_SHARED, 0x220 + cck[i] * 2,
+		    b43_shm_read16(dev, B43_SHM_SHARED, 0x200 + cck[i] * 2));
 	/* b43_set_phytxctl_defaults(): CCK, antenna auto, full power */
 	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_BEACPHYCTL, 0xfcc0);
 	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_ACKCTSPHYCTL, 0xfcc0);
@@ -440,6 +455,26 @@ bnw_mac_setup(struct b43_wldev *dev)
 	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_PHYTYPE, phy->type);
 	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_PHYVER, phy->rev);
 	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_SPUWKUP, 500);
+	/*
+	 * b43_security_init(): number of transmitter address slots, and
+	 * every key slot set to "no encryption" with a zero address.
+	 */
+	b43_write16(dev, B43_MMIO_RCMTA_COUNT, B43_NR_PAIRWISE_KEYS);
+	off = b43_shm_read16(dev, B43_SHM_SHARED, B43_SHM_SH_KTP) * 2;
+	for (i = 0; i < B43_NR_GROUP_KEYS + B43_NR_PAIRWISE_KEYS; i++) {
+		int j;
+
+		b43_shm_write16(dev, B43_SHM_SHARED,
+		    B43_SHM_SH_KEYIDXBLOCK + i * 2, i << 4);
+		for (j = 0; j < B43_SEC_KEYSIZE; j += 2)
+			b43_shm_write16(dev, B43_SHM_SHARED,
+			    off + i * B43_SEC_KEYSIZE + j, 0);
+		if (i >= B43_NR_GROUP_KEYS) {
+			j = i - B43_NR_GROUP_KEYS;
+			b43_shm_write32(dev, B43_SHM_RCMTA, j * 2, 0);
+			b43_shm_write16(dev, B43_SHM_RCMTA, j * 2 + 1, 0);
+		}
+	}
 	/* a locally administered address until the driver has its own */
 	b43_write16(dev, B43_MMIO_MACFILTER_CONTROL, B43_MACFILTER_SELF | 0x20);
 	for (i = 0; i < 6; i += 2)
@@ -683,6 +718,12 @@ bnw_phy_set_opmode(struct bnw_phy *bp, int ap, int promisc, int allbeacons)
 	ctl &= ~(B43_MACCTL_AP | B43_MACCTL_KEEP_CTL | B43_MACCTL_KEEP_BADPLCP |
 	    B43_MACCTL_KEEP_BAD | B43_MACCTL_PROMISC | B43_MACCTL_BEACPROMISC);
 	ctl |= B43_MACCTL_INFRA;
+	/*
+	 * net80211 tracks power save itself; tell the microcode not to
+	 * queue power-management events (MCTL_DISCARD_PMQ).  When that
+	 * queue fills up it stops answering with ACK and CTS.
+	 */
+	ctl |= 0x40000000;
 	if (ap)
 		ctl |= B43_MACCTL_AP;
 	if (promisc)
@@ -690,7 +731,9 @@ bnw_phy_set_opmode(struct bnw_phy *bp, int ap, int promisc, int allbeacons)
 	if (allbeacons)
 		ctl |= B43_MACCTL_BEACPROMISC;
 	b43_write32(dev, B43_MMIO_MACCTL, ctl);
-	b43_write16(dev, 0x612, ap ? 2 : 50);
+	/* b43_set_pretbtt(): 250 us for a G/N PHY unless ad-hoc */
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_PRETBTT, 250);
+	b43_write16(dev, B43_MMIO_TSF_CFP_PRETBTT, 250);
 }
 
 /*
@@ -781,6 +824,72 @@ bnw_phy_beacon_set(struct bnw_phy *bp, const uint8_t *d, size_t len)
 	b43_write32(dev, B43_MMIO_MACCMD,
 	    b43_read32(dev, B43_MMIO_MACCMD) | cmd);
 	return 0;
+}
+
+/* Diagnostics: microcode statistics and the response rate maps. */
+void
+bnw_phy_debug(struct bnw_phy *bp, const char *name)
+{
+	struct b43_wldev *dev = &bp->wldev;
+	uint16_t st[46];
+	int i;
+
+	for (i = 0; i < 46; i++)
+		st[i] = b43_shm_read16(dev, B43_SHM_SHARED, 0xe0 + i * 2);
+	printf("%s: ucode tx all %u ack %u bcn %u phyerr %u; rx strt %u "
+	    "badfcs %u badplcp %u data-me %u mgmt-me %u ack-me %u "
+	    "rts-me %u data-other %u rsptmout %u cts %u rxovfl %u ktp %04x\n", name,
+	    st[0], st[3], st[5], st[15], st[24], st[21], st[22], st[25],
+	    st[26], st[30], st[28], st[31], st[42], st[2], st[45],
+	    b43_shm_read16(dev, B43_SHM_SHARED, B43_SHM_SH_KTP));
+	{
+		int n3 = 0, n0 = 0, any = 0;
+		uint32_t v = 0;
+
+		/* how often is "beacon pending" (psm_brc bit 3) set? */
+		for (i = 0; i < 400; i++) {
+			v = b43_read16(dev, 0x490);
+			if (v & 0x0008)
+				n3++;
+			if (v & 0x0007)
+				n0++;
+			any |= v;
+			DELAY(50);
+		}
+		printf("%s: psm_brc bit3 %d/400 bits0-2 %d/400 or %04x last "
+		    "%04x maccmd %08x pmq %08x\n", name, n3, n0, any, v,
+		    b43_read32(dev, B43_MMIO_MACCMD),
+		    b43_read32(dev, B43_MMIO_PS_STATUS));
+	}
+	printf("%s: maps ofdm6 dir %04x bas %04x cck1 dir %04x bas %04x "
+	    "ackctl %04x ifs %04x macctl %08x\n", name,
+	    b43_shm_read16(dev, B43_SHM_SHARED, 0x1c0 + 0xb * 2),
+	    b43_shm_read16(dev, B43_SHM_SHARED, 0x1e0 + 0xb * 2),
+	    b43_shm_read16(dev, B43_SHM_SHARED, 0x200 + 0xa * 2),
+	    b43_shm_read16(dev, B43_SHM_SHARED, 0x220 + 0xa * 2),
+	    b43_shm_read16(dev, B43_SHM_SHARED, B43_SHM_SH_ACKCTSPHYCTL),
+	    b43_read16(dev, B43_MMIO_IFSSLOT),
+	    b43_read32(dev, B43_MMIO_MACCTL));
+}
+
+/* As Linux handle_irq_pmq(): empty the power-management queue. */
+void
+bnw_phy_pmq_drain(struct bnw_phy *bp)
+{
+	struct b43_wldev *dev = &bp->wldev;
+	int i;
+
+	for (i = 0; i < 128; i++)
+		if ((b43_read32(dev, B43_MMIO_PS_STATUS) & 0x00000008) == 0)
+			break;
+	b43_write16(dev, B43_MMIO_PS_STATUS, 0x0002);
+}
+
+/* As Linux b43_set_slot_time(): 9 us (short) or 20 us */
+void
+bnw_phy_set_slot(struct bnw_phy *bp, int shslot)
+{
+	b43_write16(&bp->wldev, B43_MMIO_IFSSLOT, 510 + (shslot ? 9 : 20));
 }
 
 /* As Linux b43_set_beacon_int(); interval in TU */
