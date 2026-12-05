@@ -247,7 +247,7 @@ bcmpcie_probe_wifi(struct bcmpcie_softc *sc)
 	    "%u cores, caps 0x%08x, chipstatus 0x%08x, erom 0x%08x\n",
 	    chipid & 0xffff, chipid & 0xffff, (chipid >> 16) & 0xf,
 	    (chipid >> 20) & 0xf, (chipid >> 24) & 0xf, caps, chipst, erom);
-	if ((erom & 0xfff00fff) == 0x18000000) {
+	if ((erom & 0xff000fff) == 0x18000000) {
 		bcmpcie_conf_write(sc, tag, 0x80, erom);
 		for (u_int i = 0; i < 128; i += 8) {
 			uint32_t w[8];
