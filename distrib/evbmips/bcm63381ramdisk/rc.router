@@ -46,12 +46,36 @@ start_web() {
 	echo $! > /var/run/spwebd.pid
 }
 
+WIFI_IF=bnw0
+
+# Access point on the internal Wi-Fi, in one bridge with the LAN so that
+# its clients use the same DHCP server, DNS and NAT.
+wifi_down() {
+	ifconfig bridge0 destroy 2>/dev/null
+	ifconfig $WIFI_IF down 2>/dev/null
+}
+
+wifi_up() {
+	wifi_down
+	ifconfig $WIFI_IF ssid "$WIFI_SSID" media autoselect mode 11g \
+	    mediaopt hostap chan $WIFI_CHAN up || return 1
+	ifconfig bridge0 create
+	brconfig bridge0 add $LAN_IF add $WIFI_IF up
+	echo "rc.router: Wi-Fi $WIFI_SSID on channel $WIFI_CHAN, bridged with $LAN_IF"
+}
+
 case "$1" in
+wifi)	case "$2" in
+	on)	wifi_up ;;
+	off)	wifi_down ;;
+	*)	echo "usage: rc.router wifi on|off"; exit 1 ;;
+	esac
+	exit 0 ;;
 dhcp)	start_dhcp; exit 0 ;;
 dns)	start_dns; exit 0 ;;
 web)	start_web; exit 0 ;;
 '')	;;
-*)	echo "usage: rc.router [dhcp|dns|web]"; exit 1 ;;
+*)	echo "usage: rc.router [dhcp|dns|web|wifi on|wifi off]"; exit 1 ;;
 esac
 
 mkdir -p /var/run
@@ -75,6 +99,7 @@ fi
 start_dhcp
 start_dns
 start_web
+[ "$WIFI_ON" = yes ] && wifi_up
 
 echo "rc.router: LAN $LAN_IP on $LAN_IF, DHCP $DHCP_ON $DHCP_RANGE, DNS on $LAN_IP"
 echo "rc.router: WAN $WAN_IF (port $WAN_PORT) by DHCP, NAT on; log in /tmp/wan.log"

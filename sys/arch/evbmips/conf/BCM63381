@@ -48,5 +48,6 @@ pseudo-device	loop		# network loopback
 pseudo-device	pty		# pseudo-terminals
 pseudo-device	bpfilter	# packet filter
 pseudo-device	npf		# NAT and firewall
+pseudo-device	bridge		# Wi-Fi and LAN in one network
 pseudo-device	clockctl	# user control of clock subsystem
 pseudo-device	ksyms		# /dev/ksyms

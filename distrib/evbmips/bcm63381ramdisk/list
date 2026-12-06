@@ -25,6 +25,7 @@ PROG	bin/stty
 PROG	bin/sync
 PROG	bin/test	bin/[
 
+PROG	sbin/brconfig
 PROG	sbin/dmesg
 PROG	sbin/ifconfig
 PROG	sbin/init
