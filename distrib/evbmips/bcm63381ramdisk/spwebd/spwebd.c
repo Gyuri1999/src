@@ -62,7 +62,7 @@
 #include <unistd.h>
 
 #define MAXREQ		65536	/* header + body */
-#define MAXKV		32
+#define MAXKV		64
 #define BLOCKFILE	"/etc/spdnsd.block"
 #define LEASEFILE	"/tmp/dhcpd.leases"
 #define WANSTATE	"/tmp/wan.state"
@@ -775,6 +775,7 @@ run_rc(const char *part)
 }
 
 static void	status_adblock(struct buf *);
+static void	status_tables(struct buf *);
 
 static void
 api_status(int fd, bool setup)
@@ -799,6 +800,7 @@ api_status(int fd, bool setup)
 		status_mqtt(&b);
 		status_block(&b);
 		status_adblock(&b);
+		status_tables(&b);
 	}
 	bend(&b, '}');
 	if (b.p == NULL)
@@ -1449,6 +1451,275 @@ status_adblock(struct buf *b)
 	free(data);
 	bend(b, ']');
 	bput(b, ",", 1);
+}
+
+/*
+ * Small tables kept as text, one entry a line, for rc.router and
+ * spdhcpd: port forwards (/etc/fwd.conf: "proto port address port") and
+ * addresses kept for a device (/etc/dhcp.static: "mac address").
+ */
+#define FWDCONF		"/etc/fwd.conf"
+#define DHCPSTATIC	"/etc/dhcp.static"
+#define MAXLINES	32
+
+/*
+ * Drop the lines that start with the words in key, add line if not
+ * NULL.  0: saved, 1: table full, -1: could not write.
+ */
+static int
+lines_edit(const char *path, const char *key, const char *line)
+{
+	char *old = readfile(path, 8192), *l, *next;
+	struct buf out = { NULL, 0, 0 };
+	size_t kl = strlen(key);
+	int n = 0;
+	bool ok;
+
+	for (l = old; l != NULL; l = next) {
+		if ((next = strchr(l, '\n')) != NULL)
+			*next++ = '\0';
+		if (*l == '\0' || (strncmp(l, key, kl) == 0 &&
+		    (l[kl] == ' ' || l[kl] == '\0')))
+			continue;
+		bprintf(&out, "%s\n", l);
+		n++;
+	}
+	free(old);
+	if (line != NULL && n >= MAXLINES) {
+		free(out.p);
+		return 1;
+	}
+	if (line != NULL)
+		bprintf(&out, "%s\n", line);
+	ok = writefile(path, out.p != NULL ? out.p : "", 0644);
+	free(out.p);
+	return ok ? 0 : -1;
+}
+
+/* does a line of the file have this word, outside the entry of key? */
+static bool
+lines_has(const char *path, const char *key, const char *word)
+{
+	char *data = readfile(path, 8192), *l, *next, *w;
+	size_t kl = strlen(key), wl = strlen(word);
+	bool found = false;
+
+	for (l = data; l != NULL && !found; l = next) {
+		if ((next = strchr(l, '\n')) != NULL)
+			*next++ = '\0';
+		if (strncmp(l, key, kl) == 0 && (l[kl] == ' ' || l[kl] == '\0'))
+			continue;
+		for (w = l; (w = strstr(w, word)) != NULL; w += wl)
+			if ((w == l || w[-1] == ' ') &&
+			    (w[wl] == ' ' || w[wl] == '\0')) {
+				found = true;
+				break;
+			}
+	}
+	free(data);
+	return found;
+}
+
+static void
+status_lines(struct buf *b, const char *name, const char *path)
+{
+	char *data = readfile(path, 8192), *l, *next;
+
+	bprintf(b, "\"%s\":[", name);
+	for (l = data; l != NULL; l = next) {
+		if ((next = strchr(l, '\n')) != NULL)
+			*next++ = '\0';
+		if (*l == '\0')
+			continue;
+		bstr(b, l);
+		bput(b, ",", 1);
+	}
+	free(data);
+	bend(b, ']');
+	bput(b, ",", 1);
+}
+
+static void
+status_tables(struct buf *b)
+{
+	status_lines(b, "forwards", FWDCONF);
+	status_lines(b, "statics", DHCPSTATIC);
+}
+
+/* an address of the LAN that a device can have */
+static bool
+lan_host(const char *s)
+{
+	struct kv conf = { 0 };
+	struct in_addr lan, a;
+	bool ok;
+
+	kv_load(&conf, conffile);
+	ok = valid_ip(kv_get(&conf, "LAN_IP"), &lan) && valid_ip(s, &a) &&
+	    (ntohl(a.s_addr) & ~0xffU) == (ntohl(lan.s_addr) & ~0xffU) &&
+	    a.s_addr != lan.s_addr && (ntohl(a.s_addr) & 0xff) != 0 &&
+	    (ntohl(a.s_addr) & 0xff) != 255;
+	kv_free(&conf);
+	return ok;
+}
+
+static bool
+yesno(const char *s)
+{
+	return s != NULL && (strcmp(s, "yes") == 0 || strcmp(s, "no") == 0);
+}
+
+static void
+lines_reply(int fd, int r, const char *rc)
+{
+	if (r > 0)
+		reply_err(fd, 400, "full");
+	else if (r < 0)
+		reply_err(fd, 500, "save");
+	else {
+		run_rc(rc);
+		reply_json(fd, 200, "{\"saved\":true}");
+	}
+}
+
+/* A port of the Internet side to a device of the LAN. */
+static void
+api_forward(int fd, struct kv *f)
+{
+	const char *proto = kv_get(f, "proto"), *on = kv_get(f, "on");
+	const char *ip = kv_get(f, "ip");
+	char key[24], line[64];
+	long ext, port;
+
+	if (proto == NULL || (strcmp(proto, "tcp") != 0 &&
+	    strcmp(proto, "udp") != 0) || !yesno(on) ||
+	    !num(kv_get(f, "ext"), 1, 65535, &ext)) {
+		reply_err(fd, 400, "invalid");
+		return;
+	}
+	snprintf(key, sizeof(key), "%s %ld", proto, ext);
+	if (strcmp(on, "no") == 0) {
+		lines_reply(fd, lines_edit(FWDCONF, key, NULL), "npf");
+		return;
+	}
+	if (!num(kv_get(f, "port"), 1, 65535, &port)) {
+		reply_err(fd, 400, "invalid");
+		return;
+	}
+	if (ip == NULL || !lan_host(ip)) {
+		reply_err(fd, 400, "lanip");
+		return;
+	}
+	snprintf(line, sizeof(line), "%s %s %ld", key, ip, port);
+	lines_reply(fd, lines_edit(FWDCONF, key, line), "npf");
+}
+
+/* Always the same address for a device. */
+static void
+api_static(int fd, struct kv *f)
+{
+	const char *mac = kv_get(f, "mac"), *on = kv_get(f, "on");
+	const char *ip = kv_get(f, "ip");
+	char m[18], line[40];
+	int i;
+
+	if (mac == NULL || strlen(mac) != 17 || !yesno(on)) {
+		reply_err(fd, 400, "invalid");
+		return;
+	}
+	for (i = 0; i < 17; i++) {
+		if (i % 3 == 2 ? mac[i] != ':' : !isxdigit((u_char)mac[i])) {
+			reply_err(fd, 400, "invalid");
+			return;
+		}
+		m[i] = (char)tolower((u_char)mac[i]);
+	}
+	m[17] = '\0';
+	if (strcmp(on, "no") == 0) {
+		lines_reply(fd, lines_edit(DHCPSTATIC, m, NULL), "dhcp");
+		return;
+	}
+	if (ip == NULL || !lan_host(ip)) {
+		reply_err(fd, 400, "lanip");
+		return;
+	}
+	if (lines_has(DHCPSTATIC, m, ip)) {
+		reply_err(fd, 400, "ipused");
+		return;
+	}
+	snprintf(line, sizeof(line), "%s %s", m, ip);
+	lines_reply(fd, lines_edit(DHCPSTATIC, m, line), "dhcp");
+}
+
+/* DNS servers of our choice (up to 3), or none: those the WAN gives. */
+static void
+api_dnsup(int fd, struct kv *f)
+{
+	const char *servers = kv_get(f, "servers");
+	struct kv conf = { 0 };
+	struct in_addr a;
+	char *copy, *p, *next;
+	int n = 0;
+
+	if (servers == NULL || strlen(servers) > 50) {
+		reply_err(fd, 400, "invalid");
+		return;
+	}
+	copy = strdup(servers);
+	for (p = copy; p != NULL && *p != '\0'; p = next) {
+		if ((next = strchr(p, ',')) != NULL)
+			*next++ = '\0';
+		if (!valid_ip(p, &a) || a.s_addr == 0 || ++n > 3) {
+			free(copy);
+			reply_err(fd, 400, "dnsup");
+			return;
+		}
+	}
+	free(copy);
+	if (n == 0 && servers[0] != '\0') {
+		reply_err(fd, 400, "dnsup");
+		return;
+	}
+	kv_load(&conf, conffile);
+	kv_set(&conf, "DNS_UP", servers);
+	if (!conf_save(&conf)) {
+		kv_free(&conf);
+		reply_err(fd, 500, "save");
+		return;
+	}
+	kv_free(&conf);
+	run_rc("dns");
+	reply_json(fd, 200, "{\"saved\":true}");
+}
+
+/* The name of the router on the LAN (name.lan). */
+static void
+api_hostname(int fd, struct kv *f)
+{
+	const char *name = kv_get(f, "name"), *p;
+	struct kv conf = { 0 };
+	size_t l = name != NULL ? strlen(name) : 0;
+
+	if (l == 0 || l > 32 || name[0] == '-' || name[l - 1] == '-') {
+		reply_err(fd, 400, "hostname");
+		return;
+	}
+	for (p = name; *p; p++)
+		if (!(*p >= 'a' && *p <= 'z') && !isdigit((u_char)*p) &&
+		    *p != '-') {
+			reply_err(fd, 400, "hostname");
+			return;
+		}
+	kv_load(&conf, conffile);
+	kv_set(&conf, "HOSTNAME", name);
+	if (!conf_save(&conf)) {
+		kv_free(&conf);
+		reply_err(fd, 500, "save");
+		return;
+	}
+	kv_free(&conf);
+	run_rc("name");
+	reply_json(fd, 200, "{\"saved\":true}");
 }
 
 static void
@@ -2326,6 +2597,14 @@ handle(int fd)
 		api_adlist(fd, &form);
 	else if (strcmp(r.path, "/api/devblock") == 0)
 		api_devblock(fd, &form);
+	else if (strcmp(r.path, "/api/forward") == 0)
+		api_forward(fd, &form);
+	else if (strcmp(r.path, "/api/static") == 0)
+		api_static(fd, &form);
+	else if (strcmp(r.path, "/api/dnsup") == 0)
+		api_dnsup(fd, &form);
+	else if (strcmp(r.path, "/api/hostname") == 0)
+		api_hostname(fd, &form);
 	else if (strcmp(r.path, "/api/reboot") == 0) {
 		reply_json(fd, 200, "{\"rebooting\":true}");
 		shutdown(fd, SHUT_WR);

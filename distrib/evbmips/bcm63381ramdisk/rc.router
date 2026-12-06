@@ -12,6 +12,8 @@
 #	rc.router mqtt		restart the MQTT publisher (Home Assistant)
 #	rc.router lan1		second LAN (LAN1_PORTS) and its Internet
 #	rc.router dhcp1		restart the DHCP server of the second LAN
+#	rc.router npf		firewall again (port forwards changed)
+#	rc.router name		host name changed
 #
 # Logs go to /tmp/*.log, process ids to /var/run/*.pid.
 
@@ -30,8 +32,9 @@ stop() {
 start_dhcp() {
 	stop spdhcpd
 	[ "$DHCP_ON" = yes ] || return 0
+	[ -f /etc/dhcp.static ] || : > /etc/dhcp.static
 	spdhcpd -f -i $LAN_IF -r $DHCP_RANGE -t $DHCP_LEASE -d $LAN_IP \
-	    -n $DOMAIN -l /tmp/dhcpd.leases >>/tmp/spdhcpd.log 2>&1 &
+	    -n $DOMAIN -s /etc/dhcp.static -l /tmp/dhcpd.leases >>/tmp/spdhcpd.log 2>&1 &
 	echo $! > /var/run/spdhcpd.pid
 }
 
@@ -73,7 +76,12 @@ start_lan1() {
 start_dns() {
 	stop spdnsd
 	[ -f /etc/spdnsd.block ] || : > /etc/spdnsd.block
-	spdnsd -f -a $LAN_IP -h $HOSTNAME=$LAN_IP -n $DOMAIN \
+	# DNS_UP: servers chosen in the dashboard instead of the WAN's
+	ups=
+	oifs=$IFS; IFS=,
+	for u in $DNS_UP; do ups="$ups -u $u"; done
+	IFS=$oifs
+	spdnsd -f -a $LAN_IP -h $HOSTNAME=$LAN_IP -n $DOMAIN $ups \
 	    -b /etc/spdnsd.block -B /tmp/adblock.list -s /tmp/spdnsd.stats \
 	    -l /tmp/dhcpd.leases >>/tmp/spdnsd.log 2>&1 &
 	echo $! > /var/run/spdnsd.pid
@@ -99,6 +107,45 @@ start_mqtt() {
 
 WIFI_IF=bnw0
 
+# /tmp/npf.conf from /etc/npf.conf: the uplink interface in place of wan0,
+# the port forwards of /etc/fwd.conf (lines "proto port address port",
+# written by the dashboard) and, with a second connection for lan1, its
+# NAT.  Then the firewall is loaded again.
+mknpf() {
+	up=$WAN_IF
+	[ -f /tmp/uplink ] && up=`cat /tmp/uplink`
+	: > /tmp/npf.maps
+	: > /tmp/npf.pass
+	if [ -f /etc/fwd.conf ]; then
+		while read proto ext ip port; do
+			[ -n "$port" ] || continue
+			echo "map \$wan dynamic proto $proto $ip port $port" \
+			    "<- ifaddrs(\$wan) port $ext" >> /tmp/npf.maps
+			echo "	pass stateful in final proto $proto" \
+			    "to ifaddrs(\$wan) port $ext" >> /tmp/npf.pass
+		done < /etc/fwd.conf
+	fi
+	sed -e "s/wan0/$up/g" -e '/@maps@/r /tmp/npf.maps' \
+	    -e '/@pass@/r /tmp/npf.pass' /etc/npf.conf > /tmp/npf.conf.new
+	if [ -f /tmp/uplink2 ]; then
+		u2=`cat /tmp/uplink2`
+		lan1net=${LAN1_IP%.*}.0/24
+		sed "/^group default/i\\
+map $u2 dynamic $lan1net -> ifaddrs($u2)\\
+group \"wifi\" on $u2 {\\
+	block all\\
+	pass stateful out final all\\
+	pass in final proto udp from any port 67 to any port 68\\
+	pass in final proto icmp all\\
+}\\
+" /tmp/npf.conf.new > /tmp/npf.conf
+		rm -f /tmp/npf.conf.new
+	else
+		mv /tmp/npf.conf.new /tmp/npf.conf
+	fi
+	npfctl reload /tmp/npf.conf
+}
+
 # Where the Internet comes from: the WAN port, or the Wi-Fi as a client
 # of another network.  npf and dhcpcd get a copy of their configuration
 # with that interface in place of wan0.
@@ -116,31 +163,18 @@ uplink() {
 		echo $WAN_IF > /tmp/uplink
 		echo $1 > /tmp/uplink2
 		echo "state=down" > /tmp/wan2.state
-		lan1net=${LAN1_IP%.*}.0/24
-		sed "/^group default/i\\
-map $1 dynamic $lan1net -> ifaddrs($1)\\
-group \"wifi\" on $1 {\\
-	block all\\
-	pass stateful out final all\\
-	pass in final proto udp from any port 67 to any port 68\\
-	pass in final proto icmp all\\
-}\\
-" /etc/npf.conf > /tmp/npf.conf
 		{ sed "s/wan0/$1/g" /etc/dhcpcd.conf; echo nogateway; } \
 		    > /tmp/dhcpcd2.conf
 		dhcpcd -b -j /tmp/dhcpcd.log $WAN_IF
 		dhcpcd -b -f /tmp/dhcpcd2.conf -j /tmp/dhcpcd2.log $1
-		npfctl reload /tmp/npf.conf
 	elif [ $1 = $WAN_IF ]; then
-		rm -f /tmp/npf.conf /tmp/dhcpcd.conf
+		rm -f /tmp/dhcpcd.conf
 		dhcpcd -b -j /tmp/dhcpcd.log $1
-		npfctl reload /etc/npf.conf
 	else
-		sed "s/wan0/$1/g" /etc/npf.conf > /tmp/npf.conf
 		sed "s/wan0/$1/g" /etc/dhcpcd.conf > /tmp/dhcpcd.conf
 		dhcpcd -b -f /tmp/dhcpcd.conf -j /tmp/dhcpcd.log $1
-		npfctl reload /tmp/npf.conf
 	fi
+	mknpf
 }
 
 # Access point on the internal Wi-Fi, in one bridge with the LAN so that
@@ -233,12 +267,14 @@ dns)	start_dns; exit 0 ;;
 web)	start_web; exit 0 ;;
 mqtt)	start_mqtt; exit 0 ;;
 dhcp1)	start_dhcp1; exit 0 ;;
+npf)	mknpf; exit 0 ;;
+name)	hostname $HOSTNAME; start_dns; exit 0 ;;
 lan1)	start_lan1
 	# the Wi-Fi client serves either everything or lan1: start it again
 	[ "$WIFI_ON" = yes ] && [ "$WIFI_MODE" = client ] && wifi_client
 	exit 0 ;;
 '')	;;
-*)	echo "usage: rc.router [dhcp|dns|web|mqtt|wifi on|wifi off]"; exit 1 ;;
+*)	echo "usage: rc.router [dhcp|dns|web|mqtt|npf|name|wifi on|wifi off]"; exit 1 ;;
 esac
 
 mkdir -p /var/run
@@ -262,7 +298,7 @@ ifconfig $WAN_IF up
 dhcpcd -b -j /tmp/dhcpcd.log $WAN_IF
 
 [ -f /etc/npf.blocked ] || : > /etc/npf.blocked
-if npfctl reload /etc/npf.conf; then
+if mknpf; then
 	npfctl start
 else
 	echo 'rc.router: npf.conf has errors, firewall not started'

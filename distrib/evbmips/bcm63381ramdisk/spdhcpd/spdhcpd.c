@@ -9,7 +9,7 @@
  * go out as broadcast Ethernet frames through bpf(4), as clients cannot
  * receive anything else yet.
  *
- * usage: spdhcpd -i ifname -r first-last [-t lease-seconds] [-d dns]
+ * usage: spdhcpd -i ifname -r first-last [-t lease-seconds] [-d dns] [-s fixed]
  *                [-n domain] [-l leasefile] [-f]
  */
 
@@ -101,10 +101,63 @@ static struct in_addr	myip, mymask, dns, first, last;
 static uint32_t		leasetime = 86400;
 static const char	*domain = "lan";
 static const char	*leasefile = "/tmp/dhcpd.leases";
+static const char	*fixedfile;
 static int		bpf = -1, usock = -1;
 static unsigned int	myindex;	/* of the interface we serve */
 
 static bool	in_pool(struct in_addr);
+
+/* addresses kept for one device each (-s file: "mac address" lines) */
+#define	MAXFIXED	32
+static struct {
+	uint8_t		mac[ETHER_ADDR_LEN];
+	struct in_addr	ip;
+} fixed[MAXFIXED];
+static int		nfixed;
+
+static void
+load_fixed(const char *path)
+{
+	char line[128], mac[32], ip[32];
+	struct ether_addr *ea;
+	struct in_addr a;
+	FILE *f;
+
+	if ((f = fopen(path, "r")) == NULL)
+		return;
+	while (nfixed < MAXFIXED && fgets(line, sizeof(line), f) != NULL) {
+		if (sscanf(line, "%31s %31s", mac, ip) != 2 ||
+		    (ea = ether_aton(mac)) == NULL || inet_aton(ip, &a) == 0)
+			continue;
+		memcpy(fixed[nfixed].mac, ea, ETHER_ADDR_LEN);
+		fixed[nfixed++].ip = a;
+	}
+	fclose(f);
+}
+
+/* the address kept for this device, or 0 */
+static in_addr_t
+fixed_for(const uint8_t *mac)
+{
+	int i;
+
+	for (i = 0; i < nfixed; i++)
+		if (memcmp(fixed[i].mac, mac, ETHER_ADDR_LEN) == 0)
+			return fixed[i].ip.s_addr;
+	return 0;
+}
+
+/* is this address kept for another device? */
+static bool
+fixed_other(struct in_addr ip, const uint8_t *mac)
+{
+	int i;
+
+	for (i = 0; i < nfixed; i++)
+		if (fixed[i].ip.s_addr == ip.s_addr)
+			return memcmp(fixed[i].mac, mac, ETHER_ADDR_LEN) != 0;
+	return false;
+}
 
 static time_t
 now(void)
@@ -203,13 +256,36 @@ lease_get(const uint8_t *mac, struct in_addr want)
 	struct lease *l, *o;
 	time_t t = now();
 	uint32_t a;
+	in_addr_t fx = fixed_for(mac);
+
+	if (fx != 0) {
+		/* its own address, whoever holds it now and whatever it asks */
+		if ((o = lease_by_ip((struct in_addr){ fx })) != NULL &&
+		    memcmp(o->mac, mac, ETHER_ADDR_LEN) != 0)
+			memset(o, 0, sizeof(*o));
+		if ((l = lease_by_mac(mac)) == NULL) {
+			int i;
+			for (i = 0; i < nlease; i++)
+				if (leases[i].expire <= t)
+					break;
+			if (i == MAXLEASE)
+				return NULL;
+			if (i == nlease)
+				nlease++;
+			l = &leases[i];
+			memset(l, 0, sizeof(*l));
+			memcpy(l->mac, mac, ETHER_ADDR_LEN);
+		}
+		l->ip.s_addr = fx;
+		return l;
+	}
 
 	if ((l = lease_by_mac(mac)) != NULL) {
 		if (want.s_addr == 0 || want.s_addr == l->ip.s_addr)
 			return l;
 		/* client wants another address: give it if free */
-		if (in_pool(want) && ((o = lease_by_ip(want)) == NULL ||
-		    o->expire <= t)) {
+		if (in_pool(want) && !fixed_other(want, mac) &&
+		    ((o = lease_by_ip(want)) == NULL || o->expire <= t)) {
 			if (o != NULL)
 				o->ip.s_addr = 0, o->expire = 0;
 			l->ip = want;
@@ -218,12 +294,12 @@ lease_get(const uint8_t *mac, struct in_addr want)
 	}
 
 	/* new client: its wish, else the first free address */
-	if (want.s_addr == 0 || !in_pool(want) ||
+	if (want.s_addr == 0 || !in_pool(want) || fixed_other(want, mac) ||
 	    ((o = lease_by_ip(want)) != NULL && o->expire > t)) {
 		want.s_addr = 0;
 		for (a = ntohl(first.s_addr); a <= ntohl(last.s_addr); a++) {
 			struct in_addr c = { htonl(a) };
-			if (c.s_addr == myip.s_addr)
+			if (c.s_addr == myip.s_addr || fixed_other(c, mac))
 				continue;
 			if ((o = lease_by_ip(c)) == NULL || o->expire <= t) {
 				want = c;
@@ -434,6 +510,8 @@ handle(struct dhcp *q, size_t len)
 			if (sid.s_addr != myip.s_addr)
 				return;
 		}
+		if (fixed_for(q->chaddr) != 0)
+			(void)lease_get(q->chaddr, want);
 		l = lease_by_mac(q->chaddr);
 		if (l == NULL || (want.s_addr != 0 &&
 		    want.s_addr != l->ip.s_addr)) {
@@ -543,7 +621,7 @@ main(int argc, char **argv)
 	int ch, on = 1, fg = 0;
 	ssize_t n;
 
-	while ((ch = getopt(argc, argv, "d:fi:l:n:r:t:")) != -1) {
+	while ((ch = getopt(argc, argv, "d:fi:l:n:r:s:t:")) != -1) {
 		switch (ch) {
 		case 'd':
 			if (inet_aton(optarg, &dns) == 0)
@@ -557,6 +635,9 @@ main(int argc, char **argv)
 			break;
 		case 'l':
 			leasefile = optarg;
+			break;
+		case 's':
+			fixedfile = optarg;
 			break;
 		case 'n':
 			domain = optarg;
@@ -583,6 +664,8 @@ main(int argc, char **argv)
 		usage();
 
 	ifsetup();
+	if (fixedfile != NULL)
+		load_fixed(fixedfile);
 	if (dns.s_addr == 0)
 		dns = myip;
 
