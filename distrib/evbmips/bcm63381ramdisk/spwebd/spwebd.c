@@ -28,6 +28,7 @@
  *
  * usage: spwebd [-f] [-a addr] [-c router.conf] [-k keyfile] [-p page]
  *        spwebd -S | -L   settings as one file to stdout, from stdin
+ *        spwebd -W | -R   settings into the flash, out of the flash
  */
 
 #include <sys/types.h>
@@ -71,6 +72,8 @@
 
 static const char *listen_addr = "192.168.1.1";
 static const char *conffile = "/etc/router.conf";
+/* "saved" or "error": the settings and the flash (see flash_save) */
+#define FLASH_STATE	"/tmp/flash.state"
 static const char *keyfile = "/etc/spwebd.key";
 static const char *pskfile = "/etc/wifi.psk";
 static const char *mqttpass = "/etc/mqtt.pass";
@@ -611,6 +614,9 @@ struct req {
 /* the request being answered, for the log line written by reply() */
 static const char *cur_method, *cur_path;
 
+/* the request may have changed settings: save them when it is done */
+static bool cfg_changed;
+
 /*
  * One line per request on stderr (rc.router sends it to /tmp/spwebd.log):
  * time, method, path, status.  Never the body or the key.  The status
@@ -810,6 +816,15 @@ api_status(int fd, bool setup)
 		status_tables(&b);
 		status_vpn(&b);
 		status_devices(&b);
+		{
+			char *fs = readfile(FLASH_STATE, 16);
+
+			if (fs != NULL && fs[0] != '\0') {
+				fs[strcspn(fs, "\n")] = '\0';
+				bkv(&b, "flash", fs);
+			}
+			free(fs);
+		}
 	}
 	bend(&b, '}');
 	if (b.p == NULL)
@@ -2219,6 +2234,162 @@ cfg_unpack(char *text, bool write, bool withkey)
 	return bad;
 }
 
+/*
+ * The packed settings in flash: two copies in two blocks of the window
+ * that bcmnand lets be written (see the driver), each "SPFLASH n\n" and
+ * the packed file.  A save erases the block of the older copy and
+ * writes copy n + 1 there, so that one good copy is always left; the
+ * load takes the good copy with the larger n.
+ */
+#define FLASH_DEV	"/dev/nand0"
+#define FLASH_BLOCK	131072
+#define FLASH_PAGE	2048
+#define FLASH_MAX	65536
+static const int flash_blocks[2] = { 896, 897 };
+
+/* copy i: its packed file (to be freed) and number, or NULL */
+static char *
+flash_read(int fd, int i, unsigned long *seq)
+{
+	char *buf, *body, *copy, *e;
+	ssize_t n;
+
+	if ((buf = malloc(FLASH_MAX + 1)) == NULL)
+		return NULL;
+	n = pread(fd, buf, FLASH_MAX, (off_t)flash_blocks[i] * FLASH_BLOCK);
+	if (n != FLASH_MAX || strncmp(buf, "SPFLASH ", 8) != 0) {
+		free(buf);
+		return NULL;
+	}
+	buf[FLASH_MAX] = '\0';
+	*seq = strtoul(buf + 8, &e, 10);
+	if (e == buf + 8 || *e != '\n') {
+		free(buf);
+		return NULL;
+	}
+	body = strdup(e + 1);
+	free(buf);
+	/* cfg_unpack changes what it reads: check a copy */
+	if (body == NULL || (copy = strdup(body)) == NULL ||
+	    cfg_unpack(copy, false, false) != NULL) {
+		free(body);
+		body = NULL;
+		copy = NULL;
+	}
+	if (body != NULL)
+		free(copy);
+	return body;
+}
+
+/* the newer good copy: its index or -1 */
+static int
+flash_best(int fd, char **body, unsigned long *seq)
+{
+	unsigned long sq[2] = { 0, 0 };
+	char *b[2];
+	int best;
+
+	b[0] = flash_read(fd, 0, &sq[0]);
+	b[1] = flash_read(fd, 1, &sq[1]);
+	if (b[0] != NULL && (b[1] == NULL || sq[0] > sq[1]))
+		best = 0;
+	else if (b[1] != NULL)
+		best = 1;
+	else
+		best = -1;
+	if (best >= 0) {
+		*body = b[best];
+		*seq = sq[best];
+		free(b[1 - best]);
+	}
+	return best;
+}
+
+static void
+flash_state(const char *what)
+{
+	(void)writefile(FLASH_STATE, what, 0644);
+}
+
+/* the settings of /etc into flash, if they differ from what is there */
+static const char *
+flash_save(void)
+{
+	struct buf b = { NULL, 0, 0 }, out = { NULL, 0, 0 };
+	unsigned long seq = 0;
+	const char *bad = NULL;
+	char *old = NULL, *chk;
+	size_t len;
+	int fd, best, target;
+
+	if ((fd = open(FLASH_DEV, O_RDWR | O_CLOEXEC)) < 0)
+		return "device";
+	cfg_pack(&b);
+	if (b.p == NULL) {
+		close(fd);
+		return "memory";
+	}
+	best = flash_best(fd, &old, &seq);
+	if (best >= 0 && strncmp(old, b.p, b.len) == 0 &&
+	    (old[b.len] == '\0' || (u_char)old[b.len] == 0xff)) {
+		free(old);
+		free(b.p);
+		close(fd);
+		flash_state("saved\n");
+		return NULL;			/* nothing new */
+	}
+	free(old);
+	target = best == 0 ? 1 : 0;
+
+	bprintf(&out, "SPFLASH %lu\n", seq + 1);
+	bput(&out, b.p, b.len);
+	free(b.p);
+	while (out.p != NULL && out.len % FLASH_PAGE != 0)
+		bput(&out, "\xff", 1);
+	len = out.len;
+	if (out.p == NULL)
+		bad = "memory";
+	else if (len > FLASH_MAX)
+		bad = "size";
+	else if (sysctlbyname("hw.bcmnand.erase", NULL, NULL,
+	    &flash_blocks[target], sizeof(int)) < 0)
+		bad = "erase";
+	else if (pwrite(fd, out.p, len,
+	    (off_t)flash_blocks[target] * FLASH_BLOCK) != (ssize_t)len)
+		bad = "write";
+	else if ((chk = flash_read(fd, target, &seq)) == NULL)
+		bad = "verify";
+	else
+		free(chk);
+	free(out.p);
+	close(fd);
+	flash_state(bad == NULL ? "saved\n" : "error\n");
+	return bad;
+}
+
+/* the newer copy in flash into /etc, with the panel password */
+static const char *
+flash_load(void)
+{
+	unsigned long seq;
+	const char *bad;
+	char *body;
+	int fd;
+
+	if ((fd = open(FLASH_DEV, O_RDONLY | O_CLOEXEC)) < 0)
+		return "device";
+	if (flash_best(fd, &body, &seq) < 0) {
+		close(fd);
+		return "empty";
+	}
+	close(fd);
+	bad = cfg_unpack(body, true, true);
+	free(body);
+	if (bad == NULL)
+		flash_state("saved\n");
+	return bad;
+}
+
 static void
 api_backup(int fd)
 {
@@ -3080,6 +3251,7 @@ handle(int fd)
 		else if (post && strcmp(r.path, "/api/key") == 0) {
 			kv_form(&form, r.body);
 			api_key(fd, &form);
+			cfg_changed = true;
 		} else
 			reply_err(fd, 403, "setup");
 		kv_free(&form);
@@ -3114,6 +3286,11 @@ handle(int fd)
 		reply_err(fd, 404, "path");
 		return;
 	}
+	/* everything but the tools and the block list (kept in RAM) */
+	if (strcmp(r.path, "/api/tool") != 0 &&
+	    strcmp(r.path, "/api/adlist") != 0 &&
+	    strcmp(r.path, "/api/reboot") != 0)
+		cfg_changed = true;
 	if (strcmp(r.path, "/api/restore") == 0) {
 		api_restore(fd, r.body);
 		return;
@@ -3187,7 +3364,7 @@ main(int argc, char **argv)
 	struct timeval tv = { 5, 0 };
 	int ch, s, c, on = 1, fg = 0, cli = 0;
 
-	while ((ch = getopt(argc, argv, "a:c:fk:Lp:S")) != -1) {
+	while ((ch = getopt(argc, argv, "a:c:fk:Lp:RSW")) != -1) {
 		switch (ch) {
 		case 'a':
 			listen_addr = optarg;
@@ -3210,12 +3387,25 @@ main(int argc, char **argv)
 		case 'S':
 			cli = 1;
 			break;
+		case 'W':
+			cli = 3;
+			break;
+		case 'R':
+			cli = 4;
+			break;
 		default:
 			usage();
 		}
 	}
 	if (argc != optind)
 		usage();
+	if (cli >= 3) {
+		const char *bad = cli == 3 ? flash_save() : flash_load();
+
+		if (bad != NULL)
+			errx(1, "flash: %s", bad);
+		return 0;
+	}
 	if (cli != 0)
 		return cfg_cli(cli == 2);
 
@@ -3254,7 +3444,10 @@ main(int argc, char **argv)
 		}
 		setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 		setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+		cfg_changed = false;
 		handle(c);
 		close(c);
+		if (cfg_changed)
+			(void)flash_save();
 	}
 }

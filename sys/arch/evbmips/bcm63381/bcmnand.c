@@ -2,13 +2,14 @@
 
 /*
  * bcmnand: the SPI NAND flash of the BCM63381 boards (Winbond W25N01GV,
- * 128 MiB) behind the HS-SPI controller, READ ONLY.
+ * 128 MiB) behind the HS-SPI controller.
  *
- * This driver holds no command that changes the flash: no write enable,
- * no page program, no block erase, no write of a chip register.  It
- * sends four commands only: read ID (9Fh), get feature (0Fh), page data
- * read (13h, flash array to the chip's own RAM buffer) and read (03h,
- * from that buffer).  Writing is a later, separate step.
+ * Everything can be read.  Writing and erasing are refused outside one
+ * window, blocks NAND_WR_FIRST to NAND_WR_END - 1 (0x7000000-0x7800000),
+ * which lies after the last partition of the stock firmware and was found
+ * erased: the boot loader, the stock firmware and its settings cannot be
+ * changed through this driver.  The check is made where the program and
+ * erase commands are sent.  No register of the chip is written.
  *
  * The chip is on chip select 0.  The controller is used as the stock
  * firmware left it: its driver runs every device through profile 1, and
@@ -18,8 +19,11 @@
  * the ping-pong 0 command are written, and the interrupts of the
  * controller are masked: the driver polls.
  *
- *	/dev/nand0	the data of all pages, 2048 bytes each
+ *	/dev/nand0	the data of all pages, 2048 bytes each; whole pages
+ *			can be written to erased pages of the window, and
+ *			are read back and compared
  *	/dev/nand0o	the pages with their 64 spare bytes (2112 each)
+ *	hw.bcmnand.erase=N	erase block N of the window
  *
  * The chip corrects bit errors itself (ECC-E).  A page that it could not
  * correct is logged and returned as read.
@@ -67,24 +71,22 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	HS_MAX_PREPEND		15
 #define	HS_CHUNK		256	/* bytes per transfer; the FIFO has 512 */
 
-/*
- * Which chip select and profile the flash is on, and how the transfer is
- * asked for: hw.bcmnand.* while the driver is being brought up
- * (hw.bcmnand.probe=1 reads the ID again with the values set).
- */
-static int	bcmnand_ss = 0;
-static int	bcmnand_profile = 1;
-static int	bcmnand_op = 3;			/* HS-SPI opcode for a read */
-static int	bcmnand_modex = 0;		/* more mode bits */
-static struct bcmnand_softc *bcmnand_sc0;
-#define	NAND_SS			bcmnand_ss
-#define	NAND_PROFILE		bcmnand_profile
+#define	NAND_SS			0
+#define	NAND_PROFILE		1	/* as the stock driver */
 
-/* SPI NAND commands: these four and no others */
+static struct bcmnand_softc *bcmnand_sc0;
+
+/* SPI NAND commands */
 #define	NAND_CMD_READ_ID	0x9f
 #define	NAND_CMD_GET_FEATURE	0x0f
 #define	NAND_CMD_PAGE_READ	0x13
 #define	NAND_CMD_READ		0x03
+#define	NAND_CMD_WRITE_DISABLE	0x04
+#define	NAND_CMD_WRITE_ENABLE	0x06
+#define	NAND_CMD_PROG_LOAD	0x02	/* data into the chip buffer */
+#define	NAND_CMD_PROG_LOAD_MORE	0x84	/* more of it, buffer kept */
+#define	NAND_CMD_PROG_EXEC	0x10	/* chip buffer into a page */
+#define	NAND_CMD_BLOCK_ERASE	0xd8
 
 #define	NAND_REG_PROT		0xa0
 #define	NAND_REG_CONF		0xb0
@@ -92,12 +94,19 @@ static struct bcmnand_softc *bcmnand_sc0;
 #define	 NAND_CONF_BUF		0x08
 #define	NAND_REG_STATUS		0xc0
 #define	 NAND_STATUS_BUSY	0x01
+#define	 NAND_STATUS_WEL	0x02
+#define	 NAND_STATUS_EFAIL	0x04
+#define	 NAND_STATUS_PFAIL	0x08
 #define	 NAND_STATUS_ECC(s)	(((s) >> 4) & 3)
 
 #define	NAND_PAGE		2048
 #define	NAND_SPARE		64
 #define	NAND_PAGES		65536
 #define	NAND_BLOCK_PAGES	64
+
+/* the only blocks that may be programmed or erased */
+#define	NAND_WR_FIRST		896
+#define	NAND_WR_END		960
 
 struct bcmnand_softc {
 	device_t	sc_dev;
@@ -109,6 +118,7 @@ struct bcmnand_softc {
 	u_int		sc_eccfix;	/* pages the chip corrected */
 	u_int		sc_eccbad;	/* pages it could not */
 	uint8_t		*sc_buf;	/* NAND_PAGE + NAND_SPARE */
+	uint8_t		*sc_wbuf;	/* NAND_PAGE, to be written */
 };
 
 #define	RD(sc, r)	(*(volatile uint32_t *)((sc)->sc_va + (r)))
@@ -128,12 +138,13 @@ extern struct cfdriver bcmnand_cd;
 dev_type_open(bcmnandopen);
 dev_type_close(bcmnandclose);
 dev_type_read(bcmnandread);
+dev_type_write(bcmnandwrite);
 
 const struct cdevsw bcmnand_cdevsw = {
 	.d_open = bcmnandopen,
 	.d_close = bcmnandclose,
 	.d_read = bcmnandread,
-	.d_write = nowrite,
+	.d_write = bcmnandwrite,
 	.d_ioctl = noioctl,
 	.d_stop = nostop,
 	.d_tty = notty,
@@ -159,18 +170,17 @@ bcmnand_xfer(struct bcmnand_softc *sc, const uint8_t *tx, size_t txlen,
 	size_t i;
 	int n;
 
-	if (txlen == 0 || txlen > HS_MAX_PREPEND || rxlen > HS_CHUNK)
+	if (txlen == 0 || rxlen > HS_CHUNK ||
+	    txlen > (rxlen > 0 ? HS_MAX_PREPEND : 3 + HS_CHUNK))
 		return EINVAL;
 
 	WR(sc, HS_INT_STATUS, HS_INT_CLEAR_ALL);
 	if (rxlen > 0) {
 		WR(sc, HS_PROF_MODE(NAND_PROFILE),
-		    HS_MODE_PREPEND(txlen) | (bcmnand_modex & 0x00ffff00) |
-		    HS_MODE_FILL);
-		op = (uint16_t)((bcmnand_op & 7) << 13) | (uint16_t)rxlen;
+		    HS_MODE_PREPEND(txlen) | HS_MODE_FILL);
+		op = HS_OP_READ | (uint16_t)rxlen;
 	} else {
-		WR(sc, HS_PROF_MODE(NAND_PROFILE),
-		    (bcmnand_modex & 0x00ffff00) | HS_MODE_FILL);
+		WR(sc, HS_PROF_MODE(NAND_PROFILE), HS_MODE_FILL);
 		op = HS_OP_WRITE | (uint16_t)txlen;
 	}
 	fifo[0] = (uint8_t)(op >> 8);
@@ -258,6 +268,173 @@ bcmnand_readpage(struct bcmnand_softc *sc, int page)
 	return 0;
 }
 
+/* wait for the chip to finish; its status in *st */
+static int
+bcmnand_wait(struct bcmnand_softc *sc, uint8_t *st, int ms)
+{
+	int error, i;
+
+	for (i = 0; i < ms * 20; i++) {
+		if ((error = bcmnand_feature(sc, NAND_REG_STATUS, st)) != 0)
+			return error;
+		if ((*st & NAND_STATUS_BUSY) == 0)
+			return 0;
+		delay(50);
+	}
+	return EIO;
+}
+
+static bool
+bcmnand_writable(int page)
+{
+	const int block = page / NAND_BLOCK_PAGES;
+
+	return page >= 0 && block >= NAND_WR_FIRST && block < NAND_WR_END;
+}
+
+/*
+ * Program or erase: write enable, the command with its page address,
+ * then the result.  The window is checked here, next to the command.
+ */
+static int
+bcmnand_commit(struct bcmnand_softc *sc, uint8_t op, int page, int ms,
+    uint8_t failbit)
+{
+	const uint8_t wren = NAND_CMD_WRITE_ENABLE;
+	const uint8_t wrdi = NAND_CMD_WRITE_DISABLE;
+	uint8_t cmd[4], st = 0;
+	int error;
+
+	KASSERT(op == NAND_CMD_PROG_EXEC || op == NAND_CMD_BLOCK_ERASE);
+	if (!bcmnand_writable(page))
+		return EPERM;
+	if ((error = bcmnand_xfer(sc, &wren, 1, NULL, 0)) != 0)
+		return error;
+	if ((error = bcmnand_feature(sc, NAND_REG_STATUS, &st)) != 0 ||
+	    (st & (NAND_STATUS_WEL | NAND_STATUS_BUSY)) != NAND_STATUS_WEL) {
+		(void)bcmnand_xfer(sc, &wrdi, 1, NULL, 0);
+		return error != 0 ? error : EIO;
+	}
+	cmd[0] = op;
+	cmd[1] = 0;
+	cmd[2] = (uint8_t)(page >> 8);
+	cmd[3] = (uint8_t)page;
+	if (!bcmnand_writable((cmd[2] << 8) | cmd[3]))
+		return EPERM;
+	sc->sc_curpage = -1;
+	if ((error = bcmnand_xfer(sc, cmd, 4, NULL, 0)) != 0) {
+		(void)bcmnand_xfer(sc, &wrdi, 1, NULL, 0);
+		return error;
+	}
+	if ((error = bcmnand_wait(sc, &st, ms)) != 0)
+		return error;
+	if (st & failbit) {
+		device_printf(sc->sc_dev, "%s of page %d failed, status "
+		    "0x%02x\n", op == NAND_CMD_BLOCK_ERASE ? "erase" :
+		    "program", page, st);
+		return EIO;
+	}
+	return 0;
+}
+
+static int
+bcmnand_erase(struct bcmnand_softc *sc, int block)
+{
+
+	KASSERT(mutex_owned(&sc->sc_lock));
+	if (block < NAND_WR_FIRST || block >= NAND_WR_END)
+		return EPERM;
+	return bcmnand_commit(sc, NAND_CMD_BLOCK_ERASE,
+	    block * NAND_BLOCK_PAGES, 100, NAND_STATUS_EFAIL);
+}
+
+/* sc_wbuf into an erased page of the window, and compare */
+static int
+bcmnand_program(struct bcmnand_softc *sc, int page)
+{
+	const uint8_t wren = NAND_CMD_WRITE_ENABLE;
+	const uint8_t wrdi = NAND_CMD_WRITE_DISABLE;
+	uint8_t cmd[3 + HS_CHUNK];
+	size_t off, n, i;
+	int error;
+
+	KASSERT(mutex_owned(&sc->sc_lock));
+	if (!bcmnand_writable(page))
+		return EPERM;
+	/* only onto an erased page: no bits are cleared twice */
+	sc->sc_curpage = -1;
+	if ((error = bcmnand_readpage(sc, page)) != 0)
+		return error;
+	for (i = 0; i < NAND_PAGE + NAND_SPARE; i++)
+		if (sc->sc_buf[i] != 0xff)
+			return EEXIST;
+
+	/* the chip takes data only after a write enable */
+	if ((error = bcmnand_xfer(sc, &wren, 1, NULL, 0)) != 0)
+		return error;
+
+	/*
+	 * The data into the buffer of the chip.  The first load fills the
+	 * rest of that buffer with ff, the others keep it.  Nothing is
+	 * loaded for the spare bytes: the chip adds its ECC there.
+	 */
+	for (off = 0; off < NAND_PAGE; off += n) {
+		n = MIN(HS_CHUNK, NAND_PAGE - off);
+		cmd[0] = off == 0 ? NAND_CMD_PROG_LOAD :
+		    NAND_CMD_PROG_LOAD_MORE;
+		cmd[1] = (uint8_t)(off >> 8);
+		cmd[2] = (uint8_t)off;
+		memcpy(cmd + 3, sc->sc_wbuf + off, n);
+		if ((error = bcmnand_xfer(sc, cmd, 3 + n, NULL, 0)) != 0) {
+			(void)bcmnand_xfer(sc, &wrdi, 1, NULL, 0);
+			return error;
+		}
+	}
+	if ((error = bcmnand_commit(sc, NAND_CMD_PROG_EXEC, page, 10,
+	    NAND_STATUS_PFAIL)) != 0)
+		return error;
+
+	if ((error = bcmnand_readpage(sc, page)) != 0)
+		return error;
+	if (memcmp(sc->sc_buf, sc->sc_wbuf, NAND_PAGE) != 0) {
+		device_printf(sc->sc_dev, "page %d reads back different\n",
+		    page);
+		return EIO;
+	}
+	return 0;
+}
+
+static int
+bcmnand_sysctl_erase(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bcmnand_softc *sc = bcmnand_sc0;
+	int error, block = -1;
+
+	node.sysctl_data = &block;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error != 0 || newp == NULL)
+		return error;
+	if (sc == NULL || !sc->sc_ok)
+		return ENXIO;
+	mutex_enter(&sc->sc_lock);
+	error = bcmnand_erase(sc, block);
+	mutex_exit(&sc->sc_lock);
+	return error;
+}
+
+SYSCTL_SETUP(sysctl_bcmnand_setup, "sysctl hw.bcmnand subtree setup")
+{
+	const struct sysctlnode *node;
+
+	if (sysctl_createv(clog, 0, NULL, &node, 0, CTLTYPE_NODE, "bcmnand",
+	    NULL, NULL, 0, NULL, 0, CTL_HW, CTL_CREATE, CTL_EOL) != 0)
+		return;
+	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE, CTLTYPE_INT,
+	    "erase", NULL, bcmnand_sysctl_erase, 0, NULL, 0, CTL_CREATE,
+	    CTL_EOL);
+}
+
 static int
 bcmnand_match(device_t parent, cfdata_t cf, void *aux)
 {
@@ -313,7 +490,7 @@ bcmnand_identify(struct bcmnand_softc *sc)
 		device_printf(self, "status registers do not read\n");
 		return;
 	}
-	device_printf(self, "Winbond W25N01GV, 128 MiB, read only; "
+	device_printf(self, "Winbond W25N01GV, 128 MiB; "
 	    "protection 0x%02x configuration 0x%02x status 0x%02x\n",
 	    prot, conf, st);
 	if ((conf & (NAND_CONF_ECC | NAND_CONF_BUF)) !=
@@ -323,50 +500,13 @@ bcmnand_identify(struct bcmnand_softc *sc)
 		    "not reading\n");
 		return;
 	}
-	if (sc->sc_buf == NULL)
+	if (sc->sc_buf == NULL) {
 		sc->sc_buf = kmem_alloc(NAND_PAGE + NAND_SPARE, KM_SLEEP);
+		sc->sc_wbuf = kmem_alloc(NAND_PAGE, KM_SLEEP);
+	}
 	sc->sc_ok = true;
 }
 
-
-static int
-bcmnand_sysctl_probe(SYSCTLFN_ARGS)
-{
-	struct sysctlnode node = *rnode;
-	struct bcmnand_softc *sc = bcmnand_sc0;
-	int error, v = 0;
-
-	node.sysctl_data = &v;
-	error = sysctl_lookup(SYSCTLFN_CALL(&node));
-	if (error != 0 || newp == NULL)
-		return error;
-	if (sc == NULL || (bcmnand_ss & ~7) != 0 || (bcmnand_profile & ~7) != 0)
-		return EINVAL;
-	mutex_enter(&sc->sc_lock);
-	bcmnand_identify(sc);
-	mutex_exit(&sc->sc_lock);
-	return 0;
-}
-
-SYSCTL_SETUP(sysctl_bcmnand_setup, "sysctl hw.bcmnand subtree setup")
-{
-	const struct sysctlnode *node;
-
-	if (sysctl_createv(clog, 0, NULL, &node, 0, CTLTYPE_NODE, "bcmnand",
-	    NULL, NULL, 0, NULL, 0, CTL_HW, CTL_CREATE, CTL_EOL) != 0)
-		return;
-	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE, CTLTYPE_INT,
-	    "ss", NULL, NULL, 0, &bcmnand_ss, 0, CTL_CREATE, CTL_EOL);
-	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE, CTLTYPE_INT,
-	    "profile", NULL, NULL, 0, &bcmnand_profile, 0, CTL_CREATE, CTL_EOL);
-	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE, CTLTYPE_INT,
-	    "op", NULL, NULL, 0, &bcmnand_op, 0, CTL_CREATE, CTL_EOL);
-	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE, CTLTYPE_INT,
-	    "modex", NULL, NULL, 0, &bcmnand_modex, 0, CTL_CREATE, CTL_EOL);
-	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE, CTLTYPE_INT,
-	    "probe", NULL, bcmnand_sysctl_probe, 0, NULL, 0, CTL_CREATE,
-	    CTL_EOL);
-}
 
 int
 bcmnandopen(dev_t dev, int flag, int mode, struct lwp *l)
@@ -376,7 +516,7 @@ bcmnandopen(dev_t dev, int flag, int mode, struct lwp *l)
 
 	if (sc == NULL || !sc->sc_ok)
 		return ENXIO;
-	if (flag & FWRITE)
+	if ((flag & FWRITE) && (minor(dev) & 1))
 		return EROFS;
 	return 0;
 }
@@ -412,6 +552,39 @@ bcmnandread(dev_t dev, struct uio *uio, int flag)
 		error = bcmnand_readpage(sc, page);
 		if (error == 0)
 			error = uiomove(sc->sc_buf + poff, n, uio);
+		mutex_exit(&sc->sc_lock);
+		if (error != 0)
+			break;
+	}
+	return error;
+}
+
+/* whole pages, onto erased pages of the window */
+int
+bcmnandwrite(dev_t dev, struct uio *uio, int flag)
+{
+	struct bcmnand_softc *sc =
+	    device_lookup_private(&bcmnand_cd, minor(dev) >> 1);
+	int error = 0, page;
+
+	if (sc == NULL || !sc->sc_ok)
+		return ENXIO;
+	if (minor(dev) & 1)
+		return EROFS;
+	if (uio->uio_offset < 0 || uio->uio_offset % NAND_PAGE != 0 ||
+	    uio->uio_resid % NAND_PAGE != 0)
+		return EINVAL;
+
+	while (uio->uio_resid > 0) {
+		if (uio->uio_offset >= (off_t)NAND_PAGE * NAND_PAGES)
+			return ENOSPC;
+		page = (int)(uio->uio_offset / NAND_PAGE);
+		if (!bcmnand_writable(page))
+			return EPERM;
+		mutex_enter(&sc->sc_lock);
+		error = uiomove(sc->sc_wbuf, NAND_PAGE, uio);
+		if (error == 0)
+			error = bcmnand_program(sc, page);
 		mutex_exit(&sc->sc_lock);
 		if (error != 0)
 			break;

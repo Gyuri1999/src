@@ -23,6 +23,21 @@
 
 LAN_IF=bcmeth0
 WAN_IF=wan0
+
+# At boot: the settings saved in flash (spwebd -W, after every change in
+# the dashboard) over those of the image.  /dev/nand0 is the flash
+# (bcmnand), /dev/nand0o the same with the spare bytes.
+if [ -z "$1" ]; then
+	[ -c /dev/nand0 ] || mknod -m 600 /dev/nand0 c 103 0
+	[ -c /dev/nand0o ] || mknod -m 400 /dev/nand0o c 103 1
+	if [ -f /tmp/noflash ]; then
+		echo "rc.router: /tmp/noflash, settings of the image"
+	elif spwebd -R 2>/tmp/flash.log; then
+		echo "rc.router: settings from flash"
+	else
+		echo "rc.router: no settings in flash (`cat /tmp/flash.log`)"
+	fi
+fi
 . /etc/router.conf
 
 stop() {
@@ -383,9 +398,6 @@ esac
 
 mkdir -p /var/run
 hostname $HOSTNAME
-# the flash, read only (bcmnand): data, and data with the spare bytes
-[ -c /dev/nand0 ] || mknod -m 400 /dev/nand0 c 103 0
-[ -c /dev/nand0o ] || mknod -m 400 /dev/nand0o c 103 1
 ifconfig $LAN_IF inet $LAN_IP netmask $LAN_MASK up
 sysctl -w hw.bcmeth0.wan_port=$WAN_PORT >/dev/null
 # LAN ports that belong to another router (see the dashboard)

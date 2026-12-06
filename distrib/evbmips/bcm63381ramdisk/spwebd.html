@@ -317,7 +317,7 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <div class="row"><label for="k2">Ξανά</label><input type="password" id="k2" autocomplete="new-password"></div>
 <button type="submit">Αλλαγή κωδικού</button><div class="msg" id="kmsg"></div></form></section>
 <section class="panel"><h2>Αντίγραφο ρυθμίσεων</h2>
-<p class="note" style="margin:0 0 12px">Όλες οι ρυθμίσεις σε ένα αρχείο, για να τις ξαναφορτώσεις μετά από επανεκκίνηση ή σε άλλο router. Το αρχείο έχει μέσα τους κωδικούς Wi-Fi, VPN και panel: φύλαξέ το σαν κλειδί.</p>
+<p class="note" style="margin:0 0 12px">Όλες οι ρυθμίσεις σε ένα αρχείο, για ασφάλεια ή για να τις φορτώσεις σε άλλο router. Το αρχείο έχει μέσα τους κωδικούς Wi-Fi, VPN και panel: φύλαξέ το σαν κλειδί.</p>
 <button type="button" id="bkget">Λήψη αντιγράφου</button>
 <div class="inline" style="margin-top:10px"><input type="file" id="bkfile" accept=".spcfg,text/plain"><button type="button" class="x" id="bkput" style="padding:7px 12px;white-space:nowrap">Επαναφορά</button></div><div class="msg" id="bkmsg"></div>
 <p class="note">Η επαναφορά αλλάζει όλες τις ρυθμίσεις εκτός από τον κωδικό του panel και τη διεύθυνση του router, και ξαναξεκινάει τις υπηρεσίες (το Wi-Fi μπορεί να κοπεί για λίγο). Η έτοιμη λίστα adblock δεν είναι μέσα.</p></section>
@@ -325,7 +325,7 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <p class="note" style="margin:0 0 12px">Το NetBSD τρέχει από τη RAM: μετά την επανεκκίνηση ξεκινάει το εργοστασιακό λογισμικό, μέχρι να ξαναφορτωθεί το NetBSD.</p>
 <button type="button" class="danger" id="rb">Επανεκκίνηση router</button><button type="button" class="x" id="lo" style="margin-left:8px;padding:7px 12px">Αποσύνδεση</button><div class="msg" id="rmsg"></div></section>
 </div>
-<p class="note" style="text-align:center">Οι ρυθμίσεις ζουν στη RAM και χάνονται όταν κλείσει το ρεύμα, μέχρι να γράφεται το NetBSD στη flash. Ως τότε, κράτα ένα «Αντίγραφο ρυθμίσεων».</p>
+<p class="note" style="text-align:center" id="flst">Οι ρυθμίσεις ζουν στη RAM και χάνονται όταν κλείσει το ρεύμα. Κράτα ένα «Αντίγραφο ρυθμίσεων».</p>
 </div>
 <footer>ᓚᘏᗢ &nbsp; Speedport · NetBSD &nbsp; ᓚᘏᗢ</footer>
 </div>
@@ -420,7 +420,7 @@ function poll(){req('GET','/api/status',null,function(st,s){
 var fsig=null,ssig=null,lsig=null,msig=null,dirtyN=false,dirtyH=false,dirtyV=false;
 function trow(tb,cells,btn,attrs){var tr=document.createElement('tr');cells.forEach(function(c){var td=document.createElement('td');td.textContent=c;tr.appendChild(td)});
  var td=document.createElement('td');td.style.textAlign='right';if(btn){var b=document.createElement('button');b.type='button';b.className='x';b.textContent=btn;Object.keys(attrs).forEach(function(k){b.setAttribute('data-'+k,attrs[k])});td.appendChild(b)}tr.appendChild(td);tb.appendChild(tr)}
-function tables(s){var f=s.forwards||[],st=s.statics||[],ls=s.leases||[],c=s.conf||{},sig;
+function tables(s){set('flst',s.flash==='saved'?'Οι ρυθμίσεις αποθηκεύονται μόνες τους στη flash του router και μένουν και χωρίς ρεύμα.':s.flash==='error'?'Προσοχή: η αποθήκευση των ρυθμίσεων στη flash απέτυχε. Κράτα ένα «Αντίγραφο ρυθμίσεων».':'Οι ρυθμίσεις ζουν στη RAM και χάνονται όταν κλείσει το ρεύμα. Κράτα ένα «Αντίγραφο ρυθμίσεων».');var f=s.forwards||[],st=s.statics||[],ls=s.leases||[],c=s.conf||{},sig;
  sig=f.join('|');if(sig!==fsig){fsig=sig;$('fwb').textContent='';f.forEach(function(l){var p=l.split(' ');trow($('fwb'),[p[0].toUpperCase(),p[1],p[2],p[3]],'Αφαίρεση',{proto:p[0],ext:p[1]})});if(!f.length)trow($('fwb'),['Κανένα ακόμη.','','',''],null)}
  var lm=s.limits||[];sig=lm.join('|');if(sig!==msig){msig=sig;$('lmb').textContent='';function mb(k){return +k?(k/1000).toLocaleString('el-GR')+' Mbit/s':'χωρίς όριο'}
   lm.forEach(function(l){var p=l.split(' '),h=ls.filter(function(x){return x.ip===p[0]})[0];trow($('lmb'),[(h&&h.host&&h.host!=='-'?h.host+' · ':'')+p[0],mb(p[1]),mb(p[2])],'Αφαίρεση',{lim:p[0]})});if(!lm.length)trow($('lmb'),['Κανένα όριο.','',''],null)}
