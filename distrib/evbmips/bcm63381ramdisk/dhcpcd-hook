@@ -35,6 +35,11 @@ BOUND|RENEW|REBIND|REBOOT|STATIC)
 			route delete -net $lan.128/25 >/dev/null 2>&1
 			route add -net $lan.0/25 -iface $LAN_IP >/dev/null
 			route add -net $lan.128/25 -iface $LAN_IP >/dev/null
+			# the gateway is inside those: keep it on the Wi-Fi
+			for r in $new_routers; do
+				route delete -host $r >/dev/null 2>&1
+				route add -host $r -link -iface $interface >/dev/null
+			done
 		fi
 	fi
 	cat > /tmp/wan.state <<EOT
