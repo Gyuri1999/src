@@ -49,5 +49,6 @@ pseudo-device	pty		# pseudo-terminals
 pseudo-device	bpfilter	# packet filter
 pseudo-device	npf		# NAT and firewall
 pseudo-device	bridge		# Wi-Fi and LAN in one network
+pseudo-device	wg		# WireGuard VPN
 pseudo-device	clockctl	# user control of clock subsystem
 pseudo-device	ksyms		# /dev/ksyms

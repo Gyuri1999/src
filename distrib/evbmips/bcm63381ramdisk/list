@@ -69,6 +69,7 @@ PROG	usr/sbin/wpa_supplicant
 PROG	usr/sbin/tcpdump
 PROG	usr/sbin/traceroute
 PROG	usr/bin/nc
+PROG	usr/sbin/wgconfig
 
 SPECIAL	ifconfig	srcdir	distrib/utils/x_ifconfig
 SPECIAL	ping		srcdir	distrib/utils/x_ping

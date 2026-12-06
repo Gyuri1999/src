@@ -224,6 +224,18 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <p class="note">Διάλεξε δύο ή περισσότερες θύρες: στη μία βάζεις το άλλο router, στις άλλες τις συσκευές που θα παίρνουν internet από εκείνο. Οι θύρες αυτές μιλάνε μόνο μεταξύ τους· δεν βλέπουν το Speedport ούτε το panel.</p></section>
 </div>
 
+<section class="panel"><h2>VPN (WireGuard)</h2><div class="big" id="vpst">—</div>
+<form id="fvp" style="margin-top:10px"><div class="row"><label for="vpfile">Αρχείο .conf του παρόχου</label><input type="file" id="vpfile" accept=".conf,text/plain"></div>
+<div class="row"><label for="vpkey">Ιδιωτικό κλειδί</label><input type="password" id="vpkey" autocomplete="off" spellcheck="false"></div>
+<div class="row"><label for="vpaddr">Διεύθυνσή μου στο VPN</label><input type="text" id="vpaddr" autocomplete="off" spellcheck="false" placeholder="π.χ. 10.5.0.2/32"></div>
+<div class="row"><label for="vppeer">Δημόσιο κλειδί διακομιστή</label><input type="text" id="vppeer" autocomplete="off" spellcheck="false"></div>
+<div class="row"><label for="vppsk">Προ-μοιρασμένο κλειδί</label><input type="password" id="vppsk" autocomplete="off" spellcheck="false" placeholder="μόνο αν το δίνει ο πάροχος"></div>
+<div class="row"><label for="vphost">Διακομιστής</label><input type="text" id="vphost" autocomplete="off" spellcheck="false" placeholder="όνομα ή διεύθυνση IP"></div>
+<div class="row"><label for="vpport">Θύρα</label><input type="text" id="vpport" inputmode="numeric" autocomplete="off" placeholder="51820"></div>
+<div class="row"><label for="vpdns">DNS του VPN</label><input type="text" id="vpdns" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="προαιρετικό, π.χ. 10.5.0.1"></div>
+<button type="submit">Αποθήκευση και σύνδεση</button><button type="button" class="x" id="vpoff" style="margin-left:8px;padding:7px 12px">Αποσύνδεση VPN</button><div class="msg" id="vpmsg"></div></form>
+<p class="note">Όλο το internet των συσκευών του κύριου δικτύου περνάει από το VPN. Διάλεξε το αρχείο .conf που δίνει ο πάροχος (Mullvad, Proton, NordVPN, δικός σου διακομιστής) και τα πεδία γεμίζουν μόνα τους· το αρχείο διαβάζεται στον browser, δεν ανεβαίνει πουθενά αλλού. Οι θύρες του δεύτερου internet (Wi-Fi) μένουν εκτός VPN.</p></section>
+
 <section class="panel"><h2>Port forwarding</h2>
 <div class="scroll"><table><thead><tr><th>Πρωτόκολλο</th><th>Θύρα από internet</th><th>Προς συσκευή</th><th>Θύρα συσκευής</th><th></th></tr></thead><tbody id="fwb"></tbody></table></div>
 <form id="ffw" class="inline" style="margin-top:12px;flex-wrap:wrap"><select id="fwproto" aria-label="Πρωτόκολλο"><option value="tcp">TCP</option><option value="udp">UDP</option></select>
@@ -294,7 +306,7 @@ function set(i,v){var e=$(i),t=String((v===undefined||v===null||v==='')?'—':v)
  if(e.classList.contains('big')){e.classList.remove('tick');void e.offsetWidth;e.classList.add('tick')}}
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
 function show(id,on){$(id).classList.toggle('hide',!on)}
-var TABS=[['ov','Επισκόπηση',['Ζωντανή κίνηση','Internet (WAN)','Σύστημα','Θύρες','Κίνηση δικτύου']],['dev','Συσκευές',['Συσκευές','DHCP server','Σταθερές διευθύνσεις']],['wifi','Wi-Fi',['Wi-Fi']],['net','Internet και θύρες',['Θύρα WAN','Port forwarding']],['flt','DNS και φίλτρο',['Διακομιστές DNS','Φίλτρο DNS']],['tool','Εργαλεία',['Εργαλεία τεχνικού','Tap · αντίγραφο κίνησης']],['sys','Ρυθμίσεις',['Όνομα router','Home Assistant (MQTT)','Κωδικός panel','Επανεκκίνηση']]];
+var TABS=[['ov','Επισκόπηση',['Ζωντανή κίνηση','Internet (WAN)','Σύστημα','Θύρες','Κίνηση δικτύου']],['dev','Συσκευές',['Συσκευές','DHCP server','Σταθερές διευθύνσεις']],['wifi','Wi-Fi',['Wi-Fi']],['net','Internet και θύρες',['Θύρα WAN','VPN (WireGuard)','Port forwarding']],['flt','DNS και φίλτρο',['Διακομιστές DNS','Φίλτρο DNS']],['tool','Εργαλεία',['Εργαλεία τεχνικού','Tap · αντίγραφο κίνησης']],['sys','Ρυθμίσεις',['Όνομα router','Home Assistant (MQTT)','Κωδικός panel','Επανεκκίνηση']]];
 function tab(id){var ok=TABS.some(function(t){return t[0]===id});if(!ok)id='ov';
  [].forEach.call($('main').querySelectorAll('section.panel'),function(p){p.classList.toggle('tabhide',p.getAttribute('data-tab')!==id)});
  [].forEach.call($('main').querySelectorAll('.grid'),function(g){var v=[].filter.call(g.children,function(p){p.style.gridColumn='';return !p.classList.contains('tabhide')});if(v.length%2)v[v.length-1].style.gridColumn='1/-1'});
@@ -367,7 +379,7 @@ function req(method,url,body,done){var x=new XMLHttpRequest();x.open(method,url)
  x.onload=function(){var r={};try{r=JSON.parse(x.responseText)}catch(e){}done(x.status,r)};
  x.onerror=x.ontimeout=function(){done(0,{})};x.send(body)}
 function form(o){return Object.keys(o).map(function(k){return k+'='+encodeURIComponent(o[k])}).join('&')}
-function why(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='range'?'Το εύρος πρέπει να είναι στο ίδιο δίκτυο με το router και να μην το περιέχει.':r.error==='invalid'?'Κάποια τιμή δεν είναι σωστή.':r.error==='ssid'?'Το όνομα δικτύου θέλει 1 έως 32 λατινικά γράμματα, αριθμούς, κενά ή - _ .':r.error==='psklen'?'Ο κωδικός Wi-Fi θέλει 8 έως 63 χαρακτήρες.':r.error==='pskchars'?'Ο κωδικός Wi-Fi δεν μπορεί να έχει ελληνικά ή ειδικά σύμβολα εκτός πληκτρολογίου.':r.error==='mqtthost'?'Γράψε τη διεύθυνση του broker, π.χ. 192.168.2.10.':r.error==='mqttuser'?'Ο χρήστης θέλει μόνο λατινικά γράμματα, αριθμούς και - _ . @':r.error==='mqttpass'?'Ο κωδικός του broker θέλει έως 128 χαρακτήρες πληκτρολογίου.':r.error==='upssid'?'Το όνομα του άλλου δικτύου θέλει 1 έως 32 λατινικούς χαρακτήρες.':r.error==='uppsk'?'Γράψε και τον κωδικό του δικτύου που θα συνδεθεί.':r.error==='noup'?'Γράψε πρώτα το δίκτυο και τον κωδικό του.':r.error==='lan1ports'?'Αυτές οι θύρες δεν γίνονται: όχι τη θύρα WAN ούτε θύρα που έχεις δώσει σε άλλο router.':r.error==='lanip'?'Η διεύθυνση πρέπει να είναι συσκευής του τοπικού δικτύου (ίδιο δίκτυο με το router, όχι το ίδιο το router).':r.error==='ipused'?'Αυτή η διεύθυνση είναι ήδη κρατημένη για άλλη συσκευή.':r.error==='full'?'Ο πίνακας γέμισε (έως 32)· αφαίρεσε κάτι πρώτα.':r.error==='dnsup'?'Γράψε έως 3 διευθύνσεις IP χωρισμένες με κόμμα.':r.error==='hostname'?'Το όνομα θέλει 1 έως 32 μικρά λατινικά γράμματα, αριθμούς ή παύλα.':r.error==='adlist'?'Η λίστα δεν πέρασε στο router· δοκίμασε ξανά.':r.error==='mirror'?'Διάλεξε τουλάχιστον μία θύρα, και το αντίγραφο να μην πηγαίνει σε θύρα που αντιγράφεται.':r.error==='passports'?'Θέλει τουλάχιστον δύο θύρες και όχι τη θύρα WAN.':r.error==='nopsk'?'Όρισε πρώτα κωδικό Wi-Fi· το panel δεν ανοίγει δίκτυο χωρίς κωδικό.':r.error==='length'?'Ο κωδικός θέλει 6 έως 64 χαρακτήρες.':r.error==='chars'?'Ο κωδικός δεν μπορεί να έχει κενά ή ελληνικά.':r.error==='name'?'Αυτό δεν μοιάζει με όνομα: '+r.name:'Δεν έγινε ('+(r.error||st)+').'}
+function why(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='range'?'Το εύρος πρέπει να είναι στο ίδιο δίκτυο με το router και να μην το περιέχει.':r.error==='invalid'?'Κάποια τιμή δεν είναι σωστή.':r.error==='ssid'?'Το όνομα δικτύου θέλει 1 έως 32 λατινικά γράμματα, αριθμούς, κενά ή - _ .':r.error==='psklen'?'Ο κωδικός Wi-Fi θέλει 8 έως 63 χαρακτήρες.':r.error==='pskchars'?'Ο κωδικός Wi-Fi δεν μπορεί να έχει ελληνικά ή ειδικά σύμβολα εκτός πληκτρολογίου.':r.error==='mqtthost'?'Γράψε τη διεύθυνση του broker, π.χ. 192.168.2.10.':r.error==='mqttuser'?'Ο χρήστης θέλει μόνο λατινικά γράμματα, αριθμούς και - _ . @':r.error==='mqttpass'?'Ο κωδικός του broker θέλει έως 128 χαρακτήρες πληκτρολογίου.':r.error==='upssid'?'Το όνομα του άλλου δικτύου θέλει 1 έως 32 λατινικούς χαρακτήρες.':r.error==='uppsk'?'Γράψε και τον κωδικό του δικτύου που θα συνδεθεί.':r.error==='noup'?'Γράψε πρώτα το δίκτυο και τον κωδικό του.':r.error==='lan1ports'?'Αυτές οι θύρες δεν γίνονται: όχι τη θύρα WAN ούτε θύρα που έχεις δώσει σε άλλο router.':r.error==='vpnkey'?'Κάποιο κλειδί δεν είναι σωστό: τα κλειδιά WireGuard έχουν 44 χαρακτήρες και τελειώνουν σε =.':r.error==='vpnaddr'?'Η διεύθυνση στο VPN θέλει μορφή όπως 10.5.0.2/32.':r.error==='vpnhost'?'Γράψε τον διακομιστή (όνομα ή IP) και τη θύρα του.':r.error==='vpnresolve'?'Το όνομα του διακομιστή δεν βρέθηκε· έλεγξε το ή ότι υπάρχει internet.':r.error==='lanip'?'Η διεύθυνση πρέπει να είναι συσκευής του τοπικού δικτύου (ίδιο δίκτυο με το router, όχι το ίδιο το router).':r.error==='ipused'?'Αυτή η διεύθυνση είναι ήδη κρατημένη για άλλη συσκευή.':r.error==='full'?'Ο πίνακας γέμισε (έως 32)· αφαίρεσε κάτι πρώτα.':r.error==='dnsup'?'Γράψε έως 3 διευθύνσεις IP χωρισμένες με κόμμα.':r.error==='hostname'?'Το όνομα θέλει 1 έως 32 μικρά λατινικά γράμματα, αριθμούς ή παύλα.':r.error==='adlist'?'Η λίστα δεν πέρασε στο router· δοκίμασε ξανά.':r.error==='mirror'?'Διάλεξε τουλάχιστον μία θύρα, και το αντίγραφο να μην πηγαίνει σε θύρα που αντιγράφεται.':r.error==='passports'?'Θέλει τουλάχιστον δύο θύρες και όχι τη θύρα WAN.':r.error==='nopsk'?'Όρισε πρώτα κωδικό Wi-Fi· το panel δεν ανοίγει δίκτυο χωρίς κωδικό.':r.error==='length'?'Ο κωδικός θέλει 6 έως 64 χαρακτήρες.':r.error==='chars'?'Ο κωδικός δεν μπορεί να έχει κενά ή ελληνικά.':r.error==='name'?'Αυτό δεν μοιάζει με όνομα: '+r.name:'Δεν έγινε ('+(r.error||st)+').'}
 function fail(){$('dot').className='dot bad';set('state','χωρίς απάντηση');mood('sleep','Νιάου;','Το router δεν απαντάει.')}
 function poll(){req('GET','/api/status',null,function(st,s){
  if(st===0)return fail();
@@ -376,7 +388,7 @@ function poll(){req('GET','/api/status',null,function(st,s){
  if(st!==200)return fail();
  if(s.setup){show('main',false);show('login',false);show('setup',true);set('state','πρώτη φορά');mood('happy','Γεια σου!','Όρισε κωδικό για το panel.');return}
  show('setup',false);show('login',false);show('main',true);set('state','συνδεδεμένο');render(s)})}
-var fsig=null,ssig=null,lsig=null,dirtyN=false,dirtyH=false;
+var fsig=null,ssig=null,lsig=null,dirtyN=false,dirtyH=false,dirtyV=false;
 function trow(tb,cells,btn,attrs){var tr=document.createElement('tr');cells.forEach(function(c){var td=document.createElement('td');td.textContent=c;tr.appendChild(td)});
  var td=document.createElement('td');td.style.textAlign='right';if(btn){var b=document.createElement('button');b.type='button';b.className='x';b.textContent=btn;Object.keys(attrs).forEach(function(k){b.setAttribute('data-'+k,attrs[k])});td.appendChild(b)}tr.appendChild(td);tb.appendChild(tr)}
 function tables(s){var f=s.forwards||[],st=s.statics||[],ls=s.leases||[],c=s.conf||{},sig;
@@ -386,7 +398,15 @@ function tables(s){var f=s.forwards||[],st=s.statics||[],ls=s.leases||[],c=s.con
   ls.forEach(function(l){var o=document.createElement('option');o.value=l.mac+' '+l.ip;o.textContent=(l.host&&l.host!=='-'?l.host+' · ':'')+l.ip;sel.appendChild(o);var d=document.createElement('option');d.value=l.ip;d.label=l.host||'';dl.appendChild(d)})}
  var up=c.DNS_UP||'';set('dnst',up?up.split(',').join(' · '):((s.dns||[]).join(' · ')||'—'));
  if(!dirtyN){var known=[].some.call($('dnsel').options,function(o){return o.value===up});$('dnsel').value=known?up:'custom';$('dnc').value=up;show('dncrow',!known)}
- if(!dirtyH)$('hname').value=c.HOSTNAME||''}
+ if(!dirtyH)$('hname').value=c.HOSTNAME||'';
+ var hs=s.vpn_handshake||'';set('vpst',c.VPN_ON!=='yes'?'Κλειστό':!s.vpn_up?'Δεν ξεκίνησε':(!hs||hs.charAt(0)==='(')?'Προσπαθεί να συνδεθεί…':'Συνδεδεμένο · '+(c.VPN_HOST||''));
+ $('vpkey').placeholder=s.vpn_key?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'';
+ if(!dirtyV){$('vpaddr').value=c.VPN_ADDR||'';$('vppeer').value=c.VPN_PEER||'';$('vphost').value=c.VPN_HOST||'';$('vpport').value=(c.VPN_ENDPOINT||'').split(':')[1]||'';$('vpdns').value=c.VPN_DNS||''}}
+function wgparse(t){var o={},sec='';t.split(/\r?\n/).forEach(function(l){l=l.replace(/[#;].*$/,'').trim();var m=l.match(/^\[(\w+)\]$/);if(m){sec=m[1].toLowerCase();return}
+  var i=l.indexOf('=');if(i<0)return;o[sec+'.'+l.slice(0,i).trim().toLowerCase()]=l.slice(i+1).trim()});
+ function v4(x){return (x||'').split(',').map(function(a){return a.trim()}).filter(function(a){return /^\d+\.\d+\.\d+\.\d+(\/\d+)?$/.test(a)})[0]||''}
+ var ep=o['peer.endpoint']||'',k=ep.lastIndexOf(':');
+ return {key:o['interface.privatekey']||'',addr:v4(o['interface.address']),dns:v4(o['interface.dns']).split('/')[0],peer:o['peer.publickey']||'',psk:o['peer.presharedkey']||'',host:k>0?ep.slice(0,k):ep,port:k>0?ep.slice(k+1):''}}
 function render(s){tables(s);
  var sy=s.system||{},w=s.wan||{},c=s.conf||{},ifs=s.ifs||{},lan=ifs.bcmeth0||{},wi=ifs[s.uplink||'wan0']||{};
  var wup=w.state==='up'&&wi.ip;
@@ -524,6 +544,14 @@ $('fdn').addEventListener('submit',function(e){e.preventDefault();var v=$('dnsel
 $('hname').addEventListener('input',function(){dirtyH=true});
 $('fhn').addEventListener('submit',function(e){e.preventDefault();
  req('POST','/api/hostname',form({name:$('hname').value.trim().toLowerCase()}),function(st,r){if(st===200){dirtyH=false;msg('hnmsg',true,'Αποθηκεύτηκε.');poll()}else msg('hnmsg',false,why(st,r))})});
+['vpkey','vpaddr','vppeer','vppsk','vphost','vpport','vpdns'].forEach(function(i){$(i).addEventListener('input',function(){dirtyV=true})});
+$('vpfile').addEventListener('change',function(){var f=this.files[0];if(!f)return;if(f.size>8192){msg('vpmsg',false,'Αυτό δεν μοιάζει με αρχείο WireGuard.');return}
+ var rd=new FileReader();rd.onload=function(){var c=wgparse(String(rd.result));if(!c.key||!c.peer){msg('vpmsg',false,'Δεν βρέθηκαν κλειδιά στο αρχείο· θέλει [Interface] PrivateKey και [Peer] PublicKey.');return}
+  dirtyV=true;$('vpkey').value=c.key;$('vpaddr').value=c.addr;$('vppeer').value=c.peer;$('vppsk').value=c.psk;$('vphost').value=c.host;$('vpport').value=c.port;$('vpdns').value=c.dns;
+  msg('vpmsg',true,'Τα πεδία γέμισαν από το αρχείο. Πάτα «Αποθήκευση και σύνδεση».')};rd.readAsText(f)});
+function vpn(on){var b={on:on?'yes':'no'};if(on){b.key=$('vpkey').value.trim();b.psk=$('vppsk').value.trim();b.addr=$('vpaddr').value.trim();b.peer=$('vppeer').value.trim();b.host=$('vphost').value.trim();b.port=$('vpport').value.trim()||'51820';b.dns=$('vpdns').value.trim()}
+ msg('vpmsg',true,on?'Συνδέεται…':'Κλείνει…');req('POST','/api/vpn',form(b),function(st,r){if(st===200){dirtyV=false;$('vpkey').value='';$('vppsk').value='';$('vpfile').value='';msg('vpmsg',true,on?'Αποθηκεύτηκε. Η σύνδεση φαίνεται πάνω σε λίγα δευτερόλεπτα.':'Το VPN έκλεισε.');setTimeout(poll,3000)}else msg('vpmsg',false,why(st,r))})}
+$('fvp').addEventListener('submit',function(e){e.preventDefault();vpn(true)});$('vpoff').addEventListener('click',function(){vpn(false)});
 $('adclr').addEventListener('click',function(){req('POST','/api/adlist',form({part:'clear'}),function(st,r){if(st===200){msg('admsg',true,'Η έτοιμη λίστα αφαιρέθηκε.');poll()}else msg('admsg',false,why(st,r))})});
 ['change','click'].forEach(function(e){$('fmr').addEventListener(e,function(){dirtyR=true})});
 $('fmr').addEventListener('submit',function(e){e.preventDefault();var m=0,to=+$('mrto').value;

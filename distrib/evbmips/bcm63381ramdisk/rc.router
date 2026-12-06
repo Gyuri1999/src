@@ -14,6 +14,8 @@
 #	rc.router dhcp1		restart the DHCP server of the second LAN
 #	rc.router npf		firewall again (port forwards changed)
 #	rc.router name		host name changed
+#	rc.router vpn		WireGuard VPN up or down (VPN_ON)
+#	rc.router vpnroute	the way to the VPN server again (dhcpcd-hook)
 #
 # Logs go to /tmp/*.log, process ids to /var/run/*.pid.
 
@@ -79,6 +81,8 @@ start_dns() {
 	# DNS_UP: servers chosen in the dashboard instead of the WAN's
 	ups=
 	oifs=$IFS; IFS=,
+	# through the VPN, ask the DNS servers of the VPN
+	[ -f /tmp/vpn.up ] && [ -n "$VPN_DNS" ] && DNS_UP=$VPN_DNS
 	for u in $DNS_UP; do ups="$ups -u $u"; done
 	IFS=$oifs
 	spdnsd -f -a $LAN_IP -h $HOSTNAME=$LAN_IP -n $DOMAIN $ups \
@@ -106,6 +110,7 @@ start_mqtt() {
 }
 
 WIFI_IF=bnw0
+VPN_IF=wg0
 
 # /tmp/npf.conf from /etc/npf.conf: the uplink interface in place of wan0,
 # the port forwards of /etc/fwd.conf (lines "proto port address port",
@@ -143,7 +148,66 @@ group \"wifi\" on $u2 {\\
 	else
 		mv /tmp/npf.conf.new /tmp/npf.conf
 	fi
+	if [ -f /tmp/vpn.up ]; then
+		# NAT into the tunnel.  (No max-mss: npfctl would need the
+		# normalize extension as a shared library; the clients learn
+		# the smaller MTU from the router's ICMP answers.)
+		sed "/^group default/i\\
+map $VPN_IF dynamic \$lannet -> ifaddrs($VPN_IF)\\
+group \"vpn\" on $VPN_IF {\\
+	block all\\
+	pass stateful out final all\\
+	pass in final proto icmp all\\
+}\\
+" /tmp/npf.conf > /tmp/npf.conf.new
+		mv /tmp/npf.conf.new /tmp/npf.conf
+	fi
 	npfctl reload /tmp/npf.conf
+}
+
+# WireGuard VPN: everything the first LAN sends to the Internet goes
+# through wg0 (two half-default routes win over the default route of the
+# uplink); only the VPN server itself is reached through the uplink.
+# /tmp/vpn.up holds the address of the server while the tunnel is set up.
+vpn_route() {
+	[ -f /tmp/vpn.up ] || return 0
+	ep=`cat /tmp/vpn.up`
+	gw=`sed -n 's/^router=//p' /tmp/wan.state 2>/dev/null`
+	gw=${gw%% *}
+	[ -n "$gw" ] || return 0
+	route delete -host $ep >/dev/null 2>&1
+	route add -host $ep $gw >/dev/null
+}
+
+vpn_down() {
+	ifconfig $VPN_IF >/dev/null 2>&1 && ifconfig $VPN_IF destroy
+	[ -f /tmp/vpn.up ] && route delete -host `cat /tmp/vpn.up` >/dev/null 2>&1
+	rm -f /tmp/vpn.up
+}
+
+vpn_up() {
+	vpn_down
+	if [ "$VPN_ON" = yes ] && [ -f /etc/vpn.key ] && [ -n "$VPN_PEER" ] &&
+	    [ -n "$VPN_ENDPOINT" ] && [ -n "$VPN_ADDR" ]; then
+		psk=
+		[ -f /etc/vpn.psk ] && psk=--preshared-key=/etc/vpn.psk
+		if ifconfig $VPN_IF create &&
+		    wgconfig $VPN_IF set private-key /etc/vpn.key &&
+		    wgconfig $VPN_IF add peer vpn "$VPN_PEER" $psk \
+			--endpoint=$VPN_ENDPOINT --allowed-ips=0.0.0.0/0 &&
+		    ifconfig $VPN_IF inet $VPN_ADDR mtu 1420 up; then
+			echo ${VPN_ENDPOINT%:*} > /tmp/vpn.up
+			vpn_route
+			route add -net 0.0.0.0/1 -link $VPN_IF -iface >/dev/null
+			route add -net 128.0.0.0/1 -link $VPN_IF -iface >/dev/null
+			echo "rc.router: VPN to $VPN_ENDPOINT on $VPN_IF"
+		else
+			echo "rc.router: VPN did not start"
+			vpn_down
+		fi
+	fi
+	mknpf
+	start_dns
 }
 
 # Where the Internet comes from: the WAN port, or the Wi-Fi as a client
@@ -268,6 +332,8 @@ web)	start_web; exit 0 ;;
 mqtt)	start_mqtt; exit 0 ;;
 dhcp1)	start_dhcp1; exit 0 ;;
 npf)	mknpf; exit 0 ;;
+vpn)	vpn_up; exit 0 ;;
+vpnroute) vpn_route; exit 0 ;;
 name)	hostname $HOSTNAME; start_dns; exit 0 ;;
 lan1)	start_lan1
 	# the Wi-Fi client serves either everything or lan1: start it again
@@ -312,6 +378,7 @@ ifconfig lo0 inet 127.0.0.1 up
 mkdir -p /var/chroot/tcpdump
 start_lan1
 [ "$WIFI_ON" = yes ] && wifi_up
+[ "$VPN_ON" = yes ] && vpn_up
 start_mqtt
 
 echo "rc.router: LAN $LAN_IP on $LAN_IF, DHCP $DHCP_ON $DHCP_RANGE, DNS on $LAN_IP"

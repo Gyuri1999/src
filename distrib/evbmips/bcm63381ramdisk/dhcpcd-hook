@@ -68,6 +68,8 @@ lease=$new_dhcp_lease_time
 server=$new_dhcp_server_identifier
 since=$(date +%s)
 EOT
+	# the VPN server is reached through this gateway
+	[ $second = no ] && sh /etc/rc.router vpnroute
 	if [ $second = yes ]; then
 		for r in $new_routers; do
 			sysctl -w hw.ifgw.in=lan1 hw.ifgw.out=$interface \

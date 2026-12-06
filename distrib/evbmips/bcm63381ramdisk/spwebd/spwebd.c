@@ -776,6 +776,7 @@ run_rc(const char *part)
 
 static void	status_adblock(struct buf *);
 static void	status_tables(struct buf *);
+static void	status_vpn(struct buf *);
 
 static void
 api_status(int fd, bool setup)
@@ -801,6 +802,7 @@ api_status(int fd, bool setup)
 		status_block(&b);
 		status_adblock(&b);
 		status_tables(&b);
+		status_vpn(&b);
 	}
 	bend(&b, '}');
 	if (b.p == NULL)
@@ -1722,6 +1724,150 @@ api_hostname(int fd, struct kv *f)
 	reply_json(fd, 200, "{\"saved\":true}");
 }
 
+/*
+ * WireGuard VPN.  The keys go to files only root reads; the rest to
+ * router.conf.  The server name is resolved here, wgconfig wants an
+ * address.
+ */
+#define VPNKEY		"/etc/vpn.key"
+#define VPNPSK		"/etc/vpn.psk"
+
+/* a WireGuard key: 32 bytes in base64 */
+static bool
+valid_wgkey(const char *s)
+{
+	if (s == NULL || strlen(s) != 44 || s[43] != '=')
+		return false;
+	for (int i = 0; i < 43; i++)
+		if (!isalnum((u_char)s[i]) && s[i] != '+' && s[i] != '/')
+			return false;
+	return true;
+}
+
+static void
+status_vpn(struct buf *b)
+{
+	char line[160], hs[64] = "";
+	bool up = access("/tmp/vpn.up", F_OK) == 0;
+	FILE *p;
+
+	if (up && (p = popen("/usr/sbin/wgconfig wg0 show peer vpn "
+	    "2>/dev/null", "r")) != NULL) {
+		while (fgets(line, sizeof(line), p) != NULL) {
+			char *v = strstr(line, "latest-handshake: ");
+			if (v != NULL) {
+				strlcpy(hs, v + 18, sizeof(hs));
+				hs[strcspn(hs, "\n")] = '\0';
+			}
+		}
+		pclose(p);
+	}
+	bprintf(b, "\"vpn_key\":%s,\"vpn_up\":%s,",
+	    access(VPNKEY, F_OK) == 0 ? "true" : "false",
+	    up ? "true" : "false");
+	bkv(b, "vpn_handshake", hs);
+}
+
+static void
+api_vpn(int fd, struct kv *f)
+{
+	const char *on = kv_get(f, "on"), *key = kv_get(f, "key");
+	const char *psk = kv_get(f, "psk"), *addr = kv_get(f, "addr");
+	const char *peer = kv_get(f, "peer"), *host = kv_get(f, "host");
+	const char *dns = kv_get(f, "dns");
+	struct kv conf = { 0 };
+	struct addrinfo hints, *res;
+	struct in_addr a;
+	char ip[20], ep[64], cidr[24], *sl;
+	long port, bits = 32;
+
+	if (!yesno(on)) {
+		reply_err(fd, 400, "invalid");
+		return;
+	}
+	kv_load(&conf, conffile);
+	if (strcmp(on, "no") == 0)
+		goto save;
+
+	if (key != NULL && *key != '\0') {
+		if (!valid_wgkey(key))
+			goto badkey;
+	} else if (access(VPNKEY, F_OK) != 0)
+		goto badkey;
+	if (psk != NULL && *psk != '\0' && !valid_wgkey(psk))
+		goto badkey;
+	if (!valid_wgkey(peer))
+		goto badkey;
+	/* our address in the tunnel: a.b.c.d or a.b.c.d/bits */
+	if (addr == NULL || strlen(addr) >= sizeof(cidr))
+		goto badaddr;
+	strlcpy(cidr, addr, sizeof(cidr));
+	if ((sl = strchr(cidr, '/')) != NULL) {
+		*sl++ = '\0';
+		if (!num(sl, 8, 32, &bits))
+			goto badaddr;
+	}
+	if (!valid_ip(cidr, &a) || a.s_addr == 0)
+		goto badaddr;
+	strlcpy(ip, cidr, sizeof(ip));
+	snprintf(cidr, sizeof(cidr), "%s/%ld", ip, bits);
+	if (host == NULL || (!valid_ip(host, &a) && !valid_name(host)) ||
+	    !num(kv_get(f, "port"), 1, 65535, &port)) {
+		kv_free(&conf);
+		reply_err(fd, 400, "vpnhost");
+		return;
+	}
+	if (dns != NULL && *dns != '\0' && !valid_ip(dns, &a)) {
+		kv_free(&conf);
+		reply_err(fd, 400, "dnsup");
+		return;
+	}
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_family = AF_INET;
+	hints.ai_socktype = SOCK_DGRAM;
+	if (getaddrinfo(host, NULL, &hints, &res) != 0) {
+		kv_free(&conf);
+		reply_err(fd, 400, "vpnresolve");
+		return;
+	}
+	inet_ntop(AF_INET, &((struct sockaddr_in *)(void *)res->ai_addr)->
+	    sin_addr, ip, sizeof(ip));
+	freeaddrinfo(res);
+	snprintf(ep, sizeof(ep), "%s:%ld", ip, port);
+
+	if (key != NULL && *key != '\0' && !writefile(VPNKEY, key, 0600))
+		goto nosave;
+	if (psk != NULL && *psk != '\0') {
+		if (!writefile(VPNPSK, psk, 0600))
+			goto nosave;
+	} else if (key != NULL && *key != '\0')
+		unlink(VPNPSK);		/* a new connection without one */
+	kv_set(&conf, "VPN_ADDR", cidr);
+	kv_set(&conf, "VPN_PEER", peer);
+	kv_set(&conf, "VPN_HOST", host);
+	kv_set(&conf, "VPN_ENDPOINT", ep);
+	kv_set(&conf, "VPN_DNS", dns != NULL ? dns : "");
+save:
+	kv_set(&conf, "VPN_ON", on);
+	if (!conf_save(&conf)) {
+nosave:
+		kv_free(&conf);
+		reply_err(fd, 500, "save");
+		return;
+	}
+	kv_free(&conf);
+	run_rc("vpn");
+	reply_json(fd, 200, "{\"saved\":true}");
+	return;
+badkey:
+	kv_free(&conf);
+	reply_err(fd, 400, "vpnkey");
+	return;
+badaddr:
+	kv_free(&conf);
+	reply_err(fd, 400, "vpnaddr");
+}
+
 static void
 api_key(int fd, struct kv *f)
 {
@@ -2605,6 +2751,8 @@ handle(int fd)
 		api_dnsup(fd, &form);
 	else if (strcmp(r.path, "/api/hostname") == 0)
 		api_hostname(fd, &form);
+	else if (strcmp(r.path, "/api/vpn") == 0)
+		api_vpn(fd, &form);
 	else if (strcmp(r.path, "/api/reboot") == 0) {
 		reply_json(fd, 200, "{\"rebooting\":true}");
 		shutdown(fd, SHUT_WR);
