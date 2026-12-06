@@ -88,6 +88,7 @@ device-major	athflash	char 99			athflash
 
 device-major	openfirm	char 101		openfirm
 device-major	bcmuart		char 102		bcmuart
+device-major	bcmnand		char 103		bcmnand
 
 # Majors up to 143 are reserved for machine-dependent drivers.
 # New machine-independent driver majors are assigned in 

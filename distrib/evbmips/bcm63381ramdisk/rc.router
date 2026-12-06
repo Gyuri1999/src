@@ -383,6 +383,9 @@ esac
 
 mkdir -p /var/run
 hostname $HOSTNAME
+# the flash, read only (bcmnand): data, and data with the spare bytes
+[ -c /dev/nand0 ] || mknod -m 400 /dev/nand0 c 103 0
+[ -c /dev/nand0o ] || mknod -m 400 /dev/nand0o c 103 1
 ifconfig $LAN_IF inet $LAN_IP netmask $LAN_MASK up
 sysctl -w hw.bcmeth0.wan_port=$WAN_PORT >/dev/null
 # LAN ports that belong to another router (see the dashboard)

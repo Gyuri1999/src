@@ -27,6 +27,11 @@ device	bcmuart: tty
 attach	bcmuart at mainbus
 file	arch/evbmips/bcm63381/bcmuart.c		bcmuart
 
+# SPI NAND flash behind the HS-SPI controller, read only
+device	bcmnand
+attach	bcmnand at mainbus
+file	arch/evbmips/bcm63381/bcmnand.c		bcmnand
+
 # Integrated switch and its iuDMA
 device	bcmeth: ether, ifnet, arp
 attach	bcmeth at mainbus

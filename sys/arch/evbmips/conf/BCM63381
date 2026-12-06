@@ -37,6 +37,7 @@ config		netbsd		root on ? type ?
 mainbus0 	at root
 cpu* 		at mainbus?
 bcmuart*	at mainbus?
+bcmnand0	at mainbus?
 bcmeth*		at mainbus?
 bcmpcie0	at mainbus?
 pci*		at bcmpcie?
