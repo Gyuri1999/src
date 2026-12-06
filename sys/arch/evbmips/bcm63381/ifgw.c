@@ -20,6 +20,11 @@
  * and lan1), by address: hw.ifgw.acct is a table of struct ifacct_ent,
  * read by the dashboard.  When the table is full the entry that was
  * quiet the longest is reused.
+ *
+ * They also hold a device to a speed: hw.ifgw.limit takes "address down
+ * up" in kbit/s (0 0 removes the entry, "clear" removes all).  It is a
+ * token bucket per direction that drops what does not fit; TCP slows
+ * down to it.  Traffic with the router itself is not limited.
  */
 
 #include <sys/cdefs.h>
@@ -57,6 +62,65 @@ struct ifacct_ent {
 };
 static struct ifacct_ent ifacct_tab[IFACCT_N];
 static u_int		ifacct_hint;
+
+#define	IFLIM_N		32
+struct iflim_ent {
+	uint32_t	addr;		/* network order; 0: free */
+	uint32_t	rate[2];	/* bytes/s: [0] to the device, [1] from */
+	int64_t		tokens[2];	/* bytes */
+	uint64_t	last[2];	/* microseconds of uptime */
+};
+static struct iflim_ent	iflim_tab[IFLIM_N];
+static u_int		iflim_n;	/* entries in use */
+static uint64_t		iflim_ndrops;
+
+/* true: over its speed, drop the packet */
+static bool
+iflim_over(struct mbuf *m, struct ifnet *ifp, int dir)
+{
+	struct iflim_ent *e;
+	struct sockaddr_in sin;
+	struct timeval tv;
+	struct ip *ip;
+	uint64_t now, burst;
+	uint32_t a;
+	u_int i, d;
+
+	if (iflim_n == 0 || (strcmp(ifp->if_xname, "bcmeth0") != 0 &&
+	    strcmp(ifp->if_xname, "lan1") != 0) ||
+	    m->m_len < (int)sizeof(*ip))
+		return false;
+	ip = mtod(m, struct ip *);
+	a = dir == PFIL_IN ? ip->ip_src.s_addr : ip->ip_dst.s_addr;
+	for (i = 0, e = iflim_tab; i < IFLIM_N; i++, e++)
+		if (e->addr == a)
+			break;
+	if (i == IFLIM_N)
+		return false;
+	d = dir == PFIL_IN ? 1 : 0;
+	if (e->rate[d] == 0)
+		return false;
+	/* the router's own traffic with the device: dashboard, DNS */
+	sockaddr_in_init(&sin, dir == PFIL_IN ? &ip->ip_dst : &ip->ip_src, 0);
+	if (ifa_ifwithaddr(sintosa(&sin)) != NULL)
+		return false;
+
+	getmicrouptime(&tv);
+	now = (uint64_t)tv.tv_sec * 1000000 + tv.tv_usec;
+	/* room for a quarter of a second, and for a few full packets */
+	burst = MAX(e->rate[d] / 4, 6000);
+	e->tokens[d] += (int64_t)(MIN(now - e->last[d], 1000000) *
+	    e->rate[d] / 1000000);
+	e->last[d] = now;
+	if (e->tokens[d] > (int64_t)burst)
+		e->tokens[d] = burst;
+	if (e->tokens[d] < m->m_pkthdr.len) {
+		iflim_ndrops++;
+		return true;
+	}
+	e->tokens[d] -= m->m_pkthdr.len;
+	return false;
+}
 
 static void
 ifacct_count(struct mbuf *m, struct ifnet *ifp, int dir)
@@ -116,8 +180,14 @@ ifacct_count(struct mbuf *m, struct ifnet *ifp, int dir)
 static int
 ifacct_out_hook(void *arg, struct mbuf **mp, struct ifnet *ifp, int dir)
 {
-	if (*mp != NULL)
-		ifacct_count(*mp, ifp, PFIL_OUT);
+	if (*mp == NULL)
+		return 0;
+	if (iflim_over(*mp, ifp, PFIL_OUT)) {
+		m_freem(*mp);
+		*mp = NULL;
+		return 0;
+	}
+	ifacct_count(*mp, ifp, PFIL_OUT);
 	return 0;
 }
 
@@ -129,6 +199,11 @@ ifgw_hook(void *arg, struct mbuf **mp, struct ifnet *ifp, int dir)
 	struct ifnet *ofp;
 	struct ip *ip;
 
+	if (iflim_over(m, ifp, PFIL_IN)) {
+		m_freem(m);
+		*mp = NULL;
+		return 0;
+	}
 	ifacct_count(m, ifp, PFIL_IN);
 	if (ifgw_gw.s_addr == 0 || strcmp(ifp->if_xname, ifgw_in) != 0 ||
 	    m->m_len < (int)sizeof(*ip))
@@ -209,6 +284,75 @@ ifgw_sysctl_acct(SYSCTLFN_ARGS)
 	return sysctl_lookup(SYSCTLFN_CALL(&node));
 }
 
+/* "address down up" in kbit/s, or "clear"; reads back the last one set */
+static int
+ifgw_sysctl_limit(SYSCTLFN_ARGS)
+{
+	static char last[48];
+	struct sysctlnode node = *rnode;
+	struct iflim_ent *e, *fr = NULL;
+	struct in_addr a;
+	struct timeval tv;
+	char buf[48], *p, *q;
+	unsigned long down, up;
+	int error;
+	u_int i;
+
+	strlcpy(buf, last, sizeof(buf));
+	node.sysctl_data = buf;
+	node.sysctl_size = sizeof(buf);
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	buf[sizeof(buf) - 1] = '\0';
+	if ((error = ifgw_attach()) != 0)
+		return error;
+	if (strcmp(buf, "clear") == 0) {
+		memset(iflim_tab, 0, sizeof(iflim_tab));
+		iflim_n = 0;
+		last[0] = '\0';
+		return 0;
+	}
+	if ((p = strchr(buf, ' ')) == NULL)
+		return EINVAL;
+	*p++ = '\0';
+	if (inet_aton(buf, &a) != 1 || a.s_addr == 0)
+		return EINVAL;
+	down = strtoul(p, &q, 10);
+	if (q == p || *q != ' ')
+		return EINVAL;
+	p = q + 1;
+	up = strtoul(p, &q, 10);
+	if (q == p || *q != '\0' || down > 1000000 || up > 1000000)
+		return EINVAL;
+
+	for (i = 0, e = iflim_tab; i < IFLIM_N; i++, e++) {
+		if (e->addr == a.s_addr)
+			break;
+		if (e->addr == 0 && fr == NULL)
+			fr = e;
+	}
+	if (i == IFLIM_N) {
+		if (down == 0 && up == 0)
+			return 0;
+		if ((e = fr) == NULL)
+			return ENOSPC;
+		iflim_n++;
+	} else if (down == 0 && up == 0) {
+		memset(e, 0, sizeof(*e));
+		iflim_n--;
+		return 0;
+	}
+	getmicrouptime(&tv);
+	e->rate[0] = down * 125;	/* kbit/s to bytes/s */
+	e->rate[1] = up * 125;
+	e->tokens[0] = e->tokens[1] = 0;
+	e->last[0] = e->last[1] = (uint64_t)tv.tv_sec * 1000000 + tv.tv_usec;
+	e->addr = a.s_addr;
+	snprintf(last, sizeof(last), "%s %lu %lu", buf, down, up);
+	return 0;
+}
+
 static int
 ifgw_sysctl_gw(SYSCTLFN_ARGS)
 {
@@ -259,6 +403,14 @@ SYSCTL_SETUP(sysctl_ifgw_setup, "sysctl hw.ifgw subtree setup")
 	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READONLY,
 	    CTLTYPE_QUAD, "drops", SYSCTL_DESCR("packets dropped"),
 	    NULL, 0, &ifgw_ndrops, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE,
+	    CTLTYPE_STRING, "limit",
+	    SYSCTL_DESCR("speed of a device: address down up (kbit/s)"),
+	    ifgw_sysctl_limit, 0, NULL, 48, CTL_CREATE, CTL_EOL);
+	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READONLY,
+	    CTLTYPE_QUAD, "limit_drops",
+	    SYSCTL_DESCR("packets dropped by the speed limits"),
+	    NULL, 0, &iflim_ndrops, 0, CTL_CREATE, CTL_EOL);
 	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READONLY,
 	    CTLTYPE_STRUCT, "acct", SYSCTL_DESCR("bytes per LAN device"),
 	    ifgw_sysctl_acct, 0, NULL, sizeof(ifacct_tab),

@@ -15,6 +15,7 @@
 #	rc.router npf		firewall again (port forwards changed)
 #	rc.router name		host name changed
 #	rc.router vpn		WireGuard VPN up or down (VPN_ON)
+#	rc.router limits	speed limits of /etc/limits.conf into the kernel
 #	rc.router vpnroute	the way to the VPN server again (dhcpcd-hook)
 #
 # Logs go to /tmp/*.log, process ids to /var/run/*.pid.
@@ -112,6 +113,16 @@ start_mqtt() {
 WIFI_IF=bnw0
 VPN_IF=wg0
 
+# Speed limits per device, from /etc/limits.conf ("address down up" in
+# kbit/s, written by the dashboard) into the kernel (hw.ifgw.limit).
+set_limits() {
+	sysctl -w hw.ifgw.limit=clear >/dev/null
+	[ -f /etc/limits.conf ] || return 0
+	while read ip down up; do
+		[ -n "$up" ] && sysctl -w hw.ifgw.limit="$ip $down $up" >/dev/null
+	done < /etc/limits.conf
+}
+
 # /tmp/npf.conf from /etc/npf.conf: the uplink interface in place of wan0,
 # the port forwards of /etc/fwd.conf (lines "proto port address port",
 # written by the dashboard) and, with a second connection for lan1, its
@@ -121,6 +132,17 @@ mknpf() {
 	[ -f /tmp/uplink ] && up=`cat /tmp/uplink`
 	: > /tmp/npf.maps
 	: > /tmp/npf.pass
+	: > /tmp/npf.iso
+	# ISOLATE: nothing from the LAN into the network of the uplink
+	# itself (not when it has the same addresses as the LAN)
+	if [ "$ISOLATE" = yes ]; then
+		upnet=`sed -n 's/^net=//p' /tmp/wan.state 2>/dev/null`
+		case "$upnet" in
+		/|"")	;;
+		${LAN_IP%.*}.*) ;;
+		*)	echo "	block in final to $upnet" > /tmp/npf.iso ;;
+		esac
+	fi
 	if [ -f /etc/fwd.conf ]; then
 		while read proto ext ip port; do
 			[ -n "$port" ] || continue
@@ -131,7 +153,8 @@ mknpf() {
 		done < /etc/fwd.conf
 	fi
 	sed -e "s/wan0/$up/g" -e '/@maps@/r /tmp/npf.maps' \
-	    -e '/@pass@/r /tmp/npf.pass' /etc/npf.conf > /tmp/npf.conf.new
+	    -e '/@pass@/r /tmp/npf.pass' -e '/@isolate@/r /tmp/npf.iso' \
+	    /etc/npf.conf > /tmp/npf.conf.new
 	if [ -f /tmp/uplink2 ]; then
 		u2=`cat /tmp/uplink2`
 		lan1net=${LAN1_IP%.*}.0/24
@@ -333,6 +356,7 @@ mqtt)	start_mqtt; exit 0 ;;
 dhcp1)	start_dhcp1; exit 0 ;;
 npf)	mknpf; exit 0 ;;
 vpn)	vpn_up; exit 0 ;;
+limits)	set_limits; exit 0 ;;
 vpnroute) vpn_route; exit 0 ;;
 name)	hostname $HOSTNAME; start_dns; exit 0 ;;
 lan1)	start_lan1
@@ -379,6 +403,7 @@ mkdir -p /var/chroot/tcpdump
 start_lan1
 [ "$WIFI_ON" = yes ] && wifi_up
 [ "$VPN_ON" = yes ] && vpn_up
+set_limits
 start_mqtt
 
 echo "rc.router: LAN $LAN_IP on $LAN_IF, DHCP $DHCP_ON $DHCP_RANGE, DNS on $LAN_IP"

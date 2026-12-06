@@ -26,12 +26,6 @@ BOUND|RENEW|REBIND|REBOOT|STATIC)
 		done
 		mv /etc/resolv.conf.new /etc/resolv.conf
 	fi
-	# rc.router writes /tmp/npf.conf when the Wi-Fi brings Internet
-	if [ -f /tmp/npf.conf ]; then
-		npfctl reload /tmp/npf.conf
-	else
-		npfctl reload /etc/npf.conf
-	fi
 	# The network joined over Wi-Fi may use the same addresses as the LAN
 	# (192.168.1.x is common).  Its /24 route then hides the LAN; two /25
 	# routes on the LAN side win over it, and only the gateway is reached
@@ -63,11 +57,14 @@ reason=$reason
 ip=$new_ip_address
 mask=$new_subnet_mask
 router=$new_routers
+net=$new_network_number/$new_subnet_cidr
 dns=$new_domain_name_servers
 lease=$new_dhcp_lease_time
 server=$new_dhcp_server_identifier
 since=$(date +%s)
 EOT
+	# NAT to the new address; rules that name the network of the uplink
+	sh /etc/rc.router npf
 	# the VPN server is reached through this gateway
 	[ $second = no ] && sh /etc/rc.router vpnroute
 	if [ $second = yes ]; then

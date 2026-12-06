@@ -1546,6 +1546,7 @@ status_tables(struct buf *b)
 {
 	status_lines(b, "forwards", FWDCONF);
 	status_lines(b, "statics", DHCPSTATIC);
+	status_lines(b, "limits", "/etc/limits.conf");
 }
 
 /* an address of the LAN that a device can have */
@@ -1651,6 +1652,53 @@ api_static(int fd, struct kv *f)
 	}
 	snprintf(line, sizeof(line), "%s %s", m, ip);
 	lines_reply(fd, lines_edit(DHCPSTATIC, m, line), "dhcp");
+}
+
+/* A device held to a speed, in kbit/s; 0 and 0 take the limit away. */
+#define LIMITSCONF	"/etc/limits.conf"
+
+static void
+api_limit(int fd, struct kv *f)
+{
+	const char *ip = kv_get(f, "ip");
+	struct in_addr a;
+	char line[64];
+	long down, up;
+	int r;
+
+	if (!valid_ip(ip, &a) || a.s_addr == 0 ||
+	    !num(kv_get(f, "down"), 0, 1000000, &down) ||
+	    !num(kv_get(f, "up"), 0, 1000000, &up) ||
+	    (down != 0 && down < 64) || (up != 0 && up < 64)) {
+		reply_err(fd, 400, "limit");
+		return;
+	}
+	snprintf(line, sizeof(line), "%s %ld %ld", ip, down, up);
+	r = lines_edit(LIMITSCONF, ip, down == 0 && up == 0 ? NULL : line);
+	lines_reply(fd, r, "limits");
+}
+
+/* The LAN kept out of the network the uplink is in. */
+static void
+api_isolate(int fd, struct kv *f)
+{
+	const char *on = kv_get(f, "on");
+	struct kv conf = { 0 };
+
+	if (!yesno(on)) {
+		reply_err(fd, 400, "invalid");
+		return;
+	}
+	kv_load(&conf, conffile);
+	kv_set(&conf, "ISOLATE", on);
+	if (!conf_save(&conf)) {
+		kv_free(&conf);
+		reply_err(fd, 500, "save");
+		return;
+	}
+	kv_free(&conf);
+	run_rc("npf");
+	reply_json(fd, 200, "{\"saved\":true}");
 }
 
 /* DNS servers of our choice (up to 3), or none: those the WAN gives. */
@@ -2753,6 +2801,10 @@ handle(int fd)
 		api_hostname(fd, &form);
 	else if (strcmp(r.path, "/api/vpn") == 0)
 		api_vpn(fd, &form);
+	else if (strcmp(r.path, "/api/limit") == 0)
+		api_limit(fd, &form);
+	else if (strcmp(r.path, "/api/isolate") == 0)
+		api_isolate(fd, &form);
 	else if (strcmp(r.path, "/api/reboot") == 0) {
 		reply_json(fd, 200, "{\"rebooting\":true}");
 		shutdown(fd, SHUT_WR);
