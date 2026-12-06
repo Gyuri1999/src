@@ -78,6 +78,8 @@ footer{text-align:center;color:var(--muted);font-size:13px;margin-top:18px}
 .port .role{display:inline-block;margin-top:4px;padding:1px 8px;border-radius:999px;background:var(--soft);font-size:12px;color:var(--ink)}
 .port.wan .role{background:var(--accent);color:#fff}
 .hide{display:none!important}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px;position:sticky;top:0;z-index:5;background:var(--bg);padding:8px 0}.tabs button{background:var(--panel);color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:7px 14px;font:inherit;font-size:14px;cursor:pointer}.tabs button:hover{color:var(--ink);border-color:var(--accent)}.tabs button[aria-selected=true]{background:var(--accent);border-color:var(--accent);color:#fff}
+.tabhide{display:none!important}
 [data-theme=plain] .hero,[data-theme=pro] .hero{display:none!important}
 [data-theme=pro]{--bg:#f3f5f8;--panel:#fff;--ink:#17202b;--muted:#5d6b7a;--line:#d9e0e8;--accent:#1f6feb;--soft:#e4eeff;--good:#1a7f4b;--bad:#c62f2f}
 [data-theme=pro] .panel{border-radius:6px}[data-theme=pro] button,[data-theme=pro] input,[data-theme=pro] select,[data-theme=pro] .port{border-radius:4px}
@@ -143,6 +145,7 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <button type="submit">Είσοδος</button></form><div class="msg" id="lmsg"></div></section>
 
 <div id="main" class="hide">
+<nav class="tabs" id="tabs" role="tablist" aria-label="Ενότητες"></nav>
 <section class="panel"><h2>Ζωντανή κίνηση</h2>
 <div class="scroll"><svg id="map" class="map" viewBox="0 0 720 200" role="img" aria-label="Χάρτης κίνησης δικτύου"></svg></div>
 <div class="legend"><span><i class="k fdk"></i>Λήψη <b id="gd">—</b></span><span><i class="k fuk"></i>Αποστολή <b id="gu">—</b></span><span class="muted">κορυφή <b id="gmax">—</b> · τελευταία 3 λεπτά</span></div>
@@ -266,6 +269,15 @@ function set(i,v){var e=$(i),t=String((v===undefined||v===null||v==='')?'—':v)
  if(e.classList.contains('big')){e.classList.remove('tick');void e.offsetWidth;e.classList.add('tick')}}
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
 function show(id,on){$(id).classList.toggle('hide',!on)}
+var TABS=[['ov','Επισκόπηση',['Ζωντανή κίνηση','Internet (WAN)','Σύστημα','Θύρες','Κίνηση δικτύου']],['dev','Συσκευές',['Συσκευές','DHCP server']],['wifi','Wi-Fi',['Wi-Fi']],['net','Internet και θύρες',['Θύρα WAN']],['flt','Φίλτρο',['Φίλτρο DNS']],['tool','Εργαλεία',['Εργαλεία τεχνικού','Tap · αντίγραφο κίνησης']],['sys','Ρυθμίσεις',['Home Assistant (MQTT)','Κωδικός panel','Επανεκκίνηση']]];
+function tab(id){var ok=TABS.some(function(t){return t[0]===id});if(!ok)id='ov';
+ [].forEach.call($('main').querySelectorAll('section.panel'),function(p){p.classList.toggle('tabhide',p.getAttribute('data-tab')!==id)});
+ [].forEach.call($('main').querySelectorAll('.grid'),function(g){var v=[].filter.call(g.children,function(p){p.style.gridColumn='';return !p.classList.contains('tabhide')});if(v.length%2)v[v.length-1].style.gridColumn='1/-1'});
+ [].forEach.call($('tabs').children,function(b){b.setAttribute('aria-selected',b.getAttribute('data-t')===id?'true':'false')});
+ try{sessionStorage.sptab=id}catch(e){}}
+(function(){var by={};TABS.forEach(function(t){t[2].forEach(function(h){by[h]=t[0]});var b=document.createElement('button');b.type='button';b.setAttribute('role','tab');b.setAttribute('data-t',t[0]);b.textContent=t[1];b.addEventListener('click',function(){tab(t[0]);window.scrollTo(0,0)});$('tabs').appendChild(b)});
+ [].forEach.call($('main').querySelectorAll('section.panel'),function(p){var h=p.querySelector('h2');p.setAttribute('data-tab',by[h?h.textContent:'']||'sys')});
+ var t0='ov';try{t0=sessionStorage.sptab||'ov'}catch(e){}tab(t0)})();
 function key(){return sessionStorage.getItem('spkey')||''}
 function dur(s){s=Math.max(0,Math.floor(s));var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return (d?d+'η ':'')+(h?h+'ω ':'')+m+'λ'+(d?'':' '+(s%60)+'δ')}
 function bytes(n){return n>=1073741824?(n/1073741824).toFixed(2)+' GB':n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?(n/1024).toFixed(0)+' KB':n+' B'}
