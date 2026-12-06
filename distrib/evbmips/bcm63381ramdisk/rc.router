@@ -74,7 +74,8 @@ start_dns() {
 	stop spdnsd
 	[ -f /etc/spdnsd.block ] || : > /etc/spdnsd.block
 	spdnsd -f -a $LAN_IP -h $HOSTNAME=$LAN_IP -n $DOMAIN \
-	    -b /etc/spdnsd.block -l /tmp/dhcpd.leases >>/tmp/spdnsd.log 2>&1 &
+	    -b /etc/spdnsd.block -B /tmp/adblock.list -s /tmp/spdnsd.stats \
+	    -l /tmp/dhcpd.leases >>/tmp/spdnsd.log 2>&1 &
 	echo $! > /var/run/spdnsd.pid
 }
 
@@ -260,6 +261,7 @@ echo "state=down" > /tmp/wan.state
 ifconfig $WAN_IF up
 dhcpcd -b -j /tmp/dhcpcd.log $WAN_IF
 
+[ -f /etc/npf.blocked ] || : > /etc/npf.blocked
 if npfctl reload /etc/npf.conf; then
 	npfctl start
 else

@@ -166,7 +166,7 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <section class="panel"><h2>Κίνηση δικτύου</h2><div class="scroll"><table><thead><tr><th>Δίκτυο</th><th style="text-align:right">Λήψη</th><th style="text-align:right">Αποστολή</th><th style="text-align:right">Σύνολο ↓ / ↑</th></tr></thead><tbody id="traf"></tbody></table></div>
 <p class="note">Ταχύτητα ανάμεσα σε δύο διαδοχικές μετρήσεις (κάθε 2 δευτερόλεπτα).</p></section>
 
-<section class="panel"><h2>Συσκευές</h2><div class="scroll"><table><thead><tr><th>Όνομα</th><th>IP</th><th>MAC</th><th style="text-align:right">Λήγει σε</th></tr></thead><tbody id="devs"></tbody></table></div></section>
+<section class="panel"><h2>Συσκευές</h2><div class="scroll"><table><thead><tr><th>Όνομα</th><th>IP</th><th>MAC</th><th style="text-align:right">Λήγει σε</th><th style="text-align:right">Internet</th></tr></thead><tbody id="devs"></tbody></table></div></section>
 
 <div class="grid">
 <section class="panel"><h2>DHCP server</h2>
@@ -242,7 +242,10 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <form id="fb" class="inline" style="margin-top:10px"><input type="text" id="bname" autocomplete="off" spellcheck="false" placeholder="π.χ. ads.example.com">
 <button type="submit">Μπλόκαρε</button></form>
 <div class="chips" id="chips"></div><div class="msg" id="bmsg"></div>
-<p class="note">Το router απαντάει 0.0.0.0 για αυτά τα ονόματα και για όλα τα υπο-ονόματά τους (π.χ. το example.com μπλοκάρει και το ads.example.com).</p></section>
+<h2 style="margin-top:16px">Έτοιμη λίστα adblock</h2><div id="adst" class="note" style="margin:0 0 8px">—</div>
+<div class="inline"><select id="adsel"><option value="https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts">Διαφημίσεις και κακόβουλα · StevenBlack (~83.000)</option><option value="https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light-onlydomains.txt">Διαφημίσεις και παρακολούθηση · HaGeZi Light (~105.000)</option><option value="https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/gambling-porn/hosts">Το πρώτο + τζόγος και πορνό · StevenBlack (~166.000)</option></select><button type="button" id="adget" style="white-space:nowrap">Κατέβασμα</button><button type="button" class="x" id="adclr" style="padding:7px 12px">Αφαίρεση</button></div>
+<div class="bar hide" id="adbar" style="margin-top:8px"><i id="adbi"></i></div><div class="msg" id="admsg"></div>
+<p class="note">Το router απαντάει 0.0.0.0 για αυτά τα ονόματα και για όλα τα υπο-ονόματά τους (π.χ. το example.com μπλοκάρει και το ads.example.com). Η έτοιμη λίστα κατεβαίνει από το GitHub με τον browser σου και στέλνεται στο router· μένει στη μνήμη, άρα μετά από επανεκκίνηση την ξανακατεβάζεις.</p></section>
 
 <div class="grid">
 <section class="panel"><h2>Κωδικός panel</h2>
@@ -258,7 +261,7 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <footer>ᓚᘏᗢ &nbsp; Speedport · NetBSD &nbsp; ᓚᘏᗢ</footer>
 </div>
 <script>
-var $=function(i){return document.getElementById(i)},prev=null,prevT=0,blocked=[],dirtyD=false,dirtyW=false,dirtyF=false,dirtyM=false,dirtyP=false,dirtyL=false,dirtyR=false,timer=null;
+var $=function(i){return document.getElementById(i)},prev=null,prevT=0,blocked=[],dirtyD=false,dirtyW=false,dirtyF=false,dirtyM=false,dirtyP=false,dirtyL=false,dirtyR=false,timer=null,devSig='';
 function set(i,v){var e=$(i),t=String((v===undefined||v===null||v==='')?'—':v);if(e.textContent===t)return;e.textContent=t;
  if(e.classList.contains('big')){e.classList.remove('tick');void e.offsetWidth;e.classList.add('tick')}}
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
@@ -327,7 +330,7 @@ function req(method,url,body,done){var x=new XMLHttpRequest();x.open(method,url)
  x.onload=function(){var r={};try{r=JSON.parse(x.responseText)}catch(e){}done(x.status,r)};
  x.onerror=x.ontimeout=function(){done(0,{})};x.send(body)}
 function form(o){return Object.keys(o).map(function(k){return k+'='+encodeURIComponent(o[k])}).join('&')}
-function why(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='range'?'Το εύρος πρέπει να είναι στο ίδιο δίκτυο με το router και να μην το περιέχει.':r.error==='invalid'?'Κάποια τιμή δεν είναι σωστή.':r.error==='ssid'?'Το όνομα δικτύου θέλει 1 έως 32 λατινικά γράμματα, αριθμούς, κενά ή - _ .':r.error==='psklen'?'Ο κωδικός Wi-Fi θέλει 8 έως 63 χαρακτήρες.':r.error==='pskchars'?'Ο κωδικός Wi-Fi δεν μπορεί να έχει ελληνικά ή ειδικά σύμβολα εκτός πληκτρολογίου.':r.error==='mqtthost'?'Γράψε τη διεύθυνση του broker, π.χ. 192.168.2.10.':r.error==='mqttuser'?'Ο χρήστης θέλει μόνο λατινικά γράμματα, αριθμούς και - _ . @':r.error==='mqttpass'?'Ο κωδικός του broker θέλει έως 128 χαρακτήρες πληκτρολογίου.':r.error==='upssid'?'Το όνομα του άλλου δικτύου θέλει 1 έως 32 λατινικούς χαρακτήρες.':r.error==='uppsk'?'Γράψε και τον κωδικό του δικτύου που θα συνδεθεί.':r.error==='noup'?'Γράψε πρώτα το δίκτυο και τον κωδικό του.':r.error==='lan1ports'?'Αυτές οι θύρες δεν γίνονται: όχι τη θύρα WAN ούτε θύρα που έχεις δώσει σε άλλο router.':r.error==='mirror'?'Διάλεξε τουλάχιστον μία θύρα, και το αντίγραφο να μην πηγαίνει σε θύρα που αντιγράφεται.':r.error==='passports'?'Θέλει τουλάχιστον δύο θύρες και όχι τη θύρα WAN.':r.error==='nopsk'?'Όρισε πρώτα κωδικό Wi-Fi· το panel δεν ανοίγει δίκτυο χωρίς κωδικό.':r.error==='length'?'Ο κωδικός θέλει 6 έως 64 χαρακτήρες.':r.error==='chars'?'Ο κωδικός δεν μπορεί να έχει κενά ή ελληνικά.':r.error==='name'?'Αυτό δεν μοιάζει με όνομα: '+r.name:'Δεν έγινε ('+(r.error||st)+').'}
+function why(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='range'?'Το εύρος πρέπει να είναι στο ίδιο δίκτυο με το router και να μην το περιέχει.':r.error==='invalid'?'Κάποια τιμή δεν είναι σωστή.':r.error==='ssid'?'Το όνομα δικτύου θέλει 1 έως 32 λατινικά γράμματα, αριθμούς, κενά ή - _ .':r.error==='psklen'?'Ο κωδικός Wi-Fi θέλει 8 έως 63 χαρακτήρες.':r.error==='pskchars'?'Ο κωδικός Wi-Fi δεν μπορεί να έχει ελληνικά ή ειδικά σύμβολα εκτός πληκτρολογίου.':r.error==='mqtthost'?'Γράψε τη διεύθυνση του broker, π.χ. 192.168.2.10.':r.error==='mqttuser'?'Ο χρήστης θέλει μόνο λατινικά γράμματα, αριθμούς και - _ . @':r.error==='mqttpass'?'Ο κωδικός του broker θέλει έως 128 χαρακτήρες πληκτρολογίου.':r.error==='upssid'?'Το όνομα του άλλου δικτύου θέλει 1 έως 32 λατινικούς χαρακτήρες.':r.error==='uppsk'?'Γράψε και τον κωδικό του δικτύου που θα συνδεθεί.':r.error==='noup'?'Γράψε πρώτα το δίκτυο και τον κωδικό του.':r.error==='lan1ports'?'Αυτές οι θύρες δεν γίνονται: όχι τη θύρα WAN ούτε θύρα που έχεις δώσει σε άλλο router.':r.error==='adlist'?'Η λίστα δεν πέρασε στο router· δοκίμασε ξανά.':r.error==='mirror'?'Διάλεξε τουλάχιστον μία θύρα, και το αντίγραφο να μην πηγαίνει σε θύρα που αντιγράφεται.':r.error==='passports'?'Θέλει τουλάχιστον δύο θύρες και όχι τη θύρα WAN.':r.error==='nopsk'?'Όρισε πρώτα κωδικό Wi-Fi· το panel δεν ανοίγει δίκτυο χωρίς κωδικό.':r.error==='length'?'Ο κωδικός θέλει 6 έως 64 χαρακτήρες.':r.error==='chars'?'Ο κωδικός δεν μπορεί να έχει κενά ή ελληνικά.':r.error==='name'?'Αυτό δεν μοιάζει με όνομα: '+r.name:'Δεν έγινε ('+(r.error||st)+').'}
 function fail(){$('dot').className='dot bad';set('state','χωρίς απάντηση');mood('sleep','Νιάου;','Το router δεν απαντάει.')}
 function poll(){req('GET','/api/status',null,function(st,s){
  if(st===0)return fail();
@@ -359,10 +362,15 @@ function render(s){
   tr.appendChild(el('td','r',q&&dt>0?rate(Math.max(0,a.tx-q.tx)/dt):'…'));tr.appendChild(el('td','r',bytes(a.rx)+' / '+bytes(a.tx)));tb.appendChild(tr)});
  live(s,ifs,prev,dt);
  prev=ifs;prevT=now;
- var dv=$('devs'),ls=s.leases||[];dv.textContent='';
- ls.forEach(function(l){var tr=el('tr');tr.appendChild(el('td','',l.host&&l.host!=='-'?l.host:'(χωρίς όνομα)'));tr.appendChild(el('td','m',l.ip));
-  tr.appendChild(el('td','m',l.mac));tr.appendChild(el('td','r',dur(l.left)));dv.appendChild(tr)});
- if(!ls.length){var tr=el('tr'),td=el('td','',c.DHCP_ON==='yes'?'Καμία συσκευή δεν έχει πάρει διεύθυνση ακόμα.':'Ο DHCP server είναι κλειστός.');td.colSpan=4;td.style.color='var(--muted)';tr.appendChild(td);dv.appendChild(tr)}
+ var dv=$('devs'),ls=(s.leases||[]).slice(),bi=s.blocked_ips||[],has={};ls.forEach(function(l){has[l.ip]=1});
+ bi.forEach(function(ip){if(!has[ip])ls.push({ip:ip,host:'(κομμένη συσκευή)',mac:'—',left:-1})});
+ var dsig=ls.map(function(l){return [l.host,l.ip,l.mac,l.left<0?'':dur(l.left),bi.indexOf(l.ip)>=0].join('|')}).join(';')+(s.blocked_ips?'B':'');
+ if(dsig!==devSig){devSig=dsig;dv.textContent='';
+ ls.forEach(function(l){var tr=el('tr'),off=bi.indexOf(l.ip)>=0;tr.appendChild(el('td','',l.host&&l.host!=='-'?l.host:'(χωρίς όνομα)'));tr.appendChild(el('td','m',l.ip));
+  tr.appendChild(el('td','m',l.mac));tr.appendChild(el('td','r',l.left<0?'—':dur(l.left)));
+  var td=el('td','r');if(s.blocked_ips){var b=el('button',off?'':'x',off?'Δώσε internet':'Κόψε');b.type='button';b.setAttribute('data-ip',l.ip);b.setAttribute('data-on',off?'no':'yes');b.style.padding='2px 9px';td.appendChild(b)}tr.appendChild(td);
+  if(off)tr.style.opacity='.6';dv.appendChild(tr)})}
+ if(!ls.length){var tr=el('tr'),td=el('td','',c.DHCP_ON==='yes'?'Καμία συσκευή δεν έχει πάρει διεύθυνση ακόμα.':'Ο DHCP server είναι κλειστός.');td.colSpan=5;td.style.color='var(--muted)';tr.appendChild(td);dv.appendChild(tr)}
  if(!dirtyD){var r=(c.DHCP_RANGE||'').split('-');$('don').checked=c.DHCP_ON==='yes';$('dfirst').value=r[0]||'';$('dlast').value=r[1]||'';$('dlease').value=c.DHCP_LEASE||'86400'}
  if(!dirtyW)$('wsel').value=String(s.wan_port);
  var w2=s.wan2||{},l1=s.lan1_ports||0;
@@ -379,6 +387,7 @@ function render(s){
  $('mqst').title=ms;
  if(!dirtyM){$('mqhost').value=c.MQTT_HOST||'';$('mqport').value=c.MQTT_PORT||'1883';$('mquser').value=c.MQTT_USER||'';$('mqpass').placeholder=s.mqtt_pass?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'κενό αν ο broker δεν θέλει'}
  blocked=(s.block||'').split('\n').filter(function(x){return x});set('nblk',blocked.length);
+ var al=s.adlist||{},ds=s.dnsstats||{};$('adst').textContent=(al.count?'Λίστα: '+al.name+' · '+(+al.count).toLocaleString('el-GR')+' ονόματα · '+new Date(al.time*1000).toLocaleDateString('el-GR'):'Καμία έτοιμη λίστα.')+(ds.queries?' · Κόπηκαν '+(+ds.blocked).toLocaleString('el-GR')+' από '+(+ds.queries).toLocaleString('el-GR')+' ερωτήματα DNS'+(+ds.queries?' ('+(100*ds.blocked/ds.queries).toFixed(0)+' %)':''):'');
  var ch=$('chips');ch.textContent='';blocked.forEach(function(n){var e=el('span','chip',n),x=el('button','x','×');x.type='button';x.title='Ξεμπλόκαρε';
   x.onclick=function(){saveBlock(blocked.filter(function(b){return b!==n}),'Ξεμπλοκαρίστηκε.')};e.appendChild(x);ch.appendChild(e)});
  if(!wup)mood('sleep','Ζζζ…','Δεν υπάρχει internet στη θύρα WAN.');
@@ -433,6 +442,26 @@ $('fl1').addEventListener('submit',function(e){e.preventDefault();var m=0;
  [].forEach.call($('l1b').querySelectorAll('input'),function(x){if(x.checked)m|=+x.value});
  if(m&&!confirm('Οι θύρες που διάλεξες θα πάρουν νέες διευθύνσεις (192.168.3.x) και internet από το Wi-Fi. Το panel μένει στο http://192.168.1.1/. Συνέχεια;'))return;
  req('POST','/api/lan1',form({mask:m}),function(st,r){if(st===200){dirtyL=false;msg('l1msg',true,'Έγινε. Βγάλε και ξαναβάλε το καλώδιο στις συσκευές για να πάρουν νέα διεύθυνση.');setTimeout(poll,4000)}else msg('l1msg',false,why(st,r))})});
+$('devs').addEventListener('click',function(e){var ip=e.target.getAttribute&&e.target.getAttribute('data-ip');if(!ip)return;var on=e.target.getAttribute('data-on');
+ if(on==='yes'&&!confirm('Να κοπεί το internet στη συσκευή '+ip+'; Θα συνεχίσει να βλέπει το router και το τοπικό δίκτυο.'))return;
+ e.target.disabled=true;req('POST','/api/devblock',form({ip:ip,on:on}),function(){poll()})});
+function adparse(t){var seen={},out=[];t.split('\n').forEach(function(l){var h=l.indexOf('#');if(h>=0)l=l.slice(0,h);l=l.trim().toLowerCase();if(!l)return;
+ var f=l.split(/\s+/),n=f.length>1&&/^(0\.0\.0\.0|127\.0\.0\.1)$/.test(f[0])?f[1]:f.length===1?f[0]:'';n=n.replace(/^\*\./,'');
+ if(!n||n.indexOf('.')<0||n==='0.0.0.0'||!/^[a-z0-9._-]+$/.test(n)||/^(localhost|broadcasthost|local)$/.test(n)||n.indexOf('localhost.')===0||seen[n])return;seen[n]=1;out.push(n)});return out}
+function adsend(names,label){var i=0,bar=$('adbi');show('adbar',true);
+ var fail=function(st,r){$('adget').disabled=false;show('adbar',false);msg('admsg',false,why(st,r))};
+ req('POST','/api/adlist',form({part:'start'}),function(st,r){if(st!==200)return fail(st,r);
+  (function next(){if(i>=names.length){req('POST','/api/adlist',form({part:'end',name:label}),function(st2,r2){if(st2!==200)return fail(st2,r2);
+     $('adget').disabled=false;show('adbar',false);msg('admsg',true,'Έγινε: '+r2.count.toLocaleString('el-GR')+' ονόματα στο router.');poll()});return}
+   var chunk=[],len=0;while(i<names.length&&len<52000){chunk.push(names[i]);len+=names[i].length+1;i++}
+   bar.style.width=(100*i/names.length).toFixed(0)+'%';req('POST','/api/adlist','part=more&data='+chunk.join('!'),function(st3,r3){if(st3!==200)return fail(st3,r3);next()})})()})}
+$('adget').addEventListener('click',function(){var sel=$('adsel'),url=sel.value,label=sel.selectedOptions[0].textContent.split(' (~')[0].replace(/[^\x20-\x7e]+/g,' ').replace(/\s+/g,' ').trim()||'list';
+ $('adget').disabled=true;msg('admsg',true,'Κατεβαίνει η λίστα…');
+ var x=new XMLHttpRequest();x.open('GET',url);x.timeout=60000;x.onload=function(){if(x.status!==200){$('adget').disabled=false;msg('admsg',false,'Το GitHub απάντησε '+x.status+'.');return}
+  var names=adparse(x.responseText);if(!names.length){$('adget').disabled=false;msg('admsg',false,'Η λίστα ήταν άδεια.');return}
+  msg('admsg',true,'Στέλνονται '+names.length.toLocaleString('el-GR')+' ονόματα στο router…');adsend(names,label)};
+ x.onerror=x.ontimeout=function(){$('adget').disabled=false;msg('admsg',false,'Δεν κατέβηκε. Ο υπολογιστής σου χρειάζεται internet για να πάρει τη λίστα από το GitHub.')};x.send()});
+$('adclr').addEventListener('click',function(){req('POST','/api/adlist',form({part:'clear'}),function(st,r){if(st===200){msg('admsg',true,'Η έτοιμη λίστα αφαιρέθηκε.');poll()}else msg('admsg',false,why(st,r))})});
 ['change','click'].forEach(function(e){$('fmr').addEventListener(e,function(){dirtyR=true})});
 $('fmr').addEventListener('submit',function(e){e.preventDefault();var m=0,to=+$('mrto').value;
  [].forEach.call($('mrb').querySelectorAll('input'),function(x){if(x.checked)m|=+x.value});

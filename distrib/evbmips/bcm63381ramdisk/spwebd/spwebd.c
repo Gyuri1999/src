@@ -61,7 +61,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define MAXREQ		16384	/* header + body */
+#define MAXREQ		65536	/* header + body */
 #define MAXKV		32
 #define BLOCKFILE	"/etc/spdnsd.block"
 #define LEASEFILE	"/tmp/dhcpd.leases"
@@ -656,7 +656,9 @@ reply(int fd, int code, const char *type, const char *body, size_t len)
 	    "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
 	    "X-Frame-Options: DENY\r\n"
 	    "Content-Security-Policy: default-src 'self'; "
-	    "style-src 'unsafe-inline'; script-src 'unsafe-inline'\r\n\r\n",
+	    "style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
+	    /* the page fetches ready-made block lists from there */
+	    "connect-src 'self' https://raw.githubusercontent.com\r\n\r\n",
 	    code, msg, type, len);
 	if (h.p != NULL) {
 		(void)write(fd, h.p, h.len);
@@ -772,6 +774,8 @@ run_rc(const char *part)
 	return system(cmd);
 }
 
+static void	status_adblock(struct buf *);
+
 static void
 api_status(int fd, bool setup)
 {
@@ -794,6 +798,7 @@ api_status(int fd, bool setup)
 		status_wifi(&b);
 		status_mqtt(&b);
 		status_block(&b);
+		status_adblock(&b);
 	}
 	bend(&b, '}');
 	if (b.p == NULL)
@@ -1288,6 +1293,162 @@ api_block(int fd, struct kv *f)
 	}
 	free(out.p);
 	free(bad.p);
+}
+
+/*
+ * A ready-made block list, fetched by the browser and sent here in
+ * parts: part=start, then part=more with names separated by "!", then
+ * part=end.  spdnsd reads /tmp/adblock.list when it changes.
+ */
+#define ADLIST		"/tmp/adblock.list"
+#define ADLIST_NEW	"/tmp/adblock.new"
+#define ADINFO		"/tmp/adblock.info"
+
+static void
+api_adlist(int fd, struct kv *f)
+{
+	const char *part = kv_get(f, "part"), *data = kv_get(f, "data");
+	const char *name = kv_get(f, "name");
+	long count = 0;
+	char r[64], *copy, *n, *next, *p;
+	struct stat sb;
+	FILE *o;
+	int c;
+
+	if (part == NULL) {
+		reply_err(fd, 400, "invalid");
+		return;
+	}
+	if (strcmp(part, "clear") == 0) {
+		unlink(ADLIST);
+		unlink(ADLIST_NEW);
+		unlink(ADINFO);
+		reply_json(fd, 200, "{\"saved\":true,\"count\":0}");
+		return;
+	}
+	if (strcmp(part, "start") == 0) {
+		if (!writefile(ADLIST_NEW, "", 0644)) {
+			reply_err(fd, 500, "save");
+			return;
+		}
+	} else if (strcmp(part, "more") == 0 && data != NULL) {
+		/* only after a start, and not without end (RAM disk) */
+		if (stat(ADLIST_NEW, &sb) < 0 || sb.st_size > 8 * 1024 * 1024 ||
+		    (o = fopen(ADLIST_NEW, "a")) == NULL) {
+			reply_err(fd, 500, "save");
+			return;
+		}
+		copy = strdup(data);
+		for (n = copy; n != NULL; n = next) {
+			if ((next = strchr(n, '!')) != NULL)
+				*next++ = '\0';
+			for (p = n; *p; p++)
+				*p = (char)tolower((u_char)*p);
+			if (!valid_name(n))
+				continue;
+			fprintf(o, "%s\n", n);
+			count++;
+		}
+		free(copy);
+		fclose(o);
+	} else if (strcmp(part, "end") == 0) {
+		if ((o = fopen(ADLIST_NEW, "r")) != NULL) {
+			while ((c = getc(o)) != EOF)
+				if (c == '\n')
+					count++;
+			fclose(o);
+		}
+		if (name == NULL || !printable(name, 1, 64) || count == 0 ||
+		    rename(ADLIST_NEW, ADLIST) < 0) {
+			unlink(ADLIST_NEW);
+			reply_err(fd, 400, "adlist");
+			return;
+		}
+		if ((o = fopen(ADINFO, "w")) != NULL) {
+			fprintf(o, "name=%s\ncount=%ld\ntime=%lld\n", name, count,
+			    (long long)time(NULL));
+			fclose(o);
+		}
+	} else {
+		reply_err(fd, 400, "invalid");
+		return;
+	}
+	snprintf(r, sizeof(r), "{\"saved\":true,\"count\":%ld}", count);
+	reply_json(fd, 200, r);
+}
+
+/*
+ * Internet off for one device: its address goes into the npf table
+ * "blocked" (and the file the table is loaded from on every reload).
+ * The device still reaches the router itself.
+ */
+#define NPFBLOCKED	"/etc/npf.blocked"
+
+static void
+api_devblock(int fd, struct kv *f)
+{
+	const char *ip = kv_get(f, "ip"), *on = kv_get(f, "on");
+	char *old, *line, *next, cmd[96];
+	struct buf out = { NULL, 0, 0 };
+	struct in_addr a;
+	bool add;
+	int n = 0;
+
+	if (ip == NULL || on == NULL || !valid_ip(ip, &a) ||
+	    (strcmp(on, "yes") != 0 && strcmp(on, "no") != 0)) {
+		reply_err(fd, 400, "invalid");
+		return;
+	}
+	add = strcmp(on, "yes") == 0;
+	old = readfile(NPFBLOCKED, 8192);
+	for (line = old; line != NULL; line = next) {
+		if ((next = strchr(line, '\n')) != NULL)
+			*next++ = '\0';
+		if (*line == '\0' || strcmp(line, ip) == 0)
+			continue;
+		bprintf(&out, "%s\n", line);
+		n++;
+	}
+	free(old);
+	if (add && n >= 64) {
+		free(out.p);
+		reply_err(fd, 400, "full");
+		return;
+	}
+	if (add)
+		bprintf(&out, "%s\n", ip);
+	if (!writefile(NPFBLOCKED, out.p != NULL ? out.p : "", 0644)) {
+		free(out.p);
+		reply_err(fd, 500, "save");
+		return;
+	}
+	free(out.p);
+	/* ip is digits and dots only (valid_ip) */
+	snprintf(cmd, sizeof(cmd), "/sbin/npfctl table blocked %s %s "
+	    ">/dev/null 2>&1", add ? "add" : "rem", ip);
+	(void)system(cmd);
+	reply_json(fd, 200, "{\"saved\":true}");
+}
+
+static void
+status_adblock(struct buf *b)
+{
+	char *data = readfile(NPFBLOCKED, 8192), *line, *next;
+
+	status_file_kv(b, "adlist", ADINFO);
+	status_file_kv(b, "dnsstats", "/tmp/spdnsd.stats");
+	bprintf(b, "\"blocked_ips\":[");
+	for (line = data; line != NULL; line = next) {
+		if ((next = strchr(line, '\n')) != NULL)
+			*next++ = '\0';
+		if (*line == '\0')
+			continue;
+		bstr(b, line);
+		bput(b, ",", 1);
+	}
+	free(data);
+	bend(b, ']');
+	bput(b, ",", 1);
 }
 
 static void
@@ -2161,6 +2322,10 @@ handle(int fd)
 		api_block(fd, &form);
 	else if (strcmp(r.path, "/api/tool") == 0)
 		api_tool(fd, &form);
+	else if (strcmp(r.path, "/api/adlist") == 0)
+		api_adlist(fd, &form);
+	else if (strcmp(r.path, "/api/devblock") == 0)
+		api_devblock(fd, &form);
 	else if (strcmp(r.path, "/api/reboot") == 0) {
 		reply_json(fd, 200, "{\"rebooting\":true}");
 		shutdown(fd, SHUT_WR);

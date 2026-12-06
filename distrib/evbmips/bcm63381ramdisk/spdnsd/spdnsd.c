@@ -25,6 +25,7 @@
 #include <ctype.h>
 #include <err.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -61,6 +62,15 @@ static const char	*blockfile;
 static time_t		block_mtime = -1;
 static char		**blocked;
 static int		nblocked;
+/* a large ready-made list (-B): one buffer, sorted pointers into it */
+static const char	*bigfile;
+static time_t		big_mtime = -1;
+static char		*bigbuf, **big;
+static size_t		nbig;
+/* counters for the dashboard (-s) */
+static const char	*statsfile;
+static unsigned long	nquery, nblockhit;
+static time_t		stats_written;
 static int		lsock, usock;
 
 static time_t
@@ -146,6 +156,100 @@ load_block(void)
 	syslog(LOG_INFO, "%d blocked name(s)", nblocked);
 }
 
+static int
+cmpname(const void *a, const void *b)
+{
+	return strcmp(*(char * const *)a, *(char * const *)b);
+}
+
+static void
+load_big(void)
+{
+	struct stat st;
+	char *p, *e, *end;
+	size_t cap = 0;
+	int fd;
+
+	if (bigfile == NULL)
+		return;
+	if (stat(bigfile, &st) < 0)
+		st.st_mtime = 0, st.st_size = 0;
+	if (st.st_mtime == big_mtime)
+		return;
+	big_mtime = st.st_mtime;
+	free(bigbuf);
+	free(big);
+	bigbuf = NULL;
+	big = NULL;
+	nbig = 0;
+	if (st.st_size == 0 || st.st_size > 16 * 1024 * 1024 ||
+	    (fd = open(bigfile, O_RDONLY)) < 0)
+		return;
+	if ((bigbuf = malloc((size_t)st.st_size + 1)) == NULL ||
+	    read(fd, bigbuf, (size_t)st.st_size) != st.st_size) {
+		close(fd);
+		free(bigbuf);
+		bigbuf = NULL;
+		return;
+	}
+	close(fd);
+	end = bigbuf + st.st_size;
+	*end = '\0';
+	for (p = bigbuf; p < end; p = e + 1) {
+		if ((e = memchr(p, '\n', (size_t)(end - p))) == NULL)
+			e = end;
+		*e = '\0';
+		if (*p == '\0')
+			continue;
+		if (nbig == cap) {
+			char **nb;
+
+			cap = cap ? cap * 2 : 4096;
+			if ((nb = realloc(big, cap * sizeof(*nb))) == NULL)
+				break;
+			big = nb;
+		}
+		big[nbig++] = p;
+	}
+	if (nbig > 1)
+		qsort(big, nbig, sizeof(*big), cmpname);
+	syslog(LOG_INFO, "%zu name(s) in the list", nbig);
+}
+
+/* the name itself or any parent of it is in the large list */
+static bool
+in_big(const char *name)
+{
+	const char *p;
+
+	load_big();
+	if (nbig == 0)
+		return false;
+	for (p = name; p != NULL && strchr(p, '.') != NULL; ) {
+		if (bsearch(&p, big, nbig, sizeof(*big), cmpname) != NULL)
+			return true;
+		if ((p = strchr(p, '.')) != NULL)
+			p++;
+	}
+	return false;
+}
+
+static void
+write_stats(bool force)
+{
+	time_t now = time(NULL);
+	FILE *f;
+
+	if (statsfile == NULL || (!force && now - stats_written < 2))
+		return;
+	stats_written = now;
+	if ((f = fopen(statsfile, "w")) == NULL)
+		return;
+	fprintf(f, "queries=%lu\nblocked=%lu\nlist=%zu\nown=%d\n", nquery,
+	    nblockhit, nbig, nblocked);
+	fclose(f);
+}
+
 /* name (lower case) is a blocked name or below one */
 static bool
 is_blocked(const char *name)
@@ -153,6 +257,8 @@ is_blocked(const char *name)
 	size_t nl = strlen(name), bl;
 	int i;
 
+	if (in_big(name))
+		return true;
 	load_block();
 	for (i = 0; i < nblocked; i++) {
 		bl = strlen(blocked[i]);
@@ -271,11 +377,15 @@ from_client(void)
 	qtype = msg[qend] << 8 | msg[qend + 1];
 	qend += 4;
 
+	nquery++;
 	if (is_blocked(name)) {
+		nblockhit++;
+		write_stats(false);
 		a.s_addr = INADDR_ANY;
 		answer(msg, qend, 0, qtype == 1 ? &a : NULL, &from);
 		return;
 	}
+	write_stats(false);
 	if (lookup_local(name, &a)) {
 		answer(msg, qend, 0, qtype == 1 ? &a : NULL, &from);
 		return;
@@ -387,14 +497,20 @@ main(int argc, char **argv)
 	char *eq;
 	int ch, fg = 0;
 
-	while ((ch = getopt(argc, argv, "a:b:fh:l:n:r:u:")) != -1) {
+	while ((ch = getopt(argc, argv, "a:B:b:fh:l:n:r:s:u:")) != -1) {
 		switch (ch) {
 		case 'a':
 			if (inet_aton(optarg, &listen_on) == 0)
 				usage();
 			break;
+		case 'B':
+			bigfile = optarg;
+			break;
 		case 'b':
 			blockfile = optarg;
+			break;
+		case 's':
+			statsfile = optarg;
 			break;
 		case 'f':
 			fg = 1;
