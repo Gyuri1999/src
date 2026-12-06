@@ -923,6 +923,17 @@ bnw_phy_key_write(struct bnw_phy *bp, int index, int algo, const uint8_t *key,
 	}
 }
 
+/*
+ * As Linux dma_tx_fragment(): the cookie of the last frame posted to the
+ * broadcast/multicast FIFO, which the microcode sends after a DTIM beacon.
+ */
+void
+bnw_phy_mcast_cookie(struct bnw_phy *bp, uint16_t cookie)
+{
+	b43_shm_write16(&bp->wldev, B43_SHM_SHARED, B43_SHM_SH_MCASTCOOKIE,
+	    cookie);
+}
+
 /* As Linux b43_set_slot_time(): 9 us (short) or 20 us */
 void
 bnw_phy_set_slot(struct bnw_phy *bp, int shslot)

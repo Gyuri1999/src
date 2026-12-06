@@ -177,8 +177,12 @@ struct bnw_softc {
 	bool			sc_running;
 	u_int			sc_nstray;
 	int			sc_curchan;
-	bus_dma_segment_t	sc_rxseg, sc_txseg;
-	uint8_t			*sc_rxkva, *sc_txkva;
+	bus_dma_segment_t	sc_rxseg, sc_txseg, sc_mcseg;
+	uint8_t			*sc_rxkva, *sc_txkva, *sc_mckva;
+	/* multicast FIFO: frames the chip sends after a DTIM beacon */
+	int			sc_mcidx, sc_mcused;
+	bool			sc_mcbusy[BNW_NSLOTS];
+	u_int			sc_nmcast, sc_mcdrop;
 	int			sc_rxidx;
 	int			sc_txidx, sc_txused, sc_tx_timer;
 	bool			sc_txbusy[BNW_NSLOTS], sc_txnoack[BNW_NSLOTS];
@@ -556,6 +560,7 @@ bnw_file_load(struct bnw_softc *sc, const char *name, uint8_t **bufp,
 
 #define	D11_DMA_RX		0x200		/* FIFO 0 */
 #define	D11_DMA_TX		0x240		/* FIFO 1 */
+#define	D11_DMA_MC		0x300		/* FIFO 4: after DTIM */
 #define	DMA64_TXCTL		0x00
 #define	DMA64_TXINDEX		0x04
 #define	DMA64_TXRINGLO		0x08
@@ -588,6 +593,7 @@ bnw_file_load(struct bnw_softc *sc, const char *name, uint8_t **bufp,
 #define	BNW_PLCP_LEN		6
 #define	BNW_TXH_LEN		118
 #define	BNW_TX_COOKIE		0x2000		/* (FIFO + 1) << 12 */
+#define	BNW_MC_COOKIE		0x5000
 
 #define	BNW_BUF(kva, i)		((kva) + BNW_RINGSIZE + (i) * BNW_BUFSIZE)
 
@@ -622,10 +628,13 @@ bnw_dma_stop(struct bnw_softc *sc)
 
 	bnw_reg_write4(sc, D11_DMA_RX + DMA64_RXCTL, 0);
 	bnw_reg_write4(sc, D11_DMA_TX + DMA64_TXCTL, 0);
+	bnw_reg_write4(sc, D11_DMA_MC + DMA64_TXCTL, 0);
 	for (i = 0; i < 100; i++) {
 		if ((bnw_reg_read4(sc, D11_DMA_RX + DMA64_RXSTATUS) &
 		    DMA64_STATE) == 0 &&
 		    (bnw_reg_read4(sc, D11_DMA_TX + DMA64_TXSTATUS) &
+		    DMA64_STATE) == 0 &&
+		    (bnw_reg_read4(sc, D11_DMA_MC + DMA64_TXSTATUS) &
 		    DMA64_STATE) == 0)
 			break;
 		delay(100);
@@ -668,6 +677,14 @@ bnw_dma_start(struct bnw_softc *sc)
 	    DMA64_PARITYDIS);
 	bnw_reg_write4(sc, D11_DMA_TX + DMA64_TXRINGLO, sc->sc_txseg.ds_addr);
 	bnw_reg_write4(sc, D11_DMA_TX + DMA64_TXRINGHI, DMA64_ADDRHI_CMT);
+
+	memset(sc->sc_mckva, 0, BNW_RINGSIZE);
+	sc->sc_mcidx = sc->sc_mcused = 0;
+	memset(sc->sc_mcbusy, 0, sizeof(sc->sc_mcbusy));
+	bnw_reg_write4(sc, D11_DMA_MC + DMA64_TXCTL, DMA64_ENABLE |
+	    DMA64_PARITYDIS);
+	bnw_reg_write4(sc, D11_DMA_MC + DMA64_TXRINGLO, sc->sc_mcseg.ds_addr);
+	bnw_reg_write4(sc, D11_DMA_MC + DMA64_TXRINGHI, DMA64_ADDRHI_CMT);
 }
 
 static void
@@ -788,6 +805,14 @@ bnw_txeof(struct bnw_softc *sc)
 		if (v0 & 0x60)		/* intermediate, or for an A-MPDU */
 			continue;
 		slot = (v0 >> 16) & 0xfff;
+		if (((v0 >> 16) & 0xf000) == BNW_MC_COOKIE) {
+			if (slot < BNW_NSLOTS && sc->sc_mcbusy[slot]) {
+				sc->sc_mcbusy[slot] = false;
+				sc->sc_mcused--;
+				if_statinc(ifp, if_opackets);
+			}
+			continue;
+		}
 		if (((v0 >> 16) & 0xf000) != BNW_TX_COOKIE ||
 		    slot >= BNW_NSLOTS || !sc->sc_txbusy[slot])
 			continue;
@@ -905,10 +930,12 @@ bnw_tick(void *arg)
 	if ((sc->sc_if.if_flags & IFF_DEBUG) && ++sc->sc_dbgtick >= 10) {
 		sc->sc_dbgtick = 0;
 		printf("%s: tx %u acked %u rx %u undecrypted %u; ring max %u "
-		    "full %u, queue %d drops %" PRIu64 "\n",
+		    "full %u, queue %d drops %" PRIu64 "; after-DTIM %u "
+		    "(waiting %d, dropped %u)\n",
 		    device_xname(sc->sc_dev), sc->sc_ntx, sc->sc_ntxack,
 		    sc->sc_nrx, sc->sc_nrxnodec, sc->sc_txmax, sc->sc_txfull,
-		    sc->sc_if.if_snd.ifq_len, sc->sc_if.if_snd.ifq_drops);
+		    sc->sc_if.if_snd.ifq_len, sc->sc_if.if_snd.ifq_drops,
+		    sc->sc_nmcast, sc->sc_mcused, sc->sc_mcdrop);
 		sc->sc_txmax = 0;
 		bnw_phy_debug(sc->sc_phy, device_xname(sc->sc_dev));
 	}
@@ -1002,8 +1029,10 @@ bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
 	uint32_t *d, ctl0;
 	uint8_t *h;
 	uint32_t macctl;
+	uint8_t *kva = sc->sc_txkva;
+	bus_addr_t pa = sc->sc_txseg.ds_addr;
 	int slot = sc->sc_txidx, len = m->m_pkthdr.len, rate, fb, plen, hl;
-	bool mcast;
+	bool mcast, afterdtim = false;
 
 	if (len < (int)sizeof(struct ieee80211_frame_min) ||
 	    len > BNW_BUFSIZE - BNW_TXH_LEN - IEEE80211_CRC_LEN) {
@@ -1013,14 +1042,37 @@ bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
 		if_statinc(ifp, if_oerrors);
 		return;
 	}
-	h = BNW_BUF(sc->sc_txkva, slot);
+	/*
+	 * While a station sleeps, group-addressed frames go to the FIFO
+	 * that the chip empties right after a DTIM beacon; the microcode
+	 * announces them in the TIM element.
+	 */
+	if (ic->ic_opmode == IEEE80211_M_HOSTAP && ic->ic_ps_sta > 0 &&
+	    m->m_len >= (int)sizeof(struct ieee80211_frame_min) &&
+	    IEEE80211_IS_MULTICAST(mtod(m, struct ieee80211_frame *)->i_addr1)) {
+		if (sc->sc_mcused >= BNW_NSLOTS - 1 ||
+		    sc->sc_mcbusy[sc->sc_mcidx]) {
+			m_freem(m);
+			if (ni != NULL)
+				ieee80211_free_node(ni);
+			sc->sc_mcdrop++;
+			if_statinc(ifp, if_oerrors);
+			return;
+		}
+		afterdtim = true;
+		kva = sc->sc_mckva;
+		pa = sc->sc_mcseg.ds_addr;
+		slot = sc->sc_mcidx;
+	}
+	h = BNW_BUF(kva, slot);
 	wh = (struct ieee80211_frame *)(h + BNW_TXH_LEN);
 	m_copydata(m, 0, len, wh);
 	m_freem(m);
 	mcast = IEEE80211_IS_MULTICAST(wh->i_addr1);
 
 	rate = 2;
-	sc->sc_txrc[slot] = false;
+	if (!afterdtim)
+		sc->sc_txrc[slot] = false;
 	if ((wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) ==
 	    IEEE80211_FC0_TYPE_DATA && !mcast && ni != NULL &&
 	    ni->ni_rates.rs_nrates > 0) {
@@ -1029,7 +1081,8 @@ bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
 			rate = ni->ni_rates.rs_rates[ic->ic_fixed_rate];
 		else {
 			rate = ni->ni_rates.rs_rates[ni->ni_txrate];
-			sc->sc_txrc[slot] = true;
+			if (!afterdtim)
+				sc->sc_txrc[slot] = true;
 		}
 		rate &= IEEE80211_RATE_VAL;
 		if (rate == 0)
@@ -1070,18 +1123,31 @@ bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
 	memcpy(h + 38, wh->i_addr1, 6);
 	bnw_plcp(h + 54, plen, fb);
 	memcpy(h + 60, wh->i_dur, 2);
-	le16enc(h + 76, BNW_TX_COOKIE | slot);
+	le16enc(h + 76, (afterdtim ? BNW_MC_COOKIE : BNW_TX_COOKIE) | slot);
 
-	d = (uint32_t *)sc->sc_txkva + slot * 4;
+	d = (uint32_t *)kva + slot * 4;
 	ctl0 = DMA64_CTL0_FRAMESTART | DMA64_CTL0_FRAMEEND | DMA64_CTL0_IRQ;
 	if (slot == BNW_NSLOTS - 1)
 		ctl0 |= DMA64_CTL0_TABLEEND;
 	d[0] = htole32(ctl0);
 	d[1] = htole32(BNW_TXH_LEN + len);
-	d[2] = htole32(sc->sc_txseg.ds_addr + BNW_RINGSIZE +
+	d[2] = htole32(pa + BNW_RINGSIZE +
 	    slot * BNW_BUFSIZE);
 	d[3] = htole32(DMA64_ADDRHI_CMT);
 
+	if (afterdtim) {
+		if (ni != NULL)
+			ieee80211_free_node(ni);
+		sc->sc_mcbusy[slot] = true;
+		sc->sc_mcused++;
+		sc->sc_nmcast++;
+		sc->sc_ntx++;
+		sc->sc_mcidx = (slot + 1) % BNW_NSLOTS;
+		bnw_phy_mcast_cookie(sc->sc_phy, BNW_MC_COOKIE | slot);
+		bnw_reg_write4(sc, D11_DMA_MC + DMA64_TXINDEX,
+		    sc->sc_mcidx * 16);
+		return;
+	}
 	sc->sc_txbusy[slot] = true;
 	sc->sc_txnoack[slot] = mcast;
 	sc->sc_txni[slot] = ni;
@@ -1181,8 +1247,9 @@ bnw_txflush(struct bnw_softc *sc)
 			ieee80211_free_node(sc->sc_txni[i]);
 		sc->sc_txni[i] = NULL;
 		sc->sc_txbusy[i] = false;
+		sc->sc_mcbusy[i] = false;
 	}
-	sc->sc_txused = 0;
+	sc->sc_txused = sc->sc_mcused = 0;
 	sc->sc_tx_timer = 0;
 }
 
@@ -1538,7 +1605,8 @@ bnw_net_attach(struct bnw_softc *sc)
 	int i, error;
 
 	if ((error = bnw_dma_alloc(sc, &sc->sc_rxseg, &sc->sc_rxkva)) != 0 ||
-	    (error = bnw_dma_alloc(sc, &sc->sc_txseg, &sc->sc_txkva)) != 0) {
+	    (error = bnw_dma_alloc(sc, &sc->sc_txseg, &sc->sc_txkva)) != 0 ||
+	    (error = bnw_dma_alloc(sc, &sc->sc_mcseg, &sc->sc_mckva)) != 0) {
 		aprint_error_dev(sc->sc_dev, "DMA memory: %d\n", error);
 		return;
 	}

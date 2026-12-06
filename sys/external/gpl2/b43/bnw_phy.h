@@ -52,6 +52,7 @@ int		bnw_phy_beacon_set(struct bnw_phy *, const uint8_t *, size_t);
 void		bnw_phy_beacon_interval(struct bnw_phy *, int);
 void		bnw_phy_set_slot(struct bnw_phy *, int);
 void		bnw_phy_pmq_drain(struct bnw_phy *);
+void		bnw_phy_mcast_cookie(struct bnw_phy *, uint16_t);
 void		bnw_phy_key_write(struct bnw_phy *, int, int, const uint8_t *,
 		    const uint8_t *);
 void		bnw_phy_debug(struct bnw_phy *, const char *);
