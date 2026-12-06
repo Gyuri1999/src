@@ -51,17 +51,39 @@ WIFI_IF=bnw0
 # Access point on the internal Wi-Fi, in one bridge with the LAN so that
 # its clients use the same DHCP server, DNS and NAT.
 wifi_down() {
+	stop hostapd
 	ifconfig bridge0 destroy 2>/dev/null
 	ifconfig $WIFI_IF down 2>/dev/null
 }
 
 wifi_up() {
 	wifi_down
+	[ -z "$WIFI_PSK" ] && [ -f /tmp/wifi.psk ] && WIFI_PSK=`cat /tmp/wifi.psk`
 	ifconfig $WIFI_IF ssid "$WIFI_SSID" media autoselect mode 11g \
-	    mediaopt hostap chan $WIFI_CHAN up || return 1
+	    mediaopt hostap chan $WIFI_CHAN || return 1
+	if [ -n "$WIFI_PSK" ]; then
+		# hostapd brings the interface up and does the WPA2 handshake
+		(umask 077; cat > /tmp/hostapd.conf) <<EOF
+interface=$WIFI_IF
+driver=bsd
+ssid=$WIFI_SSID
+wpa=2
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+wpa_passphrase=$WIFI_PSK
+EOF
+		hostapd $HOSTAPD_FLAGS /tmp/hostapd.conf >/tmp/hostapd.log 2>&1 &
+		echo $! > /var/run/hostapd.pid
+		sleep 3
+		ifconfig $WIFI_IF up	# hostapd leaves it down
+		sec=WPA2
+	else
+		ifconfig $WIFI_IF up
+		sec=open
+	fi
 	ifconfig bridge0 create
 	brconfig bridge0 add $LAN_IF add $WIFI_IF up
-	echo "rc.router: Wi-Fi $WIFI_SSID on channel $WIFI_CHAN, bridged with $LAN_IF"
+	echo "rc.router: Wi-Fi $WIFI_SSID ($sec) on channel $WIFI_CHAN, bridged with $LAN_IF"
 }
 
 case "$1" in

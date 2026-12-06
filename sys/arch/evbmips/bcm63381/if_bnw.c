@@ -127,6 +127,8 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	D11_RADIO_DATA		0x3da
 #define	D11_PHY_VER		0x3e0
 
+#define	BNW_NSLOTS		64
+
 struct bnw_softc {
 	device_t		sc_dev;
 	pci_chipset_tag_t	sc_pc;
@@ -156,13 +158,14 @@ struct bnw_softc {
 	struct callout		sc_scan_ch;
 	struct callout		sc_tick_ch;
 	bool			sc_running;
+	u_int			sc_nstray;
 	int			sc_curchan;
 	bus_dma_segment_t	sc_rxseg, sc_txseg;
 	uint8_t			*sc_rxkva, *sc_txkva;
 	int			sc_rxidx;
 	int			sc_txidx, sc_txused, sc_tx_timer;
-	bool			sc_txbusy[32], sc_txnoack[32];
-	struct ieee80211_node	*sc_txni[32];
+	bool			sc_txbusy[BNW_NSLOTS], sc_txnoack[BNW_NSLOTS];
+	struct ieee80211_node	*sc_txni[BNW_NSLOTS];
 	u_int			sc_nintr, sc_nrx, sc_ntx, sc_ntxack;
 	int			sc_dbgtick;
 	struct mbuf		*sc_beacon;	/* access point mode */
@@ -550,7 +553,6 @@ bnw_file_load(struct bnw_softc *sc, const char *name, uint8_t **bufp,
 #define	DMA64_ADDRHI_CMT	0x80000000
 
 #define	BNW_RINGSIZE		8192
-#define	BNW_NSLOTS		32
 #define	BNW_BUFSIZE		4096
 #define	BNW_DMASIZE		(BNW_RINGSIZE + BNW_NSLOTS * BNW_BUFSIZE)
 #define	BNW_RX_FRAMEOFF		38
@@ -628,7 +630,12 @@ bnw_dma_start(struct bnw_softc *sc)
 	    DMA64_ENABLE | DMA64_PARITYDIS);
 	bnw_reg_write4(sc, D11_DMA_RX + DMA64_RXRINGLO, sc->sc_rxseg.ds_addr);
 	bnw_reg_write4(sc, D11_DMA_RX + DMA64_RXRINGHI, DMA64_ADDRHI_CMT);
-	bnw_reg_write4(sc, D11_DMA_RX + DMA64_RXINDEX, BNW_NSLOTS * 16);
+	/*
+	 * The index register names the first descriptor the chip may not
+	 * use.  Keep it one behind sc_rxidx, so that a full ring (chip
+	 * stopped at index - 1) is never taken for an empty one.
+	 */
+	bnw_reg_write4(sc, D11_DMA_RX + DMA64_RXINDEX, (BNW_NSLOTS - 1) * 16);
 
 	memset(sc->sc_txkva, 0, BNW_RINGSIZE);
 	sc->sc_txidx = sc->sc_txused = 0;
@@ -714,7 +721,8 @@ next:
 		memset(b, 0, 32);
 		sc->sc_rxidx = (sc->sc_rxidx + 1) % BNW_NSLOTS;
 	}
-	bnw_reg_write4(sc, D11_DMA_RX + DMA64_RXINDEX, sc->sc_rxidx * 16);
+	bnw_reg_write4(sc, D11_DMA_RX + DMA64_RXINDEX,
+	    ((sc->sc_rxidx + BNW_NSLOTS - 1) % BNW_NSLOTS) * 16);
 }
 
 static void
@@ -788,8 +796,16 @@ bnw_intr(void *arg)
 	if (!sc->sc_running)
 		return 0;
 	reason = bnw_reg_read4(sc, D11_IRQ_REASON);
-	if (reason == 0xffffffff || (reason & BNW_IRQ_MASK) == 0)
+	if (reason == 0xffffffff)
 		return 0;
+	if ((reason & BNW_IRQ_MASK) == 0 &&
+	    bnw_reg_read4(sc, D11_DMA0_REASON) == 0) {
+		if (sc->sc_nstray++ == 1000)
+			aprint_error_dev(sc->sc_dev, "stray interrupts, reason "
+			    "0x%08x rx status 0x%08x\n", reason,
+			    bnw_reg_read4(sc, D11_DMA_RX + DMA64_RXSTATUS));
+		return 0;
+	}
 	bnw_reg_write4(sc, D11_IRQ_MASK, 0);
 	if (sc->sc_nintr++ == 0)
 		aprint_normal_dev(sc->sc_dev, "first interrupt, reason "
