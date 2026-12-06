@@ -80,6 +80,14 @@ footer{text-align:center;color:var(--muted);font-size:13px;margin-top:18px}
 .hide{display:none!important}
 .tabs{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 14px;position:sticky;top:0;z-index:5;background:var(--bg);padding:8px 0}.tabs button{background:var(--panel);color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:7px 14px;font:inherit;font-size:14px;cursor:pointer}.tabs button:hover{color:var(--ink);border-color:var(--accent)}.tabs button[aria-selected=true]{background:var(--accent);border-color:var(--accent);color:#fff}
 .tabhide{display:none!important}
+.dsum{display:flex;gap:10px;flex-wrap:wrap;margin:4px 0 14px}.dsum div{flex:1;min-width:110px;border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--bg)}.dsum b{display:block;font-size:26px;line-height:1.1}.dsum span{font-size:12px;color:var(--muted)}
+.dgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
+.dcard{border:1px solid var(--line);border-radius:12px;padding:11px 12px;background:var(--bg);display:grid;gap:5px;animation:pop .35s ease both;transition:border-color .2s,transform .2s}.dcard:hover{border-color:var(--accent);transform:translateY(-2px)}.dcard.off{opacity:.55}
+.dcard .top{display:flex;align-items:center;gap:8px}.dcard .nm{font-weight:600;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dcard .on{width:9px;height:9px;border-radius:50%;background:var(--muted);flex:none}.dcard .on.y{background:var(--good);animation:pulse 2s infinite}
+.dcard .kd{font-size:11px;font-weight:600;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}.dcard .kd.iot{background:var(--soft);border-color:var(--accent);color:var(--accent)}.dcard .kd.normal{border-color:var(--good);color:var(--good)}
+.dcard .sub{font:12px ui-monospace,Menlo,monospace;color:var(--muted);overflow-wrap:anywhere}.dcard .ven{font-size:12px;color:var(--muted)}
+.dcard .ctl{display:flex;gap:6px;align-items:center;margin-top:3px}.dcard select{font-size:12px;padding:3px 6px;flex:1;min-width:0}.dcard .ctl button{font-size:12px;padding:3px 9px}
 [data-theme=plain] .hero,[data-theme=pro] .hero{display:none!important}
 [data-theme=pro]{--bg:#f3f5f8;--panel:#fff;--ink:#17202b;--muted:#5d6b7a;--line:#d9e0e8;--accent:#1f6feb;--soft:#e4eeff;--good:#1a7f4b;--bad:#c62f2f}
 [data-theme=pro] .panel{border-radius:6px}[data-theme=pro] button,[data-theme=pro] input,[data-theme=pro] select,[data-theme=pro] .port{border-radius:4px}
@@ -168,6 +176,11 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 
 <section class="panel"><h2>Κίνηση δικτύου</h2><div class="scroll"><table><thead><tr><th>Δίκτυο</th><th style="text-align:right">Λήψη</th><th style="text-align:right">Αποστολή</th><th style="text-align:right">Σύνολο ↓ / ↑</th></tr></thead><tbody id="traf"></tbody></table></div>
 <p class="note">Ταχύτητα ανάμεσα σε δύο διαδοχικές μετρήσεις (κάθε 2 δευτερόλεπτα).</p></section>
+
+<section class="panel"><h2>Συσκευές στο δίκτυο</h2>
+<div class="dsum"><div><b id="dcall">0</b><span>συνδεδεμένες τώρα</span></div><div><b id="dcnorm">0</b><span>κανονικές</span></div><div><b id="dciot">0</b><span>IoT</span></div><div><b id="dcunk">0</b><span>άγνωστες</span></div></div>
+<div class="dgrid" id="dgrid"></div><div class="msg" id="dgmsg"></div>
+<p class="note">Ο κατασκευαστής βγαίνει από το MAC και το είδος (IoT ή κανονική) είναι εκτίμηση από κατασκευαστή και όνομα· διόρθωσέ το από το μενού κάθε συσκευής. Τηλέφωνα και υπολογιστές συχνά δείχνουν «ιδιωτικό MAC», που αλλάζει ανά δίκτυο.</p></section>
 
 <section class="panel"><h2>Συσκευές</h2><div class="scroll"><table><thead><tr><th>Όνομα</th><th>IP</th><th>MAC</th><th style="text-align:right">Λήγει σε</th><th style="text-align:right">Internet</th></tr></thead><tbody id="devs"></tbody></table></div></section>
 
@@ -317,7 +330,7 @@ function set(i,v){var e=$(i),t=String((v===undefined||v===null||v==='')?'—':v)
  if(e.classList.contains('big')){e.classList.remove('tick');void e.offsetWidth;e.classList.add('tick')}}
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
 function show(id,on){$(id).classList.toggle('hide',!on)}
-var TABS=[['ov','Επισκόπηση',['Ζωντανή κίνηση','Internet (WAN)','Σύστημα','Θύρες','Κίνηση δικτύου']],['dev','Συσκευές',['Συσκευές','DHCP server','Όριο ταχύτητας','Σταθερές διευθύνσεις']],['wifi','Wi-Fi',['Wi-Fi']],['net','Internet και θύρες',['Θύρα WAN','Απομόνωση από το δίκτυο του σπιτιού','VPN (WireGuard)','Port forwarding']],['flt','DNS και φίλτρο',['Διακομιστές DNS','Φίλτρο DNS']],['tool','Εργαλεία',['Εργαλεία τεχνικού','Tap · αντίγραφο κίνησης']],['sys','Ρυθμίσεις',['Όνομα router','Home Assistant (MQTT)','Κωδικός panel','Επανεκκίνηση']]];
+var TABS=[['ov','Επισκόπηση',['Ζωντανή κίνηση','Internet (WAN)','Σύστημα','Θύρες','Κίνηση δικτύου']],['dev','Συσκευές',['Συσκευές στο δίκτυο','Συσκευές','DHCP server','Όριο ταχύτητας','Σταθερές διευθύνσεις']],['wifi','Wi-Fi',['Wi-Fi']],['net','Internet και θύρες',['Θύρα WAN','Απομόνωση από το δίκτυο του σπιτιού','VPN (WireGuard)','Port forwarding']],['flt','DNS και φίλτρο',['Διακομιστές DNS','Φίλτρο DNS']],['tool','Εργαλεία',['Εργαλεία τεχνικού','Tap · αντίγραφο κίνησης']],['sys','Ρυθμίσεις',['Όνομα router','Home Assistant (MQTT)','Κωδικός panel','Επανεκκίνηση']]];
 function tab(id){var ok=TABS.some(function(t){return t[0]===id});if(!ok)id='ov';
  [].forEach.call($('main').querySelectorAll('section.panel'),function(p){p.classList.toggle('tabhide',p.getAttribute('data-tab')!==id)});
  [].forEach.call($('main').querySelectorAll('.grid'),function(g){var v=[].filter.call(g.children,function(p){p.style.gridColumn='';return !p.classList.contains('tabhide')});if(v.length%2)v[v.length-1].style.gridColumn='1/-1'});
@@ -365,12 +378,12 @@ function live(s,ifs,pv,dt){var L=[],R=[],cl=!!s.wifi_client,two=cl&&(s.lan1_port
  var sy=s.system||{},c=sy.cpu_busy,mm=sy.mem;
  if(c!==undefined){$('gcpu').style.width=Math.min(100,c)+'%';$('gcpu').classList.toggle('hot',c>85);$('gcpuv').textContent=c.toFixed(0)+' %'}
  if(mm&&mm.total){var u=100*(1-mm.free/mm.total);$('gram').style.width=u.toFixed(0)+'%';$('gram').classList.toggle('hot',u>90);$('gramv').textContent=u.toFixed(0)+' %'}
- $('gdev').textContent=(s.leases||[]).length;devs(s,dt);lastS=s}
-var acctPrev={},devRow={};
+ $('gdev').textContent=(s.leases||[]).length;devs(s,dt);devices(s);lastS=s}
+var acctPrev={},devRow={},acctRate={};
 function devs(s,dt){var box=$('dvb'),names={},rows=[],mx=1250;if(!s.acct){box.textContent='';box.appendChild(el('div','note','Δεν υπάρχει μέτρηση σε αυτή την έκδοση.'));return}
  (s.leases||[]).forEach(function(l){if(l.host)names[l.ip]=l.host});
  s.acct.forEach(function(a){var q=acctPrev[a.ip],d=0,u=0;if(q&&dt>0){d=Math.max(0,a.rx-q.rx)/dt;u=Math.max(0,a.tx-q.tx)/dt}
-  acctPrev[a.ip]={rx:a.rx,tx:a.tx};rows.push({ip:a.ip,d:d,u:u,t:a.rx+a.tx,rx:a.rx,tx:a.tx});mx=Math.max(mx,d,u)});
+  acctPrev[a.ip]={rx:a.rx,tx:a.tx};acctRate[a.ip]={d:d,u:u,idle:a.idle};rows.push({ip:a.ip,d:d,u:u,t:a.rx+a.tx,rx:a.rx,tx:a.tx});mx=Math.max(mx,d,u)});
  rows.sort(function(a,b){return (b.d+b.u)-(a.d+a.u)||b.t-a.t});rows=rows.slice(0,10);
  var keep={};if(!rows.length){box.textContent='';devRow={};box.appendChild(el('div','note','Καμία κίνηση ακόμη.'));return}
  if(box.firstChild&&box.firstChild.className==='note')box.textContent='';
@@ -421,6 +434,43 @@ function wgparse(t){var o={},sec='';t.split(/\r?\n/).forEach(function(l){l=l.rep
  function v4(x){return (x||'').split(',').map(function(a){return a.trim()}).filter(function(a){return /^\d+\.\d+\.\d+\.\d+(\/\d+)?$/.test(a)})[0]||''}
  var ep=o['peer.endpoint']||'',k=ep.lastIndexOf(':');
  return {key:o['interface.privatekey']||'',addr:v4(o['interface.address']),dns:v4(o['interface.dns']).split('/')[0],peer:o['peer.publickey']||'',psk:o['peer.presharedkey']||'',host:k>0?ep.slice(0,k):ep,port:k>0?ep.slice(k+1):''}}
+var OUI=[['Espressif (έξυπνες συσκευές)','iot','240AC4 30AEA4 84F3EB A4CF12 BCDDC2 CC50E3 DC4F22 ECFABC 246F28 3C71BF 8CAAB5 5CCF7F 600194 18FE34 ACD074 2C3AE8 68C63A B4E62D 807D3A C82B96 483FDA 40F520 E8DB84 98CDAC 94B97E 7C9EBD 10521C A020A6 D8BFC0 840D8E C44F33 F4CFA2 2CF432 A8032A E09806 3C6105 7CDFA1 C45BBE'],
+['Raspberry Pi','iot','B827EB DCA632 E45F01 D83ADD 2CCF67 28CDC1'],['Philips Hue','iot','001788 ECB5FA'],['Sonos','iot','000E58 5CAAFD 949F3E B8E937 7828CA 347E5C 48A6B8'],
+['Amazon (Echo, Fire)','iot','44650D 6837E9 F0272D FC65DE 74C246 0C47C9 38F73D A002DC 40B4CD 84D6D0 FCA667 50DCE7 B47C9C 68543D'],
+['Google (Nest, Chromecast)','iot','18B430 641666 F4F5D8 546009 3C5AB4 F4F5E8 1CF29A 20DFB9 A47733 D86C63 48D6D5'],
+['Tuya (έξυπνες συσκευές)','iot','10D561 D81F12 68572D 7CF666 84E342 508A06 D4A651 1C90FF A09208'],['Xiaomi','iot','640980 286C07 7811DC 34CE00 50EC50 04CF8C 7C49EB 54EF44'],
+['Hikvision (κάμερες)','iot','C056E3 4419B6 BCAD28 4CBD8F 2857BE C42F90 A41437'],['Dahua (κάμερες)','iot','3CEF8C 9002A9 4C11BF E0508B'],
+['Brother (εκτυπωτής)','iot','001BA9 008077 30055C'],['Epson (εκτυπωτής)','iot','64EB8C A4EE57 44D244 B0E892'],['Synology (NAS)','iot','001132 9009D0'],
+['TP-Link','','50C7BF B0BE76 98DAC4 AC84C6 6032B1 F4F26D C006C3 1027F5 5091E3 D80D17 EC086B 14CC20'],['Ubiquiti','','24A43C 788A20 F09FC2 B4FBE4 FCECDA 802AA8 7483C2 E063DA'],
+['Apple','normal','001CB3 F01898 ACBC32 3C22FB A483E7 F45C89 88665A 8C8590 DCA904 147DDA BCD074 F0B479 A4D1D2 28CFE9 D0817A 3C0754 7CD1C3 A45E60 AC87A3 B8E856 F0DBF8 D4619D F4F15A 9801A7 6C4008 E0ACCB 28CFDA 10DDB1 C82A14 406C8F 78CA39 A8667F BC926B D02598 E0B9BA'],
+['Intel','normal','001B21 8086F2 A0A8CD 3413E8 7C7A91 A4C494'],['Dell','normal','001422 B8AC6F F8BC12 D4BED9 14FEB5 18A99B F48E38 5CF9DD'],['HP','','3CD92B 001A4B B499BA 9CB654 FC15B4'],
+['Microsoft','normal','7C1E52 0050F2 281878 C83F26'],['Nintendo','normal','0009BF 001F32 7CBB8A 98B6E9 E84ECE'],['Sony PlayStation','normal','00D9D1 709E29 FC0FE6 BC60A7 2CCC44']],ouiMap=null;
+function vendor(mac){if(!ouiMap){ouiMap={};OUI.forEach(function(v){v[2].split(' ').forEach(function(p){ouiMap[p]=v})})}
+ var h=mac.split(':').map(function(x){return ('0'+x).slice(-2)}).join('').toUpperCase();if(parseInt(h.charAt(1),16)&2)return ['Ιδιωτικό MAC (τηλέφωνο ή υπολογιστής)','normal'];return ouiMap[h.slice(0,6)]||['','']}
+function guess(mac,host){var v=vendor(mac),n=(host||'').toLowerCase();
+ if(/esp[-_0-9]|shelly|tasmota|sonoff|tuya|tapo|kasa|hue|chromecast|google-?home|nest|echo|alexa|ring|cam|tv|roku|fire|printer|epson|brother|yeelight|roborock|wled|homeassistant|raspberry|plug|bulb|sensor|switch|nas/.test(n))return 'iot';
+ if(/iphone|ipad|macbook|imac|android|galaxy|pixel|desktop|laptop|thinkpad|windows|-pc|pc-|surface|redmi|oneplus/.test(n))return 'normal';return v[1]||''}
+var dSig='';
+function devices(s){var by={},list=[],tags={},cnt={all:0,normal:0,iot:0,unk:0};
+ (s.devtags||[]).forEach(function(l){var p=l.split(' ');tags[p[0]]={kind:p[1],name:p.slice(2).join(' ')}});
+ function norm(m){return m.split(':').map(function(x){return ('0'+x).slice(-2)}).join(':').toLowerCase()}
+ (s.arp||[]).forEach(function(a){var m=norm(a.mac);by[m]={mac:m,ip:a.ip,host:'',arp:true}});
+ (s.leases||[]).forEach(function(l){var m=norm(l.mac);if(!by[m])by[m]={mac:m,ip:l.ip,arp:false};by[m].host=l.host&&l.host!=='-'?l.host:'';if(!by[m].arp)by[m].ip=l.ip});
+ Object.keys(by).forEach(function(m){var d=by[m],t=tags[m]||{},r=acctRate[d.ip]||{};d.vendor=vendor(m)[0];d.kind=(t.kind&&t.kind!=='auto')?t.kind:guess(m,d.host);d.set=t.kind||'auto';d.custom=t.name||'';
+  d.name=d.custom||d.host||d.vendor||d.ip;d.on=d.arp||(r.idle!==undefined&&r.idle<120);d.d=r.d||0;d.u=r.u||0;list.push(d)});
+ list.sort(function(a,b){return (b.on-a.on)||a.name.localeCompare(b.name)});
+ list.forEach(function(d){if(!d.on)return;cnt.all++;cnt[d.kind==='iot'?'iot':d.kind==='normal'?'normal':'unk']++});
+ set('dcall',cnt.all);set('dcnorm',cnt.normal);set('dciot',cnt.iot);set('dcunk',cnt.unk);
+ var sig=list.map(function(d){return [d.mac,d.ip,d.name,d.kind,d.set,d.on].join(',')}).join('|'),g=$('dgrid');
+ if(sig!==dSig){dSig=sig;g.textContent='';if(!list.length)g.appendChild(el('div','note','Καμία συσκευή ακόμη.'));
+  list.forEach(function(d){var c=el('div','dcard'+(d.on?'':' off')),top=el('div','top'),ctl=el('div','ctl'),sel=document.createElement('select'),b=el('button','x','Όνομα');
+   top.appendChild(el('span','on'+(d.on?' y':'')));top.appendChild(el('span','nm',d.name));top.appendChild(el('span','kd '+(d.kind||''),d.kind==='iot'?'IoT':d.kind==='normal'?'Κανονική':'Άγνωστη'));
+   c.appendChild(top);c.appendChild(el('div','sub',d.ip+' · '+d.mac));c.appendChild(el('div','ven',(d.vendor||'Άγνωστος κατασκευαστής')+(d.on?'':' · εκτός δικτύου')));
+   var rt=el('div','sub','');rt.setAttribute('data-rate',d.ip);c.appendChild(rt);
+   [['auto','Αυτόματα'],['normal','Κανονική'],['iot','IoT']].forEach(function(o){var op=document.createElement('option');op.value=o[0];op.textContent=o[1];sel.appendChild(op)});sel.value=d.set;sel.setAttribute('data-mac',d.mac);sel.setAttribute('data-name',d.custom);sel.setAttribute('aria-label','Είδος συσκευής');
+   b.type='button';b.setAttribute('data-mac',d.mac);b.setAttribute('data-kind',d.set);b.setAttribute('data-name',d.custom);ctl.appendChild(sel);ctl.appendChild(b);c.appendChild(ctl);g.appendChild(c)})}
+ [].forEach.call(g.querySelectorAll('[data-rate]'),function(e){var r=acctRate[e.getAttribute('data-rate')];var t=r?'↓ '+rate(r.d)+'  ↑ '+rate(r.u):'';if(e.textContent!==t)e.textContent=t})}
+function devtag(mac,kind,name){req('POST','/api/devtag',form({mac:mac,kind:kind,name:name}),function(st,r){if(st===200){msg('dgmsg',true,'Αποθηκεύτηκε.');poll()}else msg('dgmsg',false,why(st,r))})}
 function render(s){tables(s);
  var sy=s.system||{},w=s.wan||{},c=s.conf||{},ifs=s.ifs||{},lan=ifs.bcmeth0||{},wi=ifs[s.uplink||'wan0']||{};
  var wup=w.state==='up'&&wi.ip;
@@ -573,6 +623,8 @@ $('lmb').addEventListener('click',function(e){var t=e.target,ip=t.getAttribute&&
  req('POST','/api/limit',form({ip:ip,down:0,up:0}),function(st,r){if(st===200){msg('lmmsg',true,'Το όριο αφαιρέθηκε.');poll()}else{t.disabled=false;msg('lmmsg',false,why(st,r))}})});
 function iso(on){req('POST','/api/isolate',form({on:on?'yes':'no'}),function(st,r){if(st===200){msg('ismsg',true,on?'Έγινε. Οι συσκευές εδώ δεν βλέπουν πια το δίκτυο του σπιτιού.':'Έγινε. Το δίκτυο του σπιτιού φαίνεται ξανά.');poll()}else msg('ismsg',false,why(st,r))})}
 $('ison').addEventListener('click',function(){iso(true)});$('isoff').addEventListener('click',function(){iso(false)});
+$('dgrid').addEventListener('change',function(e){var t=e.target;if(t.tagName==='SELECT')devtag(t.getAttribute('data-mac'),t.value,t.getAttribute('data-name'))});
+$('dgrid').addEventListener('click',function(e){var t=e.target;if(t.tagName!=='BUTTON')return;var n=prompt('Όνομα για τη συσκευή (κενό = αυτόματο):',t.getAttribute('data-name'));if(n===null)return;devtag(t.getAttribute('data-mac'),t.getAttribute('data-kind'),n.trim().slice(0,40))});
 $('adclr').addEventListener('click',function(){req('POST','/api/adlist',form({part:'clear'}),function(st,r){if(st===200){msg('admsg',true,'Η έτοιμη λίστα αφαιρέθηκε.');poll()}else msg('admsg',false,why(st,r))})});
 ['change','click'].forEach(function(e){$('fmr').addEventListener(e,function(){dirtyR=true})});
 $('fmr').addEventListener('submit',function(e){e.preventDefault();var m=0,to=+$('mrto').value;

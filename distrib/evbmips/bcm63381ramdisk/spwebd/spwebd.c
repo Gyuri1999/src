@@ -478,8 +478,10 @@ status_acct(struct buf *b)
 	} t[64];
 	size_t len = sizeof(t), i;
 	char ip[INET_ADDRSTRLEN];
+	struct timespec up;
 	struct in_addr a;
 
+	clock_gettime(CLOCK_MONOTONIC, &up);
 	if (sysctlbyname("hw.ifgw.acct", t, &len, NULL, 0) != 0)
 		return;
 	bprintf(b, "\"acct\":[");
@@ -489,8 +491,10 @@ status_acct(struct buf *b)
 		a.s_addr = t[i].addr;
 		if (inet_ntop(AF_INET, &a, ip, sizeof(ip)) == NULL)
 			continue;
-		bprintf(b, "{\"ip\":\"%s\",\"rx\":%llu,\"tx\":%llu},", ip,
-		    (unsigned long long)t[i].rx, (unsigned long long)t[i].tx);
+		bprintf(b, "{\"ip\":\"%s\",\"rx\":%llu,\"tx\":%llu,"
+		    "\"idle\":%lld},", ip,
+		    (unsigned long long)t[i].rx, (unsigned long long)t[i].tx,
+		    (long long)(up.tv_sec - (time_t)t[i].last));
 	}
 	bend(b, ']');
 	bput(b, ",", 1);
@@ -777,6 +781,7 @@ run_rc(const char *part)
 static void	status_adblock(struct buf *);
 static void	status_tables(struct buf *);
 static void	status_vpn(struct buf *);
+static void	status_devices(struct buf *);
 
 static void
 api_status(int fd, bool setup)
@@ -803,6 +808,7 @@ api_status(int fd, bool setup)
 		status_adblock(&b);
 		status_tables(&b);
 		status_vpn(&b);
+		status_devices(&b);
 	}
 	bend(&b, '}');
 	if (b.p == NULL)
@@ -1462,7 +1468,7 @@ status_adblock(struct buf *b)
  */
 #define FWDCONF		"/etc/fwd.conf"
 #define DHCPSTATIC	"/etc/dhcp.static"
-#define MAXLINES	32
+#define MAXLINES	64
 
 /*
  * Drop the lines that start with the words in key, add line if not
@@ -1652,6 +1658,102 @@ api_static(int fd, struct kv *f)
 	}
 	snprintf(line, sizeof(line), "%s %s", m, ip);
 	lines_reply(fd, lines_edit(DHCPSTATIC, m, line), "dhcp");
+}
+
+/*
+ * Devices seen on the LAN side: the ARP table, kept in a file for a few
+ * seconds because every status request is a new process.
+ */
+#define ARPCACHE	"/tmp/arp.cache"
+
+static void
+status_arp(struct buf *b)
+{
+	struct buf o = { NULL, 0, 0 };
+	char line[256], ip[64], mac[32], ifn[32], *data;
+	struct stat st;
+	FILE *p;
+
+	if (stat(ARPCACHE, &st) == 0 && time(NULL) - st.st_mtime < 8 &&
+	    (data = readfile(ARPCACHE, 16384)) != NULL) {
+		bput(b, data, strlen(data));
+		free(data);
+		return;
+	}
+	bprintf(&o, "\"arp\":[");
+	if ((p = popen("/usr/sbin/arp -an 2>/dev/null", "r")) != NULL) {
+		while (fgets(line, sizeof(line), p) != NULL) {
+			/* ? (192.168.1.100) at aa:bb:cc:dd:ee:ff on bcmeth0 ... */
+			if (sscanf(line, "%*s (%63[0-9.]) at %31s on %31s", ip,
+			    mac, ifn) != 3 || strlen(mac) < 11 ||
+			    strchr(mac, ':') == NULL ||
+			    strncmp(ifn, "wan", 3) == 0)
+				continue;
+			bprintf(&o, "{\"ip\":\"%s\",\"mac\":\"%s\",\"if\":\"%s\"},",
+			    ip, mac, ifn);
+		}
+		pclose(p);
+	}
+	bend(&o, ']');
+	bput(&o, ",", 1);
+	if (o.p != NULL) {
+		(void)writefile(ARPCACHE, o.p, 0644);
+		bput(b, o.p, o.len);
+	}
+	free(o.p);
+}
+
+/*
+ * What the user says a device is: /etc/devices.conf, lines
+ * "mac kind name" (kind iot, normal or auto; the name may have spaces).
+ */
+#define DEVICESCONF	"/etc/devices.conf"
+
+static void
+status_devices(struct buf *b)
+{
+	status_arp(b);
+	status_lines(b, "devtags", DEVICESCONF);
+}
+
+static void
+api_devtag(int fd, struct kv *f)
+{
+	const char *mac = kv_get(f, "mac"), *kind = kv_get(f, "kind");
+	const char *name = kv_get(f, "name"), *p;
+	char m[18], line[80];
+	int i;
+
+	if (name == NULL)
+		name = "";
+	if (mac == NULL || strlen(mac) != 17 || kind == NULL ||
+	    (strcmp(kind, "iot") != 0 && strcmp(kind, "normal") != 0 &&
+	    strcmp(kind, "auto") != 0) || strlen(name) > 40) {
+		reply_err(fd, 400, "invalid");
+		return;
+	}
+	for (i = 0; i < 17; i++) {
+		if (i % 3 == 2 ? mac[i] != ':' : !isxdigit((u_char)mac[i])) {
+			reply_err(fd, 400, "invalid");
+			return;
+		}
+		m[i] = (char)tolower((u_char)mac[i]);
+	}
+	m[17] = '\0';
+	for (p = name; *p; p++)
+		if ((u_char)*p < 0x20 || *p == 0x7f) {
+			reply_err(fd, 400, "invalid");
+			return;
+		}
+	snprintf(line, sizeof(line), "%s %s %s", m, kind, name);
+	i = lines_edit(DEVICESCONF, m, strcmp(kind, "auto") == 0 &&
+	    name[0] == '\0' ? NULL : line);
+	if (i > 0)
+		reply_err(fd, 400, "full");
+	else if (i < 0)
+		reply_err(fd, 500, "save");
+	else
+		reply_json(fd, 200, "{\"saved\":true}");
 }
 
 /* A device held to a speed, in kbit/s; 0 and 0 take the limit away. */
@@ -2801,6 +2903,8 @@ handle(int fd)
 		api_hostname(fd, &form);
 	else if (strcmp(r.path, "/api/vpn") == 0)
 		api_vpn(fd, &form);
+	else if (strcmp(r.path, "/api/devtag") == 0)
+		api_devtag(fd, &form);
 	else if (strcmp(r.path, "/api/limit") == 0)
 		api_limit(fd, &form);
 	else if (strcmp(r.path, "/api/isolate") == 0)
