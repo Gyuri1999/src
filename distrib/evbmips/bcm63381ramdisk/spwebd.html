@@ -224,12 +224,18 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <div class="tools"><button type="button" id="auto">Αυτόματος έλεγχος</button><button type="button" class="alt hide" id="arep">Λήψη αναφοράς</button></div>
 <div id="ares" class="ares hide"></div>
 <h2 style="margin-top:18px">Σύλληψη πακέτων</h2>
-<div class="row"><label for="ci">Δίκτυο</label><div class="inline"><select id="ci"><option value="bcmeth0">LAN</option><option value="wan0">WAN</option><option value="lan1">LAN 2</option><option value="bnw0">Wi-Fi</option></select><select id="cs" style="flex:0 0 110px"><option value="10">10 s</option><option value="30" selected>30 s</option><option value="60">60 s</option><option value="120">120 s</option></select></div></div>
+<div class="row"><label for="ci">Δίκτυο</label><div class="inline"><select id="ci"><option value="bcmeth0">LAN</option><option value="wan0">WAN</option><option value="lan1">LAN 2</option><option value="bnw0">Wi-Fi</option><option value="mon0">Tap</option></select><select id="cs" style="flex:0 0 110px"><option value="10">10 s</option><option value="30" selected>30 s</option><option value="60">60 s</option><option value="120">120 s</option></select></div></div>
 <div class="row"><label for="cf">Φίλτρο</label><div><input type="text" id="cf" placeholder="προαιρετικό, π.χ. host 192.168.1.50 ή udp port 53" autocomplete="off" spellcheck="false"></div></div>
 <div class="tools"><button type="button" id="csn">Ζωντανή προβολή</button><button type="button" id="ccp">Σύλληψη για Wireshark</button><button type="button" class="alt hide" id="tdl">Λήψη αρχείου</button><button type="button" class="x hide" id="tstop" style="padding:7px 12px">Στοπ</button></div>
 <div class="msg" id="tmsg"></div><div class="note" id="tst"></div>
 <pre class="out" id="tout">Διάλεξε ένα εργαλείο.</pre>
 <p class="note">Τα εργαλεία τρέχουν πάνω στο router, άρα δείχνουν το δίκτυο όπως το βλέπει εκείνο. Η σύλληψη δεν γράφει την κίνηση του ίδιου του panel και σταματά στα 5000 πακέτα· το αρχείο ανοίγει στο Wireshark και σβήνεται με την επανεκκίνηση.</p></section>
+
+<section class="panel"><h2>Tap · αντίγραφο κίνησης</h2><div class="big" id="mrst">—</div>
+<form id="fmr" style="margin-top:8px"><div class="row"><label>Θύρες που αντιγράφονται</label><div class="inline pb" id="mrb"><label><input type="checkbox" value="1"> 1</label><label><input type="checkbox" value="2"> 2</label><label><input type="checkbox" value="4"> 3</label><label><input type="checkbox" value="8"> 4</label></div></div>
+<div class="row"><label for="mrto">Το αντίγραφο πάει</label><div><select id="mrto"><option value="-1">πουθενά (κλειστό)</option><option value="8">στο router, για σύλληψη από το panel</option><option value="0">στη θύρα 1</option><option value="1">στη θύρα 2</option><option value="2">στη θύρα 3</option><option value="3">στη θύρα 4</option></select></div></div>
+<button type="submit">Εφαρμογή</button><div class="msg" id="mrmsg"></div></form>
+<p class="note"><b>Tap ανάμεσα σε δύο συσκευές:</b> βάλε πρώτα δύο θύρες στο «Θύρες για άλλο router» (π.χ. 1 και 3), σύνδεσε εκεί τις δύο πλευρές της γραμμής, και εδώ τσέκαρε τις ίδιες δύο θύρες. Με «στο router» η σύλληψη γίνεται από τα Εργαλεία, στο δίκτυο «Tap». Με «στη θύρα…» βάζεις εκεί ένα laptop με Wireshark. <b>Παρακολούθηση μίας θύρας:</b> τσέκαρε μόνο αυτήν· θα βλέπεις ό,τι στέλνει και ό,τι λαμβάνει. Χωρίς ρεύμα στο router η γραμμή του tap κόβεται.</p></section>
 
 <section class="panel"><h2>Φίλτρο DNS</h2>
 <div class="big"><span id="nblk">0</span> <span style="font-size:14px;font-weight:500;color:var(--muted)">ονόματα μπλοκαρισμένα</span></div>
@@ -252,7 +258,7 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <footer>ᓚᘏᗢ &nbsp; Speedport · NetBSD &nbsp; ᓚᘏᗢ</footer>
 </div>
 <script>
-var $=function(i){return document.getElementById(i)},prev=null,prevT=0,blocked=[],dirtyD=false,dirtyW=false,dirtyF=false,dirtyM=false,dirtyP=false,dirtyL=false,timer=null;
+var $=function(i){return document.getElementById(i)},prev=null,prevT=0,blocked=[],dirtyD=false,dirtyW=false,dirtyF=false,dirtyM=false,dirtyP=false,dirtyL=false,dirtyR=false,timer=null;
 function set(i,v){var e=$(i),t=String((v===undefined||v===null||v==='')?'—':v);if(e.textContent===t)return;e.textContent=t;
  if(e.classList.contains('big')){e.classList.remove('tick');void e.offsetWidth;e.classList.add('tick')}}
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
@@ -321,7 +327,7 @@ function req(method,url,body,done){var x=new XMLHttpRequest();x.open(method,url)
  x.onload=function(){var r={};try{r=JSON.parse(x.responseText)}catch(e){}done(x.status,r)};
  x.onerror=x.ontimeout=function(){done(0,{})};x.send(body)}
 function form(o){return Object.keys(o).map(function(k){return k+'='+encodeURIComponent(o[k])}).join('&')}
-function why(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='range'?'Το εύρος πρέπει να είναι στο ίδιο δίκτυο με το router και να μην το περιέχει.':r.error==='invalid'?'Κάποια τιμή δεν είναι σωστή.':r.error==='ssid'?'Το όνομα δικτύου θέλει 1 έως 32 λατινικά γράμματα, αριθμούς, κενά ή - _ .':r.error==='psklen'?'Ο κωδικός Wi-Fi θέλει 8 έως 63 χαρακτήρες.':r.error==='pskchars'?'Ο κωδικός Wi-Fi δεν μπορεί να έχει ελληνικά ή ειδικά σύμβολα εκτός πληκτρολογίου.':r.error==='mqtthost'?'Γράψε τη διεύθυνση του broker, π.χ. 192.168.2.10.':r.error==='mqttuser'?'Ο χρήστης θέλει μόνο λατινικά γράμματα, αριθμούς και - _ . @':r.error==='mqttpass'?'Ο κωδικός του broker θέλει έως 128 χαρακτήρες πληκτρολογίου.':r.error==='upssid'?'Το όνομα του άλλου δικτύου θέλει 1 έως 32 λατινικούς χαρακτήρες.':r.error==='uppsk'?'Γράψε και τον κωδικό του δικτύου που θα συνδεθεί.':r.error==='noup'?'Γράψε πρώτα το δίκτυο και τον κωδικό του.':r.error==='lan1ports'?'Αυτές οι θύρες δεν γίνονται: όχι τη θύρα WAN ούτε θύρα που έχεις δώσει σε άλλο router.':r.error==='passports'?'Θέλει τουλάχιστον δύο θύρες και όχι τη θύρα WAN.':r.error==='nopsk'?'Όρισε πρώτα κωδικό Wi-Fi· το panel δεν ανοίγει δίκτυο χωρίς κωδικό.':r.error==='length'?'Ο κωδικός θέλει 6 έως 64 χαρακτήρες.':r.error==='chars'?'Ο κωδικός δεν μπορεί να έχει κενά ή ελληνικά.':r.error==='name'?'Αυτό δεν μοιάζει με όνομα: '+r.name:'Δεν έγινε ('+(r.error||st)+').'}
+function why(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='range'?'Το εύρος πρέπει να είναι στο ίδιο δίκτυο με το router και να μην το περιέχει.':r.error==='invalid'?'Κάποια τιμή δεν είναι σωστή.':r.error==='ssid'?'Το όνομα δικτύου θέλει 1 έως 32 λατινικά γράμματα, αριθμούς, κενά ή - _ .':r.error==='psklen'?'Ο κωδικός Wi-Fi θέλει 8 έως 63 χαρακτήρες.':r.error==='pskchars'?'Ο κωδικός Wi-Fi δεν μπορεί να έχει ελληνικά ή ειδικά σύμβολα εκτός πληκτρολογίου.':r.error==='mqtthost'?'Γράψε τη διεύθυνση του broker, π.χ. 192.168.2.10.':r.error==='mqttuser'?'Ο χρήστης θέλει μόνο λατινικά γράμματα, αριθμούς και - _ . @':r.error==='mqttpass'?'Ο κωδικός του broker θέλει έως 128 χαρακτήρες πληκτρολογίου.':r.error==='upssid'?'Το όνομα του άλλου δικτύου θέλει 1 έως 32 λατινικούς χαρακτήρες.':r.error==='uppsk'?'Γράψε και τον κωδικό του δικτύου που θα συνδεθεί.':r.error==='noup'?'Γράψε πρώτα το δίκτυο και τον κωδικό του.':r.error==='lan1ports'?'Αυτές οι θύρες δεν γίνονται: όχι τη θύρα WAN ούτε θύρα που έχεις δώσει σε άλλο router.':r.error==='mirror'?'Διάλεξε τουλάχιστον μία θύρα, και το αντίγραφο να μην πηγαίνει σε θύρα που αντιγράφεται.':r.error==='passports'?'Θέλει τουλάχιστον δύο θύρες και όχι τη θύρα WAN.':r.error==='nopsk'?'Όρισε πρώτα κωδικό Wi-Fi· το panel δεν ανοίγει δίκτυο χωρίς κωδικό.':r.error==='length'?'Ο κωδικός θέλει 6 έως 64 χαρακτήρες.':r.error==='chars'?'Ο κωδικός δεν μπορεί να έχει κενά ή ελληνικά.':r.error==='name'?'Αυτό δεν μοιάζει με όνομα: '+r.name:'Δεν έγινε ('+(r.error||st)+').'}
 function fail(){$('dot').className='dot bad';set('state','χωρίς απάντηση');mood('sleep','Νιάου;','Το router δεν απαντάει.')}
 function poll(){req('GET','/api/status',null,function(st,s){
  if(st===0)return fail();
@@ -362,6 +368,9 @@ function render(s){
  var w2=s.wan2||{},l1=s.lan1_ports||0;
  set('l1st',!l1?'Κλειστό: όλες οι θύρες από το ίδιο internet':c.WIFI_MODE!=='client'||c.WIFI_ON!=='yes'?'Περιμένει: βάλε το Wi-Fi να παίρνει internet από άλλο δίκτυο':w2.state==='up'?'Ενεργό: το Wi-Fi δίνει '+(w2.ip||''):'Το Wi-Fi δεν έχει συνδεθεί ακόμα');
  if(!dirtyL)[].forEach.call($('l1b').querySelectorAll('input'),function(x){x.checked=!!(l1&+x.value);x.disabled=(1<<s.wan_port)===+x.value||!!((s.pass_ports||0)&+x.value)});
+ var mt=s.mirror_to===undefined?-1:s.mirror_to,mp=s.mirror_ports||0,pn=[];for(var k=0;k<4;k++)if(mp>>k&1)pn.push(k+1);
+ set('mrst',mt<0||!mp?'Κλειστό':'Θύρ'+(pn.length>1?'ες ':'α ')+pn.join(', ')+' → '+(mt===8?'router':'θύρα '+(mt+1)));
+ if(!dirtyR){[].forEach.call($('mrb').querySelectorAll('input'),function(x){x.checked=!!(mp&+x.value)});$('mrto').value=String(mt)}
  if(!dirtyP)[].forEach.call($('ppb').querySelectorAll('input'),function(x){x.checked=!!((s.pass_ports||0)&+x.value);x.disabled=(1<<s.wan_port)===+x.value});
  var cl=c.WIFI_MODE==='client',wl=ifs.bnw0||{};
  set('wfst',c.WIFI_ON!=='yes'?'Κλειστό':cl?(w.clash==='fatal'?'Ίδια διεύθυνση με το άλλο router':wl.link&&wl.ip?'Συνδεδεμένο στο '+(s.wifi_upssid||'δίκτυο'):wl.link?'Συνδέθηκε, περιμένει διεύθυνση':'Ψάχνει το '+(s.wifi_upssid||'δίκτυο')+'…'):s.wifi_up?'Εκπέμπει με WPA2':'Ενεργό');
@@ -424,6 +433,10 @@ $('fl1').addEventListener('submit',function(e){e.preventDefault();var m=0;
  [].forEach.call($('l1b').querySelectorAll('input'),function(x){if(x.checked)m|=+x.value});
  if(m&&!confirm('Οι θύρες που διάλεξες θα πάρουν νέες διευθύνσεις (192.168.3.x) και internet από το Wi-Fi. Το panel μένει στο http://192.168.1.1/. Συνέχεια;'))return;
  req('POST','/api/lan1',form({mask:m}),function(st,r){if(st===200){dirtyL=false;msg('l1msg',true,'Έγινε. Βγάλε και ξαναβάλε το καλώδιο στις συσκευές για να πάρουν νέα διεύθυνση.');setTimeout(poll,4000)}else msg('l1msg',false,why(st,r))})});
+['change','click'].forEach(function(e){$('fmr').addEventListener(e,function(){dirtyR=true})});
+$('fmr').addEventListener('submit',function(e){e.preventDefault();var m=0,to=+$('mrto').value;
+ [].forEach.call($('mrb').querySelectorAll('input'),function(x){if(x.checked)m|=+x.value});
+ req('POST','/api/mirror',form({mask:to<0?0:m,to:to}),function(st,r){if(st===200){dirtyR=false;msg('mrmsg',true,to<0?'Έκλεισε.':to===8?'Έγινε. Κάνε σύλληψη από τα Εργαλεία'+((lastS&&(lastS.pass_ports||0)&m)?', δίκτυο «Tap».':', στο δίκτυο της θύρας.'):'Έγινε. Σύνδεσε το laptop με Wireshark στη θύρα '+(to+1)+'.');poll()}else msg('mrmsg',false,why(st,r))})});
 ['change','click'].forEach(function(e){$('fpp').addEventListener(e,function(){dirtyP=true})});
 $('fpp').addEventListener('submit',function(e){e.preventDefault();var m=0,n=0;
  [].forEach.call($('ppb').querySelectorAll('input'),function(x){if(x.checked){m|=+x.value;n++}});

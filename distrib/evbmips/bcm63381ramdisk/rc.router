@@ -247,6 +247,11 @@ sysctl -w hw.bcmeth0.wan_port=$WAN_PORT >/dev/null
 # LAN ports that belong to another router (see the dashboard)
 [ "${PASS_PORTS:-0}" != 0 ] && \
     sysctl -w hw.bcmeth0.pass_ports=$PASS_PORTS >/dev/null
+if [ "${MIRROR_TO:--1}" != -1 ] && [ "${MIRROR_PORTS:-0}" != 0 ]; then
+	sysctl -w hw.bcmeth0.mirror_ports=$MIRROR_PORTS \
+	    hw.bcmeth0.mirror_to=$MIRROR_TO >/dev/null
+	[ "$MIRROR_TO" = 8 ] && ifconfig mon0 up
+fi
 sysctl -w net.inet.ip.forwarding=1 >/dev/null
 
 # WAN: address, gateway and DNS servers by DHCP (see /etc/dhcpcd-hook)

@@ -443,6 +443,12 @@ status_ports(struct buf *b)
 	len = sizeof(wan);
 	if (sysctlbyname("hw.bcmeth0.pass_ports", &wan, &len, NULL, 0) == 0)
 		bprintf(b, "\"pass_ports\":%d,", wan);
+	len = sizeof(wan);
+	if (sysctlbyname("hw.bcmeth0.mirror_ports", &wan, &len, NULL, 0) == 0)
+		bprintf(b, "\"mirror_ports\":%d,", wan);
+	len = sizeof(wan);
+	if (sysctlbyname("hw.bcmeth0.mirror_to", &wan, &len, NULL, 0) == 0)
+		bprintf(b, "\"mirror_to\":%d,", wan);
 }
 
 static void
@@ -958,6 +964,50 @@ api_lan1(int fd, struct kv *f)
  * for a second router and the machines that use it.  The driver refuses
  * a single port and the WAN port.
  */
+/*
+ * Port mirroring (tap): the traffic of the ports in the mask is copied
+ * to a port (0-3), to the router itself (8) or nowhere (-1).
+ */
+static void
+api_mirror(int fd, struct kv *f)
+{
+	struct kv conf = { 0 };
+	long mask, to;
+	int m, t, off = -1;
+	char s[8];
+
+	if (!num(kv_get(f, "mask"), 0, 15, &mask) ||
+	    !num(kv_get(f, "to"), -1, 8, &to) || (to > 3 && to != 8) ||
+	    (to >= 0 && to <= 3 && (mask & (1L << to)) != 0) ||
+	    (to != -1 && mask == 0)) {
+		reply_err(fd, 400, "mirror");
+		return;
+	}
+	m = to == -1 ? 0 : (int)mask;
+	t = (int)to;
+	/* off first, so that no half-set combination is ever active */
+	if (sysctlbyname("hw.bcmeth0.mirror_to", NULL, NULL, &off,
+	    sizeof(off)) < 0 ||
+	    sysctlbyname("hw.bcmeth0.mirror_ports", NULL, NULL, &m,
+	    sizeof(m)) < 0 ||
+	    sysctlbyname("hw.bcmeth0.mirror_to", NULL, NULL, &t,
+	    sizeof(t)) < 0) {
+		reply_err(fd, errno == EINVAL ? 400 : 500,
+		    errno == EINVAL ? "mirror" : "sysctl");
+		return;
+	}
+	kv_load(&conf, conffile);
+	snprintf(s, sizeof(s), "%d", m);
+	kv_set(&conf, "MIRROR_PORTS", s);
+	snprintf(s, sizeof(s), "%d", t);
+	kv_set(&conf, "MIRROR_TO", s);
+	conf_save(&conf);
+	kv_free(&conf);
+	if (t == 8)
+		(void)system("/sbin/ifconfig mon0 up");
+	reply_json(fd, 200, "{\"saved\":true}");
+}
+
 static void
 api_passports(int fd, struct kv *f)
 {
@@ -2101,6 +2151,8 @@ handle(int fd)
 		api_lan1(fd, &form);
 	else if (strcmp(r.path, "/api/passports") == 0)
 		api_passports(fd, &form);
+	else if (strcmp(r.path, "/api/mirror") == 0)
+		api_mirror(fd, &form);
 	else if (strcmp(r.path, "/api/wifi") == 0)
 		api_wifi(fd, &form);
 	else if (strcmp(r.path, "/api/mqtt") == 0)

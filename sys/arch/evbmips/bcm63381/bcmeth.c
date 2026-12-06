@@ -133,10 +133,17 @@ struct bcmeth_desc {
 #define	IF_LAN		0
 #define	IF_WAN		1
 #define	IF_LAN1		2
-#define	NIF		3
+#define	IF_MON		3	/* mon0: copies of the pass-through traffic */
+#define	NIF		4
 #define	SW_PVLAN(p)	(2 * (p))	/* page 0x31: ports p may send to */
 #define	SW_PVLAN_PAGE	0x31
 #define	IMP_PORT	8
+/* management page: port mirroring */
+#define	SW_MGMT_PAGE	0x02
+#define	SW_MIR_CAPTURE	0x10	/* 16 bit: enable, capture port */
+#define	 MIR_ENABLE	0x8000
+#define	SW_MIR_INGRESS	0x12	/* 16 bit: mask of ports, frames received */
+#define	SW_MIR_EGRESS	0x1c	/* 16 bit: mask of ports, frames sent */
 
 struct bcmeth_softc;
 
@@ -168,6 +175,8 @@ struct bcmeth_softc {
 	int			sc_wanport;		/* -1: none */
 	u_int			sc_pass;		/* ports not ours */
 	u_int			sc_lan1;		/* ports of lan1 */
+	u_int			sc_mirror;		/* ports that are copied */
+	int			sc_mirror_to;		/* to this port; -1: off */
 	uint8_t			sc_link[NPORTS];
 	uint64_t		sc_rxport[16];		/* frames per port */
 	struct {
@@ -347,10 +356,76 @@ bcmeth_portif(struct bcmeth_softc *sc, int p)
 	return IF_LAN;
 }
 
+/*
+ * Mirroring.  The ports in sc_mirror are copied to the port sc_mirror_to:
+ * a LAN port for a computer with Wireshark, or the CPU port.  At the CPU
+ * the copies of pass-through ports come out of mon0, those of other
+ * ports show up on their own interface (in promiscuous mode).
+ *
+ * Pass-through ports are copied on reception only: with both ports of
+ * a pair in the mask that is every frame of the line, once.  Other ports
+ * are copied in both directions.
+ */
+static void
+bcmeth_mirror_setup(struct bcmeth_softc *sc)
+{
+	if (sc->sc_mirror_to < 0 || sc->sc_mirror == 0) {
+		SW16(SW_MGMT_PAGE, SW_MIR_CAPTURE) = 0;
+		SW16(SW_MGMT_PAGE, SW_MIR_INGRESS) = 0;
+		SW16(SW_MGMT_PAGE, SW_MIR_EGRESS) = 0;
+		return;
+	}
+	SW16(SW_MGMT_PAGE, SW_MIR_INGRESS) = sc->sc_mirror;
+	SW16(SW_MGMT_PAGE, SW_MIR_EGRESS) = sc->sc_mirror & ~sc->sc_pass;
+	SW16(SW_MGMT_PAGE, SW_MIR_CAPTURE) = MIR_ENABLE | sc->sc_mirror_to;
+}
+
+static int
+bcmeth_sysctl_mirror(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bcmeth_softc * const sc = node.sysctl_data;
+	int v = (int)sc->sc_mirror, error, s;
+
+	node.sysctl_data = &v;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	if (v < 0 || v >= (1 << NPORTS))
+		return EINVAL;
+	s = splnet();
+	sc->sc_mirror = (u_int)v;
+	bcmeth_mirror_setup(sc);
+	splx(s);
+	return 0;
+}
+
+static int
+bcmeth_sysctl_mirror_to(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bcmeth_softc * const sc = node.sysctl_data;
+	int v = sc->sc_mirror_to, error, s;
+
+	node.sysctl_data = &v;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	if (v != -1 && v != IMP_PORT && (v < 0 || v >= NPORTS))
+		return EINVAL;
+	s = splnet();
+	sc->sc_mirror_to = v;
+	bcmeth_mirror_setup(sc);
+	splx(s);
+	aprint_normal_dev(sc->sc_dev, "mirror of ports 0x%x to port %d\n",
+	    sc->sc_mirror, v);
+	return 0;
+}
+
 static const char *
 bcmeth_portname(struct bcmeth_softc *sc, int p)
 {
-	static const char * const names[] = { "LAN", "wan0", "lan1" };
+	static const char * const names[] = { "LAN", "wan0", "lan1", "mon0" };
 	int i = bcmeth_portif(sc, p);
 
 	return i < 0 ? "pass" : names[i];
@@ -516,6 +591,8 @@ bcmeth_attach(device_t parent, device_t self, void *aux)
 	    { 0x02, 0x63, 0x38, 0x10, 0x00, 0x01 };
 	static const uint8_t wanaddr[ETHER_ADDR_LEN] =
 	    { 0x02, 0x63, 0x38, 0x10, 0x00, 0x02 };
+	static const uint8_t monaddr[ETHER_ADDR_LEN] =
+	    { 0x02, 0x63, 0x38, 0x10, 0x00, 0x04 };
 	static const uint8_t lan1addr[ETHER_ADDR_LEN] =
 	    { 0x02, 0x63, 0x38, 0x10, 0x00, 0x03 };
 	const size_t dsize = (NRXDESC + NTXDESC) * sizeof(struct bcmeth_desc);
@@ -566,6 +643,8 @@ bcmeth_attach(device_t parent, device_t self, void *aux)
 	bcmeth_robosw_init(sc);
 	bcmeth_switch_init(sc);
 	bcmeth_vlan_setup(sc);
+	sc->sc_mirror_to = -1;
+	bcmeth_mirror_setup(sc);
 	aprint_normal_dev(self, "PHYs at MDIO %d..%d, LAN %s, WAN port %d\n",
 	    sc->sc_phybase, sc->sc_phybase + NPORTS - 1,
 	    device_xname(self), sc->sc_wanport);
@@ -576,6 +655,7 @@ bcmeth_attach(device_t parent, device_t self, void *aux)
 	bcmeth_attach_if(sc, IF_LAN, device_xname(self), lanaddr);
 	bcmeth_attach_if(sc, IF_WAN, "wan0", wanaddr);
 	bcmeth_attach_if(sc, IF_LAN1, "lan1", lan1addr);
+	bcmeth_attach_if(sc, IF_MON, "mon0", monaddr);
 
 	if (sysctl_createv(&sc->sc_sysctllog, 0, NULL, &node, 0,
 	    CTLTYPE_NODE, device_xname(self), NULL, NULL, 0, NULL, 0,
@@ -594,6 +674,16 @@ bcmeth_attach(device_t parent, device_t self, void *aux)
 		    CTLFLAG_READWRITE, CTLTYPE_INT, "pass_ports",
 		    SYSCTL_DESCR("mask of ports switched only among themselves"),
 		    bcmeth_sysctl_pass, 0, (void *)sc, 0,
+		    CTL_CREATE, CTL_EOL),
+		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
+		    CTLFLAG_READWRITE, CTLTYPE_INT, "mirror_ports",
+		    SYSCTL_DESCR("mask of ports whose traffic is copied"),
+		    bcmeth_sysctl_mirror, 0, (void *)sc, 0,
+		    CTL_CREATE, CTL_EOL),
+		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
+		    CTLFLAG_READWRITE, CTLTYPE_INT, "mirror_to",
+		    SYSCTL_DESCR("port that gets the copies (8: mon0, -1: off)"),
+		    bcmeth_sysctl_mirror_to, 0, (void *)sc, 0,
 		    CTL_CREATE, CTL_EOL),
 		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
 		    CTLFLAG_READONLY, CTLTYPE_STRING, "ports",
@@ -796,8 +886,14 @@ bcmeth_rxeof(struct bcmeth_softc *sc)
 		sc->sc_rxhist[sc->sc_rxhidx].ctl = ctl;
 		memcpy(sc->sc_rxhist[sc->sc_rxhidx].b, RXBUF(sc, idx) + 6, 14);
 		sc->sc_rxhidx = (sc->sc_rxhidx + 1) % __arraycount(sc->sc_rxhist);
-		if (port >= NPORTS || (i = bcmeth_portif(sc, (int)port)) < 0)
+		if (port >= NPORTS)
 			goto next;
+		if ((i = bcmeth_portif(sc, (int)port)) < 0) {
+			/* a mirrored pass-through frame, or nothing of ours */
+			if (sc->sc_mirror_to != IMP_PORT)
+				goto next;
+			i = IF_MON;
+		}
 		ifp = IFP(sc, i);
 
 		if ((ifp->if_flags & IFF_RUNNING) == 0)
@@ -826,6 +922,16 @@ bcmeth_rxeof(struct bcmeth_softc *sc)
 		memcpy(mtod(m, void *), RXBUF(sc, idx), len);
 		m->m_len = m->m_pkthdr.len = len;
 		m_set_rcvif(m, ifp);
+		/*
+		 * mon0 is for bpf only, and so are frames for somebody
+		 * else (mirror copies, flooded unicast): ether_input() drops
+		 * frames marked like this after bpf has seen them.  Without
+		 * the mark it would take them for ours and forward them.
+		 */
+		if (i == IF_MON || ((mtod(m, uint8_t *)[0] & 1) == 0 &&
+		    memcmp(mtod(m, void *), CLLADDR(ifp->if_sadl),
+		    ETHER_ADDR_LEN) != 0))
+			m->m_flags |= M_PROMISC;
 		if_percpuq_enqueue(ifp->if_percpuq, m);
 next:
 		bus_dmamap_sync(sc->sc_dmat, sc->sc_dmap, RXOFF(idx), BUFSZ,
