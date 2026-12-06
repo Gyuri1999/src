@@ -9,7 +9,8 @@
  *	POST /api/key		set the panel password (first time: no key needed)
  *	POST /api/dhcp		on, first, last, lease
  *	POST /api/wanport	port (-1..3)
- *	POST /api/wifi		on, ssid, chan, psk (empty: keep the stored one)
+ *	POST /api/wifi		on, ssid, chan, psk (empty: keep the stored one),
+ *				mode (ap, client), upssid, uppsk: the network to join
  *	POST /api/mqtt		on, host, port, user, pass (empty: keep the stored one)
  *	POST /api/block		list (one name per line)
  *	POST /api/reboot
@@ -68,6 +69,8 @@ static const char *conffile = "/etc/router.conf";
 static const char *keyfile = "/etc/spwebd.key";
 static const char *pskfile = "/etc/wifi.psk";
 static const char *mqttpass = "/etc/mqtt.pass";
+static const char *upconf = "/etc/wpa_up.conf";	/* for wpa_supplicant */
+static const char *upssidfile = "/etc/wifi_up.ssid";
 #define MQTTSTATE	"/tmp/spmqtt.state"
 static const char *pagefile = "/etc/spwebd.html";
 static char myname[MAXHOSTNAMELEN];
@@ -452,9 +455,21 @@ status_file_kv(struct buf *b, const char *name, const char *path)
 static void
 status_wifi(struct buf *b)
 {
-	bprintf(b, "\"wifi_psk\":%s,\"wifi_up\":%s,",
+	char *up = readfile(upssidfile, 64), *ul = readfile("/tmp/uplink", 32);
+
+	if (up != NULL)
+		up[strcspn(up, "\n")] = '\0';
+	if (ul != NULL)
+		ul[strcspn(ul, "\n")] = '\0';
+	bprintf(b, "\"wifi_psk\":%s,\"wifi_up\":%s,\"wifi_client\":%s,",
 	    access(pskfile, F_OK) == 0 ? "true" : "false",
-	    access("/var/run/hostapd.pid", F_OK) == 0 ? "true" : "false");
+	    access("/var/run/hostapd.pid", F_OK) == 0 ? "true" : "false",
+	    access("/var/run/wpa_supplicant.pid", F_OK) == 0 ? "true" : "false");
+	/* the network to join (never its passphrase), the Internet interface */
+	bkv(b, "wifi_upssid", up != NULL && access(upconf, F_OK) == 0 ? up : "");
+	bkv(b, "uplink", ul != NULL && *ul != '\0' ? ul : "wan0");
+	free(up);
+	free(ul);
 }
 
 /* what spmqtt said last, and whether a broker password is stored */
@@ -820,21 +835,69 @@ api_wanport(int fd, struct kv *f)
  * (mode 600) and is never sent back; printable ASCII, 8 to 63 characters
  * as WPA2 wants.  The panel does not start an open network.
  */
+/*
+ * The network to join as a client: one wpa_supplicant network block.
+ * The name goes in as hex, so nothing in it can break out of the file;
+ * a quoted passphrase ends at the last quote of its line.
+ */
+static bool
+upconf_save(const char *ssid, const char *psk)
+{
+	struct buf b = { NULL, 0, 0 }, n = { NULL, 0, 0 };
+	bool ok;
+
+	bprintf(&b, "network={\n\tssid=");
+	for (const char *p = ssid; *p; p++)
+		bprintf(&b, "%02x", (u_char)*p);
+	bprintf(&b, "\n\tscan_ssid=1\n\tkey_mgmt=WPA-PSK\n\tproto=RSN\n"
+	    "\tpsk=\"%s\"\n}\n", psk);
+	bprintf(&n, "%s\n", ssid);
+	ok = b.p != NULL && n.p != NULL && writefile(upconf, b.p, 0600) &&
+	    writefile(upssidfile, n.p, 0644);
+	free(b.p);
+	free(n.p);
+	return ok;
+}
+
+static bool
+printable(const char *s, size_t min, size_t max)
+{
+	size_t l = strlen(s);
+
+	if (l < min || l > max)
+		return false;
+	for (; *s; s++)
+		if ((u_char)*s < 0x20 || (u_char)*s > 0x7e)
+			return false;
+	return true;
+}
+
 static void
 api_wifi(int fd, struct kv *f)
 {
 	struct kv conf = { 0 };
 	const char *on = kv_get(f, "on"), *ssid = kv_get(f, "ssid");
 	const char *psk = kv_get(f, "psk"), *p;
+	const char *mode = kv_get(f, "mode"), *upssid = kv_get(f, "upssid");
+	const char *uppsk = kv_get(f, "uppsk");
+	bool client;
 	char s[8];
 	size_t l;
 	long chan;
 
 	/* what the page asked for, without the values that are secret */
-	fprintf(stderr, "wifi: on=%s psk=%s\n",
+	if (mode == NULL)
+		mode = "ap";
+	client = strcmp(mode, "client") == 0;
+	fprintf(stderr, "wifi: on=%s mode=%s psk=%s uppsk=%s\n",
 	    on == NULL ? "-" : strcmp(on, "yes") == 0 ? "yes" :
-	    strcmp(on, "no") == 0 ? "no" : "?",
-	    psk != NULL && *psk != '\0' ? "given" : "none");
+	    strcmp(on, "no") == 0 ? "no" : "?", client ? "client" : "ap",
+	    psk != NULL && *psk != '\0' ? "given" : "none",
+	    uppsk != NULL && *uppsk != '\0' ? "given" : "none");
+	if (!client && strcmp(mode, "ap") != 0) {
+		reply_err(fd, 400, "invalid");
+		return;
+	}
 
 	if (on == NULL || (strcmp(on, "yes") != 0 && strcmp(on, "no") != 0) ||
 	    ssid == NULL || !num(kv_get(f, "chan"), 1, 11, &chan)) {
@@ -870,12 +933,46 @@ api_wifi(int fd, struct kv *f)
 			return;
 		}
 		free(b.p);
-	} else if (strcmp(on, "yes") == 0 && access(pskfile, F_OK) != 0) {
+	} else if (!client && strcmp(on, "yes") == 0 &&
+	    access(pskfile, F_OK) != 0) {
 		reply_err(fd, 400, "nopsk");
+		return;
+	}
+	/* the network to join: a new name needs its passphrase again */
+	if (upssid != NULL && *upssid != '\0') {
+		char *old = readfile(upssidfile, 64);
+		bool same;
+
+		if (old != NULL)
+			old[strcspn(old, "\n")] = '\0';
+		same = old != NULL && strcmp(old, upssid) == 0 &&
+		    access(upconf, F_OK) == 0;
+		free(old);
+		if (!printable(upssid, 1, 32)) {
+			reply_err(fd, 400, "upssid");
+			return;
+		}
+		if (uppsk != NULL && *uppsk != '\0') {
+			if (!printable(uppsk, 8, 63)) {
+				reply_err(fd, 400, "psklen");
+				return;
+			}
+			if (!upconf_save(upssid, uppsk)) {
+				reply_err(fd, 500, "save");
+				return;
+			}
+		} else if (!same) {
+			reply_err(fd, 400, "uppsk");
+			return;
+		}
+	}
+	if (client && strcmp(on, "yes") == 0 && access(upconf, F_OK) != 0) {
+		reply_err(fd, 400, "noup");
 		return;
 	}
 	kv_load(&conf, conffile);
 	kv_set(&conf, "WIFI_ON", on);
+	kv_set(&conf, "WIFI_MODE", client ? "client" : "ap");
 	kv_set(&conf, "WIFI_SSID", ssid);
 	snprintf(s, sizeof(s), "%ld", chan);
 	kv_set(&conf, "WIFI_CHAN", s);

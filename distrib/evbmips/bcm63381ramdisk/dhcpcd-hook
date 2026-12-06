@@ -12,8 +12,33 @@ BOUND|RENEW|REBIND|REBOOT|STATIC)
 		echo "nameserver $ns" >> /etc/resolv.conf.new
 	done
 	mv /etc/resolv.conf.new /etc/resolv.conf
-	npfctl reload /etc/npf.conf
+	# rc.router writes /tmp/npf.conf when the Internet comes over Wi-Fi
+	if [ -f /tmp/npf.conf ]; then
+		npfctl reload /tmp/npf.conf
+	else
+		npfctl reload /etc/npf.conf
+	fi
+	# The network joined over Wi-Fi may use the same addresses as the LAN
+	# (192.168.1.x is common).  Its /24 route then hides the LAN; two /25
+	# routes on the LAN side win over it, and only the gateway is reached
+	# on the Wi-Fi side.  If the gateway has the router's own address
+	# there is no way out: the dashboard says so.
+	clash=no
+	. /etc/router.conf
+	lan=${LAN_IP%.*}
+	if [ "$interface" != wan0 ] && [ "${new_ip_address%.*}" = "$lan" ]; then
+		if [ "$new_routers" = "$LAN_IP" ]; then
+			clash=fatal
+		else
+			clash=yes
+			route delete -net $lan.0/25 >/dev/null 2>&1
+			route delete -net $lan.128/25 >/dev/null 2>&1
+			route add -net $lan.0/25 -iface $LAN_IP >/dev/null
+			route add -net $lan.128/25 -iface $LAN_IP >/dev/null
+		fi
+	fi
 	cat > /tmp/wan.state <<EOT
+clash=$clash
 state=up
 reason=$reason
 ip=$new_ip_address

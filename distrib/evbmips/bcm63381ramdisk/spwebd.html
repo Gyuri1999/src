@@ -152,9 +152,13 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 
 <section class="panel"><h2>Wi-Fi</h2><div class="big" id="wfst">—</div>
 <form id="fwf" style="margin-top:10px"><div class="row"><label for="wfon">Ενεργό</label><div><input type="checkbox" id="wfon"></div></div>
-<div class="row"><label for="wfssid">Όνομα δικτύου</label><input type="text" id="wfssid" maxlength="32" autocomplete="off" spellcheck="false"></div>
+<div class="row"><label for="wfmode">Λειτουργία</label><select id="wfmode"><option value="ap">Δίνει Wi-Fi (access point)</option><option value="client">Παίρνει internet από άλλο Wi-Fi</option></select></div>
+<div id="wfap"><div class="row"><label for="wfssid">Όνομα δικτύου</label><input type="text" id="wfssid" maxlength="32" autocomplete="off" spellcheck="false"></div>
 <div class="row"><label for="wfchan">Κανάλι</label><select id="wfchan"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option></select></div>
-<div class="row"><label for="wfpsk">Κωδικός WPA2</label><input type="password" id="wfpsk" maxlength="63" autocomplete="new-password" placeholder="8 έως 63 χαρακτήρες"></div>
+<div class="row"><label for="wfpsk">Κωδικός WPA2</label><input type="password" id="wfpsk" maxlength="63" autocomplete="new-password" placeholder="8 έως 63 χαρακτήρες"></div></div>
+<div id="wfcl" class="hide"><div class="row"><label for="wfup">Δίκτυο που θα συνδεθεί</label><input type="text" id="wfup" maxlength="32" autocomplete="off" spellcheck="false"></div>
+<div class="row"><label for="wfuppsk">Κωδικός του δικτύου</label><input type="password" id="wfuppsk" maxlength="63" autocomplete="new-password"></div>
+<p class="note">Το router μπαίνει ως συσκευή στο άλλο δίκτυο (WPA2) και δίνει internet από τις θύρες LAN. Όσο είναι έτσι δεν εκπέμπει δικό του Wi-Fi και η θύρα WAN δεν χρησιμοποιείται.</p></div>
 <button type="submit">Αποθήκευση</button><div class="msg" id="wfmsg"></div></form></section>
 
 <section class="panel"><h2>Home Assistant (MQTT)</h2><div class="big" id="mqst">—</div>
@@ -211,7 +215,7 @@ function req(method,url,body,done){var x=new XMLHttpRequest();x.open(method,url)
  x.onload=function(){var r={};try{r=JSON.parse(x.responseText)}catch(e){}done(x.status,r)};
  x.onerror=x.ontimeout=function(){done(0,{})};x.send(body)}
 function form(o){return Object.keys(o).map(function(k){return k+'='+encodeURIComponent(o[k])}).join('&')}
-function why(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='range'?'Το εύρος πρέπει να είναι στο ίδιο δίκτυο με το router και να μην το περιέχει.':r.error==='invalid'?'Κάποια τιμή δεν είναι σωστή.':r.error==='ssid'?'Το όνομα δικτύου θέλει 1 έως 32 λατινικά γράμματα, αριθμούς, κενά ή - _ .':r.error==='psklen'?'Ο κωδικός Wi-Fi θέλει 8 έως 63 χαρακτήρες.':r.error==='pskchars'?'Ο κωδικός Wi-Fi δεν μπορεί να έχει ελληνικά ή ειδικά σύμβολα εκτός πληκτρολογίου.':r.error==='mqtthost'?'Γράψε τη διεύθυνση του broker, π.χ. 192.168.2.10.':r.error==='mqttuser'?'Ο χρήστης θέλει μόνο λατινικά γράμματα, αριθμούς και - _ . @':r.error==='mqttpass'?'Ο κωδικός του broker θέλει έως 128 χαρακτήρες πληκτρολογίου.':r.error==='nopsk'?'Όρισε πρώτα κωδικό Wi-Fi· το panel δεν ανοίγει δίκτυο χωρίς κωδικό.':r.error==='length'?'Ο κωδικός θέλει 6 έως 64 χαρακτήρες.':r.error==='chars'?'Ο κωδικός δεν μπορεί να έχει κενά ή ελληνικά.':r.error==='name'?'Αυτό δεν μοιάζει με όνομα: '+r.name:'Δεν έγινε ('+(r.error||st)+').'}
+function why(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='range'?'Το εύρος πρέπει να είναι στο ίδιο δίκτυο με το router και να μην το περιέχει.':r.error==='invalid'?'Κάποια τιμή δεν είναι σωστή.':r.error==='ssid'?'Το όνομα δικτύου θέλει 1 έως 32 λατινικά γράμματα, αριθμούς, κενά ή - _ .':r.error==='psklen'?'Ο κωδικός Wi-Fi θέλει 8 έως 63 χαρακτήρες.':r.error==='pskchars'?'Ο κωδικός Wi-Fi δεν μπορεί να έχει ελληνικά ή ειδικά σύμβολα εκτός πληκτρολογίου.':r.error==='mqtthost'?'Γράψε τη διεύθυνση του broker, π.χ. 192.168.2.10.':r.error==='mqttuser'?'Ο χρήστης θέλει μόνο λατινικά γράμματα, αριθμούς και - _ . @':r.error==='mqttpass'?'Ο κωδικός του broker θέλει έως 128 χαρακτήρες πληκτρολογίου.':r.error==='upssid'?'Το όνομα του άλλου δικτύου θέλει 1 έως 32 λατινικούς χαρακτήρες.':r.error==='uppsk'?'Γράψε και τον κωδικό του δικτύου που θα συνδεθεί.':r.error==='noup'?'Γράψε πρώτα το δίκτυο και τον κωδικό του.':r.error==='nopsk'?'Όρισε πρώτα κωδικό Wi-Fi· το panel δεν ανοίγει δίκτυο χωρίς κωδικό.':r.error==='length'?'Ο κωδικός θέλει 6 έως 64 χαρακτήρες.':r.error==='chars'?'Ο κωδικός δεν μπορεί να έχει κενά ή ελληνικά.':r.error==='name'?'Αυτό δεν μοιάζει με όνομα: '+r.name:'Δεν έγινε ('+(r.error||st)+').'}
 function fail(){$('dot').className='dot bad';set('state','χωρίς απάντηση');mood('sleep','Νιάου;','Το router δεν απαντάει.')}
 function poll(){req('GET','/api/status',null,function(st,s){
  if(st===0)return fail();
@@ -221,7 +225,7 @@ function poll(){req('GET','/api/status',null,function(st,s){
  if(s.setup){show('main',false);show('login',false);show('setup',true);set('state','πρώτη φορά');mood('happy','Γεια σου!','Όρισε κωδικό για το panel.');return}
  show('setup',false);show('login',false);show('main',true);set('state','συνδεδεμένο');render(s)})}
 function render(s){
- var sy=s.system||{},w=s.wan||{},c=s.conf||{},ifs=s.ifs||{},lan=ifs.bcmeth0||{},wi=ifs.wan0||{};
+ var sy=s.system||{},w=s.wan||{},c=s.conf||{},ifs=s.ifs||{},lan=ifs.bcmeth0||{},wi=ifs[s.uplink||'wan0']||{};
  var wup=w.state==='up'&&wi.ip;
  set('wip',wup?wi.ip:'Χωρίς σύνδεση');$('wip').style.color=wup?'':'var(--bad)';
  set('wport',s.wan_port>=0?'Θύρα '+(s.wan_port+1)+(s.wan_port==3?' (STB)':''):'καμία');
@@ -238,7 +242,7 @@ function render(s){
   d.appendChild(el('span','',on?pl[i].replace(/F$/,' Mbit/s').replace(/H$/,' Mbit/s half'):'χωρίς καλώδιο'));
   d.appendChild(el('br'));d.appendChild(el('span','role',i==s.wan_port?'WAN':'LAN'));pe.appendChild(d)}
  var now=Date.now(),tb=$('traf'),dt=(now-prevT)/1000;tb.textContent='';
- [['bcmeth0','Τοπικό δίκτυο (LAN)'],['wan0','Internet (WAN)']].forEach(function(p){var a=ifs[p[0]];if(!a)return;var q=prev&&prev[p[0]],tr=el('tr');
+ [['bcmeth0','Τοπικό δίκτυο (LAN)'],[s.uplink||'wan0','Internet (WAN)']].forEach(function(p){var a=ifs[p[0]];if(!a)return;var q=prev&&prev[p[0]],tr=el('tr');
   tr.appendChild(el('td','',p[1]));tr.appendChild(el('td','r',q&&dt>0?rate(Math.max(0,a.rx-q.rx)/dt):'…'));
   tr.appendChild(el('td','r',q&&dt>0?rate(Math.max(0,a.tx-q.tx)/dt):'…'));tr.appendChild(el('td','r',bytes(a.rx)+' / '+bytes(a.tx)));tb.appendChild(tr)});
  prev=ifs;prevT=now;
@@ -248,8 +252,9 @@ function render(s){
  if(!ls.length){var tr=el('tr'),td=el('td','',c.DHCP_ON==='yes'?'Καμία συσκευή δεν έχει πάρει διεύθυνση ακόμα.':'Ο DHCP server είναι κλειστός.');td.colSpan=4;td.style.color='var(--muted)';tr.appendChild(td);dv.appendChild(tr)}
  if(!dirtyD){var r=(c.DHCP_RANGE||'').split('-');$('don').checked=c.DHCP_ON==='yes';$('dfirst').value=r[0]||'';$('dlast').value=r[1]||'';$('dlease').value=c.DHCP_LEASE||'86400'}
  if(!dirtyW)$('wsel').value=String(s.wan_port);
- set('wfst',s.wifi_up?'Εκπέμπει με WPA2':c.WIFI_ON==='yes'?'Ενεργό':'Κλειστό');
- if(!dirtyF){$('wfon').checked=c.WIFI_ON==='yes';$('wfssid').value=c.WIFI_SSID||'';$('wfchan').value=c.WIFI_CHAN||'6';$('wfpsk').placeholder=s.wifi_psk?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'8 έως 63 χαρακτήρες'}
+ var cl=c.WIFI_MODE==='client',wl=ifs.bnw0||{};
+ set('wfst',c.WIFI_ON!=='yes'?'Κλειστό':cl?(w.clash==='fatal'?'Ίδια διεύθυνση με το άλλο router':wl.link&&wl.ip?'Συνδεδεμένο στο '+(s.wifi_upssid||'δίκτυο'):wl.link?'Συνδέθηκε, περιμένει διεύθυνση':'Ψάχνει το '+(s.wifi_upssid||'δίκτυο')+'…'):s.wifi_up?'Εκπέμπει με WPA2':'Ενεργό');
+ if(!dirtyF){$('wfon').checked=c.WIFI_ON==='yes';$('wfssid').value=c.WIFI_SSID||'';$('wfchan').value=c.WIFI_CHAN||'6';$('wfmode').value=cl?'client':'ap';$('wfup').value=s.wifi_upssid||'';$('wfuppsk').placeholder=s.wifi_upssid?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'8 έως 63 χαρακτήρες';wfmode();$('wfpsk').placeholder=s.wifi_psk?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'8 έως 63 χαρακτήρες'}
  var ms=s.mqtt_state||'';set('mqst',c.MQTT_ON!=='yes'?'Κλειστό':ms.indexOf('connected')===0?'Συνδεδεμένο':ms.indexOf('refused')===0?'Ο broker αρνήθηκε':ms.indexOf('no answer')===0||ms.indexOf('cannot find')===0?'Ο broker δεν απαντά':ms.indexOf('lost')===0?'Χάθηκε η σύνδεση':'Συνδέεται…');
  $('mqst').title=ms;
  if(!dirtyM){$('mqon').checked=c.MQTT_ON==='yes';$('mqhost').value=c.MQTT_HOST||'';$('mqport').value=c.MQTT_PORT||'1883';$('mquser').value=c.MQTT_USER||'';$('mqpass').placeholder=s.mqtt_pass?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'κενό αν ο broker δεν θέλει'}
@@ -264,9 +269,13 @@ function saveBlock(list,okt){req('POST','/api/block',form({list:list.join('\n')}
 $('fb').addEventListener('submit',function(e){e.preventDefault();var n=$('bname').value.trim().toLowerCase().replace(/^https?:\/\//,'').replace(/\/.*$/,'');
  if(!n)return;if(blocked.indexOf(n)>=0){msg('bmsg',true,'Ήταν ήδη στη λίστα.');return}saveBlock(blocked.concat([n]),'Μπλοκαρίστηκε.')});
 ['input','change','click'].forEach(function(e){$('fwf').addEventListener(e,function(){dirtyF=true})});
+function wfmode(){var c=$('wfmode').value==='client';show('wfap',!c);show('wfcl',c)}
+$('wfmode').addEventListener('change',wfmode);
 $('fwf').addEventListener('submit',function(e){e.preventDefault();
- req('POST','/api/wifi',form({on:$('wfon').checked?'yes':'no',ssid:$('wfssid').value.trim(),chan:$('wfchan').value,psk:$('wfpsk').value}),function(st,r){
-  if(st===200){dirtyF=false;$('wfpsk').value='';msg('wfmsg',true,'Αποθηκεύτηκε. Το Wi-Fi ξαναξεκινά σε λίγα δευτερόλεπτα.');setTimeout(poll,8000)}else msg('wfmsg',false,why(st,r))})});
+ if(!$('wfon').checked&&($('wfpsk').value||$('wfuppsk').value)&&confirm('Το «Ενεργό» δεν είναι τσεκαρισμένο, άρα το Wi-Fi θα μείνει κλειστό. Να ανοίξει τώρα;'))$('wfon').checked=true;
+ if($('wfmode').value==='client'&&$('wfon').checked&&!confirm('Το router θα πάρει internet από το Wi-Fi και θα σταματήσει να εκπέμπει δικό του. Θα το βρίσκεις μόνο με καλώδιο. Συνέχεια;'))return;
+ req('POST','/api/wifi',form({on:$('wfon').checked?'yes':'no',ssid:$('wfssid').value.trim(),chan:$('wfchan').value,psk:$('wfpsk').value,mode:$('wfmode').value,upssid:$('wfup').value,uppsk:$('wfuppsk').value}),function(st,r){
+  if(st===200){dirtyF=false;$('wfpsk').value='';$('wfuppsk').value='';msg('wfmsg',true,'Αποθηκεύτηκε. Το Wi-Fi ξαναξεκινά σε λίγα δευτερόλεπτα.');setTimeout(poll,8000)}else msg('wfmsg',false,why(st,r))})});
 ['input','change','click'].forEach(function(e){$('fmq').addEventListener(e,function(){dirtyM=true})});
 $('fmq').addEventListener('submit',function(e){e.preventDefault();
  req('POST','/api/mqtt',form({on:$('mqon').checked?'yes':'no',host:$('mqhost').value.trim(),port:$('mqport').value.trim(),user:$('mquser').value.trim(),pass:$('mqpass').value}),function(st,r){

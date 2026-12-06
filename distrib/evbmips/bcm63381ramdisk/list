@@ -65,6 +65,7 @@ PROG	usr/sbin/spdnsd
 PROG	usr/sbin/spwebd
 PROG	usr/sbin/spmqtt
 PROG	usr/sbin/hostapd
+PROG	usr/sbin/wpa_supplicant
 PROG	usr/sbin/tcpdump
 PROG	usr/sbin/traceroute
 PROG	usr/bin/nc
@@ -83,6 +84,7 @@ SPECIAL	spdnsd		srcdir	distrib/evbmips/bcm63381ramdisk/spdnsd
 SPECIAL	spmqtt		srcdir	distrib/evbmips/bcm63381ramdisk/spmqtt
 SPECIAL	spwebd		srcdir	distrib/evbmips/bcm63381ramdisk/spwebd
 SPECIAL	tcpdump		srcdir	external/bsd/tcpdump/bin
+SPECIAL	wpa_supplicant	srcdir	distrib/evbmips/bcm63381ramdisk/wpa_supplicant
 SPECIAL	hostapd		srcdir	distrib/evbmips/bcm63381ramdisk/hostapd
 
 LIBS	libhack.o -lnpf -lpcap -lipsec -ly -ledit -lutil -lcurses -lterminfo -lkvm -lcrypt -ll -lm -lprop -lbz2 -llzma -lz

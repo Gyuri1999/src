@@ -61,15 +61,57 @@ start_mqtt() {
 
 WIFI_IF=bnw0
 
+# Where the Internet comes from: the WAN port, or the Wi-Fi as a client
+# of another network.  npf and dhcpcd get a copy of their configuration
+# with that interface in place of wan0.
+uplink() {
+	dhcpcd -x >/dev/null 2>&1
+	sleep 1
+	echo $1 > /tmp/uplink
+	# see dhcpcd-hook: routes that keep the LAN reachable
+	route delete -net ${LAN_IP%.*}.0/25 >/dev/null 2>&1
+	route delete -net ${LAN_IP%.*}.128/25 >/dev/null 2>&1
+	echo "state=down" > /tmp/wan.state
+	if [ $1 = $WAN_IF ]; then
+		rm -f /tmp/npf.conf /tmp/dhcpcd.conf
+		dhcpcd -b -j /tmp/dhcpcd.log $1
+		npfctl reload /etc/npf.conf
+	else
+		sed "s/wan0/$1/g" /etc/npf.conf > /tmp/npf.conf
+		sed "s/wan0/$1/g" /etc/dhcpcd.conf > /tmp/dhcpcd.conf
+		dhcpcd -b -f /tmp/dhcpcd.conf -j /tmp/dhcpcd.log $1
+		npfctl reload /tmp/npf.conf
+	fi
+}
+
 # Access point on the internal Wi-Fi, in one bridge with the LAN so that
 # its clients use the same DHCP server, DNS and NAT.
 wifi_down() {
 	stop hostapd
+	stop wpa_supplicant
+	[ -f /tmp/uplink ] && [ "`cat /tmp/uplink`" = $WIFI_IF ] && \
+	    uplink $WAN_IF
 	ifconfig bridge0 destroy 2>/dev/null
 	ifconfig $WIFI_IF down 2>/dev/null
 }
 
+# Client of another Wi-Fi network (/etc/wpa_up.conf, written by the
+# dashboard): the Internet comes from there and goes out of the LAN ports.
+# One radio: no access point of our own at the same time.
+wifi_client() {
+	wifi_down
+	[ -f /etc/wpa_up.conf ] || { echo "rc.router: no /etc/wpa_up.conf"; return 1; }
+	ifconfig $WIFI_IF -mediaopt hostap 2>/dev/null
+	ifconfig $WIFI_IF media autoselect mode 11g || return 1
+	wpa_supplicant -D bsd -i $WIFI_IF -c /etc/wpa_up.conf \
+	    >/tmp/wpa_supplicant.log 2>&1 &
+	echo $! > /var/run/wpa_supplicant.pid
+	uplink $WIFI_IF
+	echo "rc.router: Wi-Fi client, Internet from $WIFI_IF"
+}
+
 wifi_up() {
+	[ "$WIFI_MODE" = client ] && { wifi_client; return; }
 	wifi_down
 	# passphrase: /etc/wifi.psk (written by the dashboard), or /tmp/wifi.psk
 	WIFI_PSK=
