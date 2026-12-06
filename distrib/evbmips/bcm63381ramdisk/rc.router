@@ -17,6 +17,7 @@
 #	rc.router vpn		WireGuard VPN up or down (VPN_ON)
 #	rc.router limits	speed limits of /etc/limits.conf into the kernel
 #	rc.router vpnroute	the way to the VPN server again (dhcpcd-hook)
+#	rc.router apply		all services again (settings were restored)
 #
 # Logs go to /tmp/*.log, process ids to /var/run/*.pid.
 
@@ -359,6 +360,19 @@ vpn)	vpn_up; exit 0 ;;
 limits)	set_limits; exit 0 ;;
 vpnroute) vpn_route; exit 0 ;;
 name)	hostname $HOSTNAME; start_dns; exit 0 ;;
+apply)	# after a restore of the settings; the LAN address stays as it is
+	hostname $HOSTNAME
+	sysctl -w hw.bcmeth0.wan_port=$WAN_PORT >/dev/null
+	sysctl -w hw.bcmeth0.pass_ports=${PASS_PORTS:-0} >/dev/null
+	[ -f /etc/npf.blocked ] || : > /etc/npf.blocked
+	start_dhcp
+	start_lan1
+	if [ "$WIFI_ON" = yes ]; then wifi_up; else wifi_down; fi
+	vpn_up		# with the firewall and the DNS forwarder
+	set_limits
+	start_mqtt
+	echo "rc.router: settings applied"
+	exit 0 ;;
 lan1)	start_lan1
 	# the Wi-Fi client serves either everything or lan1: start it again
 	[ "$WIFI_ON" = yes ] && [ "$WIFI_MODE" = client ] && wifi_client

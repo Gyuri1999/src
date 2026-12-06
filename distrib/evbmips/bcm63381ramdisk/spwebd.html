@@ -316,11 +316,16 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <form id="fk"><div class="row"><label for="k1">Νέος κωδικός</label><input type="password" id="k1" autocomplete="new-password"></div>
 <div class="row"><label for="k2">Ξανά</label><input type="password" id="k2" autocomplete="new-password"></div>
 <button type="submit">Αλλαγή κωδικού</button><div class="msg" id="kmsg"></div></form></section>
+<section class="panel"><h2>Αντίγραφο ρυθμίσεων</h2>
+<p class="note" style="margin:0 0 12px">Όλες οι ρυθμίσεις σε ένα αρχείο, για να τις ξαναφορτώσεις μετά από επανεκκίνηση ή σε άλλο router. Το αρχείο έχει μέσα τους κωδικούς Wi-Fi, VPN και panel: φύλαξέ το σαν κλειδί.</p>
+<button type="button" id="bkget">Λήψη αντιγράφου</button>
+<div class="inline" style="margin-top:10px"><input type="file" id="bkfile" accept=".spcfg,text/plain"><button type="button" class="x" id="bkput" style="padding:7px 12px;white-space:nowrap">Επαναφορά</button></div><div class="msg" id="bkmsg"></div>
+<p class="note">Η επαναφορά αλλάζει όλες τις ρυθμίσεις εκτός από τον κωδικό του panel και τη διεύθυνση του router, και ξαναξεκινάει τις υπηρεσίες (το Wi-Fi μπορεί να κοπεί για λίγο). Η έτοιμη λίστα adblock δεν είναι μέσα.</p></section>
 <section class="panel"><h2>Επανεκκίνηση</h2>
 <p class="note" style="margin:0 0 12px">Το NetBSD τρέχει από τη RAM: μετά την επανεκκίνηση ξεκινάει το εργοστασιακό λογισμικό, μέχρι να ξαναφορτωθεί το NetBSD.</p>
 <button type="button" class="danger" id="rb">Επανεκκίνηση router</button><button type="button" class="x" id="lo" style="margin-left:8px;padding:7px 12px">Αποσύνδεση</button><div class="msg" id="rmsg"></div></section>
 </div>
-<p class="note" style="text-align:center">Οι ρυθμίσεις ζουν στη RAM και χάνονται όταν κλείσει το ρεύμα, μέχρι να γράφεται το NetBSD στη flash.</p>
+<p class="note" style="text-align:center">Οι ρυθμίσεις ζουν στη RAM και χάνονται όταν κλείσει το ρεύμα, μέχρι να γράφεται το NetBSD στη flash. Ως τότε, κράτα ένα «Αντίγραφο ρυθμίσεων».</p>
 </div>
 <footer>ᓚᘏᗢ &nbsp; Speedport · NetBSD &nbsp; ᓚᘏᗢ</footer>
 </div>
@@ -330,7 +335,7 @@ function set(i,v){var e=$(i),t=String((v===undefined||v===null||v==='')?'—':v)
  if(e.classList.contains('big')){e.classList.remove('tick');void e.offsetWidth;e.classList.add('tick')}}
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
 function show(id,on){$(id).classList.toggle('hide',!on)}
-var TABS=[['ov','Επισκόπηση',['Ζωντανή κίνηση','Internet (WAN)','Σύστημα','Θύρες','Κίνηση δικτύου']],['dev','Συσκευές',['Συσκευές στο δίκτυο','Συσκευές','DHCP server','Όριο ταχύτητας','Σταθερές διευθύνσεις']],['wifi','Wi-Fi',['Wi-Fi']],['net','Internet και θύρες',['Θύρα WAN','Απομόνωση από το δίκτυο του σπιτιού','VPN (WireGuard)','Port forwarding']],['flt','DNS και φίλτρο',['Διακομιστές DNS','Φίλτρο DNS']],['tool','Εργαλεία',['Εργαλεία τεχνικού','Tap · αντίγραφο κίνησης']],['sys','Ρυθμίσεις',['Όνομα router','Home Assistant (MQTT)','Κωδικός panel','Επανεκκίνηση']]];
+var TABS=[['ov','Επισκόπηση',['Ζωντανή κίνηση','Internet (WAN)','Σύστημα','Θύρες','Κίνηση δικτύου']],['dev','Συσκευές',['Συσκευές στο δίκτυο','Συσκευές','DHCP server','Όριο ταχύτητας','Σταθερές διευθύνσεις']],['wifi','Wi-Fi',['Wi-Fi']],['net','Internet και θύρες',['Θύρα WAN','Απομόνωση από το δίκτυο του σπιτιού','VPN (WireGuard)','Port forwarding']],['flt','DNS και φίλτρο',['Διακομιστές DNS','Φίλτρο DNS']],['tool','Εργαλεία',['Εργαλεία τεχνικού','Tap · αντίγραφο κίνησης']],['sys','Ρυθμίσεις',['Όνομα router','Home Assistant (MQTT)','Κωδικός panel','Αντίγραφο ρυθμίσεων','Επανεκκίνηση']]];
 function tab(id){var ok=TABS.some(function(t){return t[0]===id});if(!ok)id='ov';
  [].forEach.call($('main').querySelectorAll('section.panel'),function(p){p.classList.toggle('tabhide',p.getAttribute('data-tab')!==id)});
  [].forEach.call($('main').querySelectorAll('.grid'),function(g){var v=[].filter.call(g.children,function(p){p.style.gridColumn='';return !p.classList.contains('tabhide')});if(v.length%2)v[v.length-1].style.gridColumn='1/-1'});
@@ -694,6 +699,22 @@ $('tdl').addEventListener('click',function(){var x=new XMLHttpRequest();x.open('
  x.setRequestHeader('X-Panel-Key',key());x.onload=function(){if(x.status!==200){msg('tmsg',false,'Δεν υπάρχει αρχείο σύλληψης.');return}
   var a=document.createElement('a');a.href=URL.createObjectURL(x.response);a.download='speedport-capture.pcap';document.body.appendChild(a);a.click();a.remove()};
  x.onerror=function(){msg('tmsg',false,'Το router δεν απάντησε.')};x.send()});
+$('bkget').addEventListener('click',function(){var x=new XMLHttpRequest();x.open('GET','/api/backup');x.responseType='blob';
+ x.setRequestHeader('X-Panel-Key',key());x.onload=function(){if(x.status!==200){msg('bkmsg',false,'Δεν έγινε ('+x.status+').');return}
+  var d=new Date(),a=document.createElement('a');a.href=URL.createObjectURL(x.response);
+  a.download='speedport-'+d.getFullYear()+('0'+(d.getMonth()+1)).slice(-2)+('0'+d.getDate()).slice(-2)+'.spcfg';document.body.appendChild(a);a.click();a.remove();msg('bkmsg',true,'Το αντίγραφο κατέβηκε.')};
+ x.onerror=function(){msg('bkmsg',false,'Το router δεν απάντησε.')};x.send()});
+$('bkput').addEventListener('click',function(){var f=$('bkfile').files[0];if(!f){msg('bkmsg',false,'Διάλεξε πρώτα το αρχείο του αντιγράφου.');return}
+ if(f.size>60000){msg('bkmsg',false,'Αυτό το αρχείο δεν είναι αντίγραφο ρυθμίσεων.');return}
+ if(!confirm('Να αντικατασταθούν οι τωρινές ρυθμίσεις με αυτές του αρχείου;'))return;
+ var rd=new FileReader();rd.onerror=function(){msg('bkmsg',false,'Το αρχείο δεν διαβάστηκε.')};
+ rd.onload=function(){var x=new XMLHttpRequest();x.open('POST','/api/restore');x.timeout=15000;x.setRequestHeader('Content-Type','text/plain');
+  x.setRequestHeader('X-Panel-Key',key());x.setRequestHeader('X-Requested-With','spwebd');
+  x.onload=function(){var r={};try{r=JSON.parse(x.responseText)}catch(e){}
+   if(x.status===200){$('bkfile').value='';msg('bkmsg',true,'Οι ρυθμίσεις φορτώθηκαν· οι υπηρεσίες ξαναξεκινούν.');dirtyW=false;setTimeout(poll,4000)}
+   else msg('bkmsg',false,x.status===401?'Λάθος κωδικός.':r.error==='crc'||r.error==='format'||r.error==='end'||r.error==='file'?'Το αρχείο δεν είναι σωστό αντίγραφο ρυθμίσεων (ή έχει αλλοιωθεί).':'Δεν έγινε ('+(r.error||x.status)+').')};
+  x.onerror=x.ontimeout=function(){msg('bkmsg',false,'Το router δεν απάντησε.')};x.send(new Blob([rd.result]))};
+ rd.readAsArrayBuffer(f)});
 poll();timer=setInterval(poll,2000);tpoll();
 </script>
 </body>

@@ -27,6 +27,7 @@
  * "sh /etc/rc.router <part>".  One request at a time, Connection: close.
  *
  * usage: spwebd [-f] [-a addr] [-c router.conf] [-k keyfile] [-p page]
+ *        spwebd -S | -L   settings as one file to stdout, from stdin
  */
 
 #include <sys/types.h>
@@ -2042,6 +2043,247 @@ api_key(int fd, struct kv *f)
 }
 
 /* read the whole request (headers + Content-Length body) */
+/* ---- all settings as one text file ---- */
+
+/*
+ * Backup and restore from the dashboard, and the form in which the
+ * settings will be kept in flash:
+ *
+ *	SPCFG 1
+ *	F name mode		a file of /etc ...
+ *	 line			... its lines, each after one space
+ *	N			(the last line had no newline)
+ *	E crc32			of everything before this line, in hex
+ *
+ * Only the files below are packed and accepted.  The file holds the
+ * passwords and keys of the router, as they are in /etc.
+ */
+static const struct cfgfile {
+	const char *name;
+	mode_t mode;
+} cfgfiles[] = {
+	{ "router.conf", 0644 },	/* conffile */
+	{ "spwebd.key", 0600 },		/* keyfile */
+	{ "wifi.psk", 0600 },
+	{ "wifi_up.ssid", 0644 },
+	{ "wpa_up.conf", 0600 },
+	{ "fwd.conf", 0644 },
+	{ "dhcp.static", 0644 },
+	{ "limits.conf", 0644 },
+	{ "devices.conf", 0644 },
+	{ "npf.blocked", 0644 },
+	{ "spdnsd.block", 0644 },
+	{ "vpn.key", 0600 },
+	{ "vpn.psk", 0600 },
+	{ "mqtt.pass", 0600 },
+};
+#define NCFG		__arraycount(cfgfiles)
+#define CFG_MAXFILE	32768
+
+static const char *
+cfg_path(size_t i, char *tmp, size_t size)
+{
+	if (i == 0)
+		return conffile;
+	if (i == 1)
+		return keyfile;
+	snprintf(tmp, size, "/etc/%s", cfgfiles[i].name);
+	return tmp;
+}
+
+static uint32_t
+cfg_crc(const char *p, size_t len)
+{
+	uint32_t c = 0xffffffff;
+
+	while (len-- > 0) {
+		c ^= (u_char)*p++;
+		for (int i = 0; i < 8; i++)
+			c = (c >> 1) ^ (0xedb88320 & -(c & 1));
+	}
+	return ~c;
+}
+
+static void
+cfg_pack(struct buf *b)
+{
+	char tmp[PATH_MAX], *data, *p, *nl;
+
+	bprintf(b, "SPCFG 1\n");
+	for (size_t i = 0; i < NCFG; i++) {
+		data = readfile(cfg_path(i, tmp, sizeof(tmp)), CFG_MAXFILE);
+		if (data == NULL)
+			continue;
+		bprintf(b, "F %s %o\n", cfgfiles[i].name,
+		    (unsigned)cfgfiles[i].mode);
+		for (p = data; *p != '\0'; p = nl + 1) {
+			bput(b, " ", 1);
+			if ((nl = strchr(p, '\n')) == NULL) {
+				bput(b, p, strlen(p));
+				bput(b, "\nN\n", 3);
+				break;
+			}
+			bput(b, p, (size_t)(nl - p) + 1);
+		}
+		free(data);
+	}
+	bprintf(b, "E %08x\n", (unsigned)cfg_crc(b->p, b->len));
+}
+
+/*
+ * Check a packed file and, with write, put its files in place: files of
+ * the list that it does not hold are removed.  withkey: the panel
+ * password too (not from the dashboard, where it would lock out the
+ * browser that is doing the restore).  NULL, or what is wrong.
+ */
+static const char *
+cfg_unpack(char *text, bool write, bool withkey)
+{
+	struct buf out[NCFG];
+	bool seen[NCFG];
+	char tmp[PATH_MAX], *line, *next, *end;
+	const char *bad = NULL;
+	size_t cur = NCFG;
+	unsigned long crc;
+
+	memset(out, 0, sizeof(out));
+	memset(seen, 0, sizeof(seen));
+	if (strncmp(text, "SPCFG 1\n", 8) != 0)
+		return "format";
+	/* the last line: E crc */
+	if ((end = strstr(text, "\nE ")) == NULL)
+		return "end";
+	for (;;) {
+		char *e2 = strstr(end + 1, "\nE ");
+		if (e2 == NULL)
+			break;
+		end = e2;
+	}
+	crc = strtoul(end + 3, &next, 16);
+	if (next != end + 11 || (*next != '\n' && *next != '\0'))
+		return "end";
+	if (crc != cfg_crc(text, (size_t)(end + 1 - text)))
+		return "crc";
+	end[1] = '\0';
+
+	for (line = text + 8; *line != '\0'; line = next) {
+		if ((next = strchr(line, '\n')) == NULL) {
+			bad = "format";
+			break;
+		}
+		*next++ = '\0';
+		if (line[0] == 'F' && line[1] == ' ') {
+			char *name = line + 2, *sp = strchr(name, ' ');
+
+			if (sp != NULL)
+				*sp = '\0';
+			for (cur = 0; cur < NCFG; cur++)
+				if (strcmp(cfgfiles[cur].name, name) == 0)
+					break;
+			if (cur == NCFG || seen[cur]) {
+				bad = "file";
+				break;
+			}
+			seen[cur] = true;
+			bput(&out[cur], "", 0);
+		} else if (line[0] == ' ' && cur < NCFG) {
+			bput(&out[cur], line + 1, strlen(line + 1));
+			bput(&out[cur], "\n", 1);
+			if (out[cur].len > CFG_MAXFILE) {
+				bad = "size";
+				break;
+			}
+		} else if (strcmp(line, "N") == 0 && cur < NCFG &&
+		    out[cur].len > 0) {
+			out[cur].p[--out[cur].len] = '\0';
+		} else {
+			bad = "format";
+			break;
+		}
+	}
+	if (bad == NULL && !seen[0])
+		bad = "file";		/* no router.conf: not a backup */
+	for (size_t i = 0; bad == NULL && write && i < NCFG; i++) {
+		const char *path = cfg_path(i, tmp, sizeof(tmp));
+
+		if (i == 1 && !withkey)
+			continue;
+		if (!seen[i])
+			unlink(path);
+		else if (!writefile(path, out[i].p != NULL ? out[i].p : "",
+		    cfgfiles[i].mode))
+			bad = "save";
+	}
+	for (size_t i = 0; i < NCFG; i++)
+		free(out[i].p);
+	return bad;
+}
+
+static void
+api_backup(int fd)
+{
+	struct buf b = { NULL, 0, 0 };
+
+	cfg_pack(&b);
+	if (b.p == NULL)
+		reply_err(fd, 500, "memory");
+	else
+		reply(fd, 200, "application/octet-stream", b.p, b.len);
+	free(b.p);
+}
+
+/* the body is the packed file itself, not a form */
+static void
+api_restore(int fd, const char *body)
+{
+	const char *bad;
+	char *copy;
+
+	/* first only a check, so that a bad file changes nothing */
+	if ((copy = strdup(body)) == NULL) {
+		reply_err(fd, 500, "memory");
+		return;
+	}
+	bad = cfg_unpack(copy, false, false);
+	free(copy);
+	if (bad == NULL && (copy = strdup(body)) != NULL) {
+		bad = cfg_unpack(copy, true, false);
+		free(copy);
+	}
+	if (bad != NULL) {
+		reply_err(fd, strcmp(bad, "save") == 0 ? 500 : 400, bad);
+		return;
+	}
+	reply_json(fd, 200, "{\"saved\":true}");
+	/* the services again, after the answer has gone */
+	(void)system("/bin/sh /etc/rc.router apply >>/tmp/apply.log 2>&1 &");
+}
+
+/* spwebd -S: the packed settings to stdout; -L: from stdin into /etc */
+static int
+cfg_cli(bool load)
+{
+	struct buf b = { NULL, 0, 0 };
+	char tmp[1024];
+	const char *bad;
+	ssize_t n;
+
+	if (!load) {
+		cfg_pack(&b);
+		if (b.p == NULL || write(STDOUT_FILENO, b.p, b.len) !=
+		    (ssize_t)b.len)
+			return 1;
+		return 0;
+	}
+	while (b.len < MAXREQ && (n = read(STDIN_FILENO, tmp, sizeof(tmp))) > 0)
+		bput(&b, tmp, (size_t)n);
+	if (b.p == NULL)
+		errx(1, "settings: empty");
+	if ((bad = cfg_unpack(b.p, true, true)) != NULL)
+		errx(1, "settings: %s", bad);
+	return 0;
+}
+
 /* ---- technician tools ---- */
 
 /*
@@ -2860,12 +3102,20 @@ handle(int fd)
 		api_tool_get(fd);
 		return;
 	}
+	if (get && strcmp(r.path, "/api/backup") == 0) {
+		api_backup(fd);
+		return;
+	}
 	if (get && strcmp(r.path, "/api/capture.pcap") == 0) {
 		api_pcap(fd);
 		return;
 	}
 	if (!post) {
 		reply_err(fd, 404, "path");
+		return;
+	}
+	if (strcmp(r.path, "/api/restore") == 0) {
+		api_restore(fd, r.body);
 		return;
 	}
 	kv_form(&form, r.body);
@@ -2935,9 +3185,9 @@ main(int argc, char **argv)
 {
 	struct sockaddr_in sin;
 	struct timeval tv = { 5, 0 };
-	int ch, s, c, on = 1, fg = 0;
+	int ch, s, c, on = 1, fg = 0, cli = 0;
 
-	while ((ch = getopt(argc, argv, "a:c:fk:p:")) != -1) {
+	while ((ch = getopt(argc, argv, "a:c:fk:Lp:S")) != -1) {
 		switch (ch) {
 		case 'a':
 			listen_addr = optarg;
@@ -2954,12 +3204,20 @@ main(int argc, char **argv)
 		case 'p':
 			pagefile = optarg;
 			break;
+		case 'L':
+			cli = 2;
+			break;
+		case 'S':
+			cli = 1;
+			break;
 		default:
 			usage();
 		}
 	}
 	if (argc != optind)
 		usage();
+	if (cli != 0)
+		return cfg_cli(cli == 2);
 
 	gethostname(myname, sizeof(myname));
 	for (char *p = myname; *p; p++)
