@@ -9,7 +9,7 @@
 
 IMAGE=		ramdisk.fs
 IMAGESIZE=	8192k
-MAKEFS_FLAGS+=	-f 15
+MAKEFS_FLAGS+=	-f 400	# files made at run time: logs, pid files, settings
 IMAGEENDIAN=	be
 
 WARNS=		1
