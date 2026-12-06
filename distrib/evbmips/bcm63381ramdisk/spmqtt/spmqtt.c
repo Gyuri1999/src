@@ -219,7 +219,8 @@ refusal(int code)
 	case 2:	return "client name";
 	case 3:	return "broker not ready";
 	case 4:	return "wrong user or password";
-	case 5:	return "not allowed";
+	/* mosquitto answers 5, not 4, to a wrong password */
+	case 5:	return "user or password not accepted";
 	default: return "unknown reason";
 	}
 }

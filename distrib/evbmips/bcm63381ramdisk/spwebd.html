@@ -255,7 +255,7 @@ function render(s){
  var cl=c.WIFI_MODE==='client',wl=ifs.bnw0||{};
  set('wfst',c.WIFI_ON!=='yes'?'Κλειστό':cl?(w.clash==='fatal'?'Ίδια διεύθυνση με το άλλο router':wl.link&&wl.ip?'Συνδεδεμένο στο '+(s.wifi_upssid||'δίκτυο'):wl.link?'Συνδέθηκε, περιμένει διεύθυνση':'Ψάχνει το '+(s.wifi_upssid||'δίκτυο')+'…'):s.wifi_up?'Εκπέμπει με WPA2':'Ενεργό');
  if(!dirtyF){$('wfon').checked=c.WIFI_ON==='yes';$('wfssid').value=c.WIFI_SSID||'';$('wfchan').value=c.WIFI_CHAN||'6';$('wfmode').value=cl?'client':'ap';$('wfup').value=s.wifi_upssid||'';$('wfuppsk').placeholder=s.wifi_upssid?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'8 έως 63 χαρακτήρες';wfmode();$('wfpsk').placeholder=s.wifi_psk?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'8 έως 63 χαρακτήρες'}
- var ms=s.mqtt_state||'';set('mqst',c.MQTT_ON!=='yes'?'Κλειστό':ms.indexOf('connected')===0?'Συνδεδεμένο':ms.indexOf('refused')===0?'Ο broker αρνήθηκε':ms.indexOf('no answer')===0||ms.indexOf('cannot find')===0?'Ο broker δεν απαντά':ms.indexOf('lost')===0?'Χάθηκε η σύνδεση':'Συνδέεται…');
+ var ms=s.mqtt_state||'';set('mqst',c.MQTT_ON!=='yes'?'Κλειστό':ms.indexOf('connected')===0?'Συνδεδεμένο':ms.indexOf('refused')===0?'Ο broker δεν δέχτηκε χρήστη ή κωδικό':ms.indexOf('no answer')===0||ms.indexOf('cannot find')===0?'Ο broker δεν απαντά':ms.indexOf('lost')===0?'Χάθηκε η σύνδεση':'Συνδέεται…');
  $('mqst').title=ms;
  if(!dirtyM){$('mqon').checked=c.MQTT_ON==='yes';$('mqhost').value=c.MQTT_HOST||'';$('mqport').value=c.MQTT_PORT||'1883';$('mquser').value=c.MQTT_USER||'';$('mqpass').placeholder=s.mqtt_pass?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'κενό αν ο broker δεν θέλει'}
  blocked=(s.block||'').split('\n').filter(function(x){return x});set('nblk',blocked.length);
@@ -278,6 +278,7 @@ $('fwf').addEventListener('submit',function(e){e.preventDefault();
   if(st===200){dirtyF=false;$('wfpsk').value='';$('wfuppsk').value='';msg('wfmsg',true,'Αποθηκεύτηκε. Το Wi-Fi ξαναξεκινά σε λίγα δευτερόλεπτα.');setTimeout(poll,8000)}else msg('wfmsg',false,why(st,r))})});
 ['input','change','click'].forEach(function(e){$('fmq').addEventListener(e,function(){dirtyM=true})});
 $('fmq').addEventListener('submit',function(e){e.preventDefault();
+ if(!$('mqon').checked&&$('mqhost').value.trim()&&confirm('Το «Ενεργό» δεν είναι τσεκαρισμένο, άρα το router δεν θα στέλνει τίποτα. Να ανοίξει τώρα;'))$('mqon').checked=true;
  req('POST','/api/mqtt',form({on:$('mqon').checked?'yes':'no',host:$('mqhost').value.trim(),port:$('mqport').value.trim(),user:$('mquser').value.trim(),pass:$('mqpass').value}),function(st,r){
   if(st===200){dirtyM=false;$('mqpass').value='';msg('mqmsg',true,'Αποθηκεύτηκε.');setTimeout(poll,4000)}else msg('mqmsg',false,why(st,r))})});
 ['input','change'].forEach(function(e){$('fd').addEventListener(e,function(){dirtyD=true})});
