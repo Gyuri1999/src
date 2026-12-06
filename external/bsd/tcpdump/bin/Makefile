@@ -210,9 +210,14 @@ print-rt6.c
 CPPFLAGS+=-DHAVE_OS_IPV6_SUPPORT=1
 .endif
 
+.if defined(SMALLPROG)
+# crunched install media: no libcrypto (no ESP decryption, no TCP-MD5 check)
+CPPFLAGS+=-DSMALLPROG
+.else
 CPPFLAGS+=-DHAVE_LIBCRYPTO=1 -DHAVE_OPENSSL_EVP_H 
 LDADD+=	-lcrypto -lcrypt
 DPADD+=	${LIBCRYPTO} ${LIBCRYPT}
+.endif
 
 CLEANFILES+=	version.c tcpdump.8
 

@@ -38,10 +38,14 @@
 #define HAVE_ETHER_NTOHOST 1
 
 /* Define to 1 if you have the `EVP_CIPHER_CTX_new' function. */
+#ifndef SMALLPROG
 #define HAVE_EVP_CIPHER_CTX_NEW 1
+#endif
 
 /* Define to 1 if you have the `EVP_DecryptInit_ex' function. */
+#ifndef SMALLPROG
 #define HAVE_EVP_DECRYPTINIT_EX 1
+#endif
 
 /* Define to 1 if you have the `fork' function. */
 #define HAVE_FORK 1
@@ -62,7 +66,9 @@
 /* #undef HAVE_LIBCAP_NG */
 
 /* Define to 1 if you have a usable `crypto' library (-lcrypto). */
+#ifndef SMALLPROG
 #define HAVE_LIBCRYPTO 1
+#endif
 
 /* Define to 1 if you have the `rpc' library (-lrpc). */
 /* #undef HAVE_LIBRPC */

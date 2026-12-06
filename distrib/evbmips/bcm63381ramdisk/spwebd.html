@@ -227,11 +227,11 @@ function saveBlock(list,okt){req('POST','/api/block',form({list:list.join('\n')}
  if(st===200){msg('bmsg',true,okt);$('bname').value='';poll()}else msg('bmsg',false,why(st,r))})}
 $('fb').addEventListener('submit',function(e){e.preventDefault();var n=$('bname').value.trim().toLowerCase().replace(/^https?:\/\//,'').replace(/\/.*$/,'');
  if(!n)return;if(blocked.indexOf(n)>=0){msg('bmsg',true,'Ήταν ήδη στη λίστα.');return}saveBlock(blocked.concat([n]),'Μπλοκαρίστηκε.')});
-$('fwf').addEventListener('input',function(){dirtyF=true});
+['input','change','click'].forEach(function(e){$('fwf').addEventListener(e,function(){dirtyF=true})});
 $('fwf').addEventListener('submit',function(e){e.preventDefault();
  req('POST','/api/wifi',form({on:$('wfon').checked?'yes':'no',ssid:$('wfssid').value.trim(),chan:$('wfchan').value,psk:$('wfpsk').value}),function(st,r){
   if(st===200){dirtyF=false;$('wfpsk').value='';msg('wfmsg',true,'Αποθηκεύτηκε. Το Wi-Fi ξαναξεκινά σε λίγα δευτερόλεπτα.');setTimeout(poll,8000)}else msg('wfmsg',false,why(st,r))})});
-$('fd').addEventListener('input',function(){dirtyD=true});
+['input','change'].forEach(function(e){$('fd').addEventListener(e,function(){dirtyD=true})});
 $('fd').addEventListener('submit',function(e){e.preventDefault();
  if(!$('don').checked&&!confirm('Να κλείσει ο DHCP server; Οι συσκευές θα χρειαστούν σταθερή διεύθυνση.'))return;
  req('POST','/api/dhcp',form({on:$('don').checked?'yes':'no',first:$('dfirst').value.trim(),last:$('dlast').value.trim(),lease:$('dlease').value}),function(st,r){

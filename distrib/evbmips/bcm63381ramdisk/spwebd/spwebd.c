@@ -526,11 +526,43 @@ struct req {
 	size_t	bodylen;
 };
 
+/* the request being answered, for the log line written by reply() */
+static const char *cur_method, *cur_path;
+
+/*
+ * One line per request on stderr (rc.router sends it to /tmp/spwebd.log):
+ * time, method, path, status.  Never the body or the key.  The status
+ * polls that succeed are left out, the page asks every few seconds.
+ */
+static void
+logreq(int code)
+{
+	char path[65];
+	time_t now = time(NULL);
+	struct tm tm;
+	size_t i;
+
+	if (cur_method == NULL || cur_path == NULL)
+		return;
+	if (code == 200 && strcmp(cur_method, "GET") == 0 &&
+	    strcmp(cur_path, "/api/status") == 0)
+		return;
+	for (i = 0; i < sizeof(path) - 1 && cur_path[i] != '\0'; i++)
+		path[i] = isprint((u_char)cur_path[i]) ? cur_path[i] : '?';
+	path[i] = '\0';
+	localtime_r(&now, &tm);
+	fprintf(stderr, "%02d:%02d:%02d %.8s %s %d\n", tm.tm_hour, tm.tm_min,
+	    tm.tm_sec, cur_method, path, code);
+	cur_method = cur_path = NULL;
+}
+
 static void
 reply(int fd, int code, const char *type, const char *body, size_t len)
 {
 	struct buf h = { NULL, 0, 0 };
 	const char *msg;
+
+	logreq(code);
 
 	switch (code) {
 	case 200: msg = "OK"; break;
@@ -779,6 +811,12 @@ api_wifi(int fd, struct kv *f)
 	size_t l;
 	long chan;
 
+	/* what the page asked for, without the values that are secret */
+	fprintf(stderr, "wifi: on=%s psk=%s\n",
+	    on == NULL ? "-" : strcmp(on, "yes") == 0 ? "yes" :
+	    strcmp(on, "no") == 0 ? "no" : "?",
+	    psk != NULL && *psk != '\0' ? "given" : "none");
+
 	if (on == NULL || (strcmp(on, "yes") != 0 && strcmp(on, "no") != 0) ||
 	    ssid == NULL || !num(kv_get(f, "chan"), 1, 11, &chan)) {
 		reply_err(fd, 400, "invalid");
@@ -992,11 +1030,14 @@ handle(int fd)
 	bool get, post;
 	int e;
 
+	cur_method = cur_path = NULL;
 	if ((e = read_req(fd, buf, sizeof(buf), &r)) != 0) {
 		if (e > 0)
 			reply_err(fd, e, "request");
 		return;
 	}
+	cur_method = r.method;
+	cur_path = r.path;
 	if (!host_ok(r.host)) {
 		reply_err(fd, 403, "host");
 		return;
