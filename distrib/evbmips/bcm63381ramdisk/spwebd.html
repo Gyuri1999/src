@@ -46,6 +46,15 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
 button{font:inherit;color:#fff;background:var(--accent);border:1px solid var(--accent);border-radius:10px;padding:7px 14px;cursor:pointer}
 .tools{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}button.alt{background:none;color:var(--accent)}
 pre.out{margin:10px 0 0;padding:10px 12px;max-height:340px;overflow:auto;font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;background:var(--bg);border:1px solid var(--line);border-radius:10px;white-space:pre-wrap;word-break:break-all}
+.map{width:100%;min-width:600px;height:auto;display:block}.map text{font:600 13px sans-serif;fill:var(--ink)}.map text.s{font:11px sans-serif;fill:var(--muted)}.map text.r{font:11px ui-monospace,Menlo,monospace;fill:var(--muted)}
+.map rect{fill:var(--bg);stroke:var(--line);stroke-width:1.5}.map rect.core{fill:var(--soft);stroke:var(--accent)}
+.wire{fill:none;stroke:var(--line);stroke-width:1}.flow{fill:none;stroke-linecap:round;stroke-dasharray:1 13;stroke-width:3;opacity:.18;transition:stroke-width .6s,opacity .6s}
+.flow.on{opacity:1;animation:flow 2s linear infinite}.flow.rev.on{animation-direction:reverse}@keyframes flow{to{stroke-dashoffset:-14}}
+.fd{stroke:var(--accent)}.fu{stroke:var(--good)}.k{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}.fdk{background:var(--accent)}.fuk{background:var(--good)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;margin:8px 0 4px}.legend .muted{color:var(--muted);margin-left:auto}
+.graph{width:100%;height:110px;display:block;border-bottom:1px solid var(--line)}.graph .ga{fill:var(--soft);stroke:none}.graph .gl{fill:none;stroke-width:2;vector-effect:non-scaling-stroke;stroke-linejoin:round}
+.gauges{display:flex;flex-wrap:wrap;gap:10px 22px;margin-top:12px;font-size:13px}.gauge{display:flex;align-items:center;gap:8px;flex:1;min-width:190px}.gauge span{color:var(--muted);min-width:56px}
+.bar{flex:1;height:8px;border-radius:99px;background:var(--bg);border:1px solid var(--line);overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--accent);border-radius:99px;transition:width .8s ease,background .4s}.bar i.hot{background:var(--bad)}
 button.x{background:none;color:var(--bad);border-color:var(--line);padding:2px 9px}
 button:disabled{opacity:.5;cursor:not-allowed}
 .pb{gap:16px}.pb label{display:inline-flex;align-items:center;gap:5px;color:var(--ink)}
@@ -127,6 +136,12 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <button type="submit">Είσοδος</button></form><div class="msg" id="lmsg"></div></section>
 
 <div id="main" class="hide">
+<section class="panel"><h2>Ζωντανή κίνηση</h2>
+<div class="scroll"><svg id="map" class="map" viewBox="0 0 720 200" role="img" aria-label="Χάρτης κίνησης δικτύου"></svg></div>
+<div class="legend"><span><i class="k fdk"></i>Λήψη <b id="gd">—</b></span><span><i class="k fuk"></i>Αποστολή <b id="gu">—</b></span><span class="muted">κορυφή <b id="gmax">—</b> · τελευταία 3 λεπτά</span></div>
+<svg id="graph" class="graph" viewBox="0 0 720 110" preserveAspectRatio="none" aria-hidden="true"></svg>
+<div class="gauges"><div class="gauge"><span>CPU</span><div class="bar"><i id="gcpu"></i></div><b id="gcpuv">—</b></div><div class="gauge"><span>Μνήμη</span><div class="bar"><i id="gram"></i></div><b id="gramv">—</b></div><div class="gauge"><span>Συσκευές</span><b id="gdev" class="num">—</b></div></div>
+</section>
 <div class="grid">
 <section class="panel"><h2>Internet (WAN)</h2><div class="big" id="wip">—</div>
 <dl class="kv" style="margin-top:10px"><dt>Θύρα WAN</dt><dd id="wport">—</dd><dt>Gateway</dt><dd id="wgw">—</dd>
@@ -141,7 +156,7 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <p class="note">Οι θύρες αριθμούνται όπως στο κουτί· η 4 είναι αυτή με την ένδειξη STB.</p></section>
 
 <section class="panel"><h2>Κίνηση δικτύου</h2><div class="scroll"><table><thead><tr><th>Δίκτυο</th><th style="text-align:right">Λήψη</th><th style="text-align:right">Αποστολή</th><th style="text-align:right">Σύνολο ↓ / ↑</th></tr></thead><tbody id="traf"></tbody></table></div>
-<p class="note">Ταχύτητα ανάμεσα σε δύο διαδοχικές μετρήσεις (κάθε 5 δευτερόλεπτα).</p></section>
+<p class="note">Ταχύτητα ανάμεσα σε δύο διαδοχικές μετρήσεις (κάθε 2 δευτερόλεπτα).</p></section>
 
 <section class="panel"><h2>Συσκευές</h2><div class="scroll"><table><thead><tr><th>Όνομα</th><th>IP</th><th>MAC</th><th style="text-align:right">Λήγει σε</th></tr></thead><tbody id="devs"></tbody></table></div></section>
 
@@ -230,6 +245,43 @@ function show(id,on){$(id).classList.toggle('hide',!on)}
 function key(){return sessionStorage.getItem('spkey')||''}
 function dur(s){s=Math.max(0,Math.floor(s));var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return (d?d+'η ':'')+(h?h+'ω ':'')+m+'λ'+(d?'':' '+(s%60)+'δ')}
 function bytes(n){return n>=1073741824?(n/1073741824).toFixed(2)+' GB':n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?(n/1024).toFixed(0)+' KB':n+' B'}
+var hist=[],mapSig='',NS='http://www.w3.org/2000/svg';
+function svg(t,a,x){var e=document.createElementNS(NS,t);for(var k in a)e.setAttribute(k,a[k]);if(x!==undefined)e.textContent=x;return e}
+function flowset(e,bps){var lv=Math.log(1+bps*8/1000)/Math.LN10,on=bps*8>=800;e.classList.toggle('on',on);
+ e.style.strokeWidth=(2+lv*1.1).toFixed(1);e.style.animationDuration=Math.max(.22,2.6-.5*lv).toFixed(2)+'s'}
+function live(s,ifs,pv,dt){var L=[],R=[],cl=!!s.wifi_client,two=cl&&(s.lan1_ports||0)>0,m=$('map');
+ if(ifs.wan0&&(!cl||two))L.push(['wan0','Internet','καλώδιο WAN']);
+ if(cl&&ifs.bnw0)L.push(['bnw0',two?'Internet 2':'Internet','από άλλο Wi-Fi']);
+ if(ifs.bcmeth0)R.push(['bcmeth0','LAN','ενσύρματες θύρες']);
+ if((s.lan1_ports||0)>0&&ifs.lan1)R.push(['lan1','LAN 2','βγαίνει από το Wi-Fi']);
+ if(!cl&&s.wifi_up&&ifs.bnw0)R.push(['bnw0','Wi-Fi','ασύρματες συσκευές']);
+ var sig=L.concat(R).map(function(n){return n[0]+n[1]}).join(',');
+ if(sig!==mapSig){mapSig=sig;m.textContent='';
+  [[L,8,true],[R,512,false]].forEach(function(side){side[0].forEach(function(n,i){var y=(i+1)*200/(side[0].length+1),ry=100+(y-100)*.3,x=side[1],left=side[2];
+   var a=left?[x+200,y,300,ry]:[420,ry,x,y];
+   m.appendChild(svg('path',{'class':'wire',d:'M'+a[0]+' '+a[1]+' L'+a[2]+' '+a[3]}));
+   m.appendChild(svg('path',{'class':'flow fd',id:'fd'+(left?'L':'R')+i,d:'M'+a[0]+' '+(a[1]-5)+' L'+a[2]+' '+(a[3]-5)}));
+   m.appendChild(svg('path',{'class':'flow fu rev',id:'fu'+(left?'L':'R')+i,d:'M'+a[0]+' '+(a[1]+5)+' L'+a[2]+' '+(a[3]+5)}));
+   m.appendChild(svg('rect',{x:x,y:y-27,width:200,height:54,rx:10}));
+   m.appendChild(svg('text',{x:x+12,y:y-8},n[1]));m.appendChild(svg('text',{'class':'s',x:x+12,y:y+7},n[2]));
+   m.appendChild(svg('text',{'class':'r',x:x+12,y:y+21,id:'fr'+(left?'L':'R')+i},''))})});
+  m.appendChild(svg('rect',{'class':'core',x:300,y:62,width:120,height:76,rx:12}));
+  var t=svg('text',{x:360,y:96,'text-anchor':'middle'},'Speedport');m.appendChild(t);
+  m.appendChild(svg('text',{'class':'s',x:360,y:113,'text-anchor':'middle'},'NetBSD router'))}
+ var first=null;
+ [[L,'L'],[R,'R']].forEach(function(side){side[0].forEach(function(n,i){var a=ifs[n[0]],q=pv&&pv[n[0]],rx=0,tx=0;
+  if(a&&q&&dt>0){rx=Math.max(0,a.rx-q.rx)/dt;tx=Math.max(0,a.tx-q.tx)/dt}
+  var d=side[1]==='L'?rx:tx,u=side[1]==='L'?tx:rx;if(side[1]==='L'&&!first)first=[d,u];
+  flowset($('fd'+side[1]+i),d);flowset($('fu'+side[1]+i),u);$('fr'+side[1]+i).textContent='↓ '+rate(d)+'  ↑ '+rate(u)})});
+ if(first&&pv){hist.push(first);if(hist.length>90)hist.shift()}
+ var g=$('graph'),mx=1250;hist.forEach(function(h){mx=Math.max(mx,h[0],h[1])});mx*=1.15;g.textContent='';
+ if(hist.length>1){var pd='',pu='',x0=720-(hist.length-1)*8;hist.forEach(function(h,i){var x=x0+i*8;pd+=(i?' L':'M')+x+' '+(108-h[0]/mx*100).toFixed(1);pu+=(i?' L':'M')+x+' '+(108-h[1]/mx*100).toFixed(1)});
+  g.appendChild(svg('path',{'class':'ga',d:pd+' L720 110 L'+x0+' 110 Z'}));g.appendChild(svg('path',{'class':'gl fd',d:pd}));g.appendChild(svg('path',{'class':'gl fu',d:pu}))}
+ var last=hist[hist.length-1];set('gd',last?rate(last[0]):'');set('gu',last?rate(last[1]):'');set('gmax',hist.length?rate(mx/1.15):'');
+ var sy=s.system||{},c=sy.cpu_busy,mm=sy.mem;
+ if(c!==undefined){$('gcpu').style.width=Math.min(100,c)+'%';$('gcpu').classList.toggle('hot',c>85);$('gcpuv').textContent=c.toFixed(0)+' %'}
+ if(mm&&mm.total){var u=100*(1-mm.free/mm.total);$('gram').style.width=u.toFixed(0)+'%';$('gram').classList.toggle('hot',u>90);$('gramv').textContent=u.toFixed(0)+' %'}
+ $('gdev').textContent=(s.leases||[]).length}
 function rate(b){b*=8;return b>=1e6?(b/1e6).toFixed(2)+' Mbit/s':b>=1e3?(b/1e3).toFixed(1)+' kbit/s':Math.round(b)+' bit/s'}
 function mood(m,t,l){$('hero').dataset.mood=m;set('ct',t);set('cl',l)}
 function msg(id,ok,t){var m=$(id);m.className='msg '+(ok?'ok':'err');m.textContent=t}
@@ -269,6 +321,7 @@ function render(s){
  [['bcmeth0','Τοπικό δίκτυο (LAN)'],[s.uplink||'wan0','Internet (WAN)']].forEach(function(p){var a=ifs[p[0]];if(!a)return;var q=prev&&prev[p[0]],tr=el('tr');
   tr.appendChild(el('td','',p[1]));tr.appendChild(el('td','r',q&&dt>0?rate(Math.max(0,a.rx-q.rx)/dt):'…'));
   tr.appendChild(el('td','r',q&&dt>0?rate(Math.max(0,a.tx-q.tx)/dt):'…'));tr.appendChild(el('td','r',bytes(a.rx)+' / '+bytes(a.tx)));tb.appendChild(tr)});
+ live(s,ifs,prev,dt);
  prev=ifs;prevT=now;
  var dv=$('devs'),ls=s.leases||[];dv.textContent='';
  ls.forEach(function(l){var tr=el('tr');tr.appendChild(el('td','',l.host&&l.host!=='-'?l.host:'(χωρίς όνομα)'));tr.appendChild(el('td','m',l.ip));
@@ -364,7 +417,7 @@ $('tdl').addEventListener('click',function(){var x=new XMLHttpRequest();x.open('
  x.setRequestHeader('X-Panel-Key',key());x.onload=function(){if(x.status!==200){msg('tmsg',false,'Δεν υπάρχει αρχείο σύλληψης.');return}
   var a=document.createElement('a');a.href=URL.createObjectURL(x.response);a.download='speedport-capture.pcap';document.body.appendChild(a);a.click();a.remove()};
  x.onerror=function(){msg('tmsg',false,'Το router δεν απάντησε.')};x.send()});
-poll();timer=setInterval(poll,5000);tpoll();
+poll();timer=setInterval(poll,2000);tpoll();
 </script>
 </body>
 </html>
