@@ -10,6 +10,7 @@
  *	POST /api/dhcp		on, first, last, lease
  *	POST /api/wanport	port (-1..3)
  *	POST /api/wifi		on, ssid, chan, psk (empty: keep the stored one)
+ *	POST /api/mqtt		on, host, port, user, pass (empty: keep the stored one)
  *	POST /api/block		list (one name per line)
  *	POST /api/reboot
  *
@@ -66,6 +67,8 @@ static const char *listen_addr = "192.168.1.1";
 static const char *conffile = "/etc/router.conf";
 static const char *keyfile = "/etc/spwebd.key";
 static const char *pskfile = "/etc/wifi.psk";
+static const char *mqttpass = "/etc/mqtt.pass";
+#define MQTTSTATE	"/tmp/spmqtt.state"
 static const char *pagefile = "/etc/spwebd.html";
 static char myname[MAXHOSTNAMELEN];
 
@@ -454,6 +457,21 @@ status_wifi(struct buf *b)
 	    access("/var/run/hostapd.pid", F_OK) == 0 ? "true" : "false");
 }
 
+/* what spmqtt said last, and whether a broker password is stored */
+static void
+status_mqtt(struct buf *b)
+{
+	char *st = readfile(MQTTSTATE, 256);
+
+	if (st != NULL)
+		st[strcspn(st, "\n")] = '\0';
+	bprintf(b, "\"mqtt_pass\":%s,\"mqtt_up\":%s,",
+	    access(mqttpass, F_OK) == 0 ? "true" : "false",
+	    access("/var/run/spmqtt.pid", F_OK) == 0 ? "true" : "false");
+	bkv(b, "mqtt_state", st != NULL ? st : "");
+	free(st);
+}
+
 static void
 status_dns(struct buf *b)
 {
@@ -713,6 +731,7 @@ api_status(int fd, bool setup)
 		status_leases(&b);
 		status_file_kv(&b, "conf", conffile);
 		status_wifi(&b);
+		status_mqtt(&b);
 		status_block(&b);
 	}
 	bend(&b, '}');
@@ -869,6 +888,85 @@ api_wifi(int fd, struct kv *f)
 	/* answer first: the browser may be on the Wi-Fi that restarts */
 	reply_json(fd, 200, "{\"saved\":true}");
 	run_rc(strcmp(on, "yes") == 0 ? "wifi on" : "wifi off");
+}
+
+static bool	valid_name(const char *);
+
+/*
+ * The broker Home Assistant listens to.  The values go to router.conf,
+ * which sh reads, so the user name is held to harmless characters; the
+ * password goes to its own file and never comes back out.
+ */
+static void
+api_mqtt(int fd, struct kv *f)
+{
+	struct kv conf = { 0 };
+	const char *on = kv_get(f, "on"), *host = kv_get(f, "host");
+	const char *user = kv_get(f, "user"), *pass = kv_get(f, "pass"), *p;
+	struct in_addr a;
+	char s[8];
+	long port;
+
+	if (user == NULL)
+		user = "";
+	if (on == NULL || (strcmp(on, "yes") != 0 && strcmp(on, "no") != 0) ||
+	    host == NULL || !num(kv_get(f, "port"), 1, 65535, &port)) {
+		reply_err(fd, 400, "invalid");
+		return;
+	}
+	if (*host != '\0' && !valid_ip(host, &a) && !valid_name(host)) {
+		reply_err(fd, 400, "mqtthost");
+		return;
+	}
+	if (*host == '\0' && strcmp(on, "yes") == 0) {
+		reply_err(fd, 400, "mqtthost");
+		return;
+	}
+	if (strlen(user) > 64) {
+		reply_err(fd, 400, "mqttuser");
+		return;
+	}
+	for (p = user; *p; p++)
+		if (!isalnum((u_char)*p) && strchr("-_.@", *p) == NULL) {
+			reply_err(fd, 400, "mqttuser");
+			return;
+		}
+	if (*user == '\0') {
+		/* no user, no password */
+		unlink(mqttpass);
+	} else if (pass != NULL && *pass != '\0') {
+		if (strlen(pass) > 128) {
+			reply_err(fd, 400, "mqttpass");
+			return;
+		}
+		for (p = pass; *p; p++)
+			if ((u_char)*p < 0x20 || (u_char)*p > 0x7e) {
+				reply_err(fd, 400, "mqttpass");
+				return;
+			}
+		struct buf b = { NULL, 0, 0 };
+		bprintf(&b, "%s\n", pass);
+		if (b.p == NULL || !writefile(mqttpass, b.p, 0600)) {
+			free(b.p);
+			reply_err(fd, 500, "save");
+			return;
+		}
+		free(b.p);
+	}
+	kv_load(&conf, conffile);
+	kv_set(&conf, "MQTT_ON", on);
+	kv_set(&conf, "MQTT_HOST", host);
+	snprintf(s, sizeof(s), "%ld", port);
+	kv_set(&conf, "MQTT_PORT", s);
+	kv_set(&conf, "MQTT_USER", user);
+	if (!conf_save(&conf)) {
+		kv_free(&conf);
+		reply_err(fd, 500, "save");
+		return;
+	}
+	kv_free(&conf);
+	reply_json(fd, 200, "{\"saved\":true}");
+	run_rc("mqtt");
 }
 
 static bool
@@ -1108,6 +1206,8 @@ handle(int fd)
 		api_wanport(fd, &form);
 	else if (strcmp(r.path, "/api/wifi") == 0)
 		api_wifi(fd, &form);
+	else if (strcmp(r.path, "/api/mqtt") == 0)
+		api_mqtt(fd, &form);
 	else if (strcmp(r.path, "/api/block") == 0)
 		api_block(fd, &form);
 	else if (strcmp(r.path, "/api/reboot") == 0) {

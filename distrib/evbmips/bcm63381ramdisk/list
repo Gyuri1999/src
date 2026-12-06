@@ -63,6 +63,7 @@ PROG	sbin/dhcpcd
 PROG	usr/sbin/spdhcpd
 PROG	usr/sbin/spdnsd
 PROG	usr/sbin/spwebd
+PROG	usr/sbin/spmqtt
 PROG	usr/sbin/hostapd
 PROG	usr/sbin/tcpdump
 PROG	usr/sbin/traceroute
@@ -79,6 +80,7 @@ SPECIAL	dhcpcd		srcdir	external/bsd/dhcpcd/sbin/dhcpcd
 SPECIAL	npfctl		srcdir	usr.sbin/npf/npfctl
 SPECIAL	spdhcpd		srcdir	distrib/evbmips/bcm63381ramdisk/spdhcpd
 SPECIAL	spdnsd		srcdir	distrib/evbmips/bcm63381ramdisk/spdnsd
+SPECIAL	spmqtt		srcdir	distrib/evbmips/bcm63381ramdisk/spmqtt
 SPECIAL	spwebd		srcdir	distrib/evbmips/bcm63381ramdisk/spwebd
 SPECIAL	tcpdump		srcdir	external/bsd/tcpdump/bin
 SPECIAL	hostapd		srcdir	distrib/evbmips/bcm63381ramdisk/hostapd

@@ -9,6 +9,7 @@
 #	rc.router dhcp		restart the DHCP server with the new settings
 #	rc.router dns		restart the DNS forwarder
 #	rc.router web		restart the dashboard
+#	rc.router mqtt		restart the MQTT publisher (Home Assistant)
 #
 # Logs go to /tmp/*.log, process ids to /var/run/*.pid.
 
@@ -44,6 +45,18 @@ start_web() {
 	stop spwebd
 	spwebd -f -a $LAN_IP >>/tmp/spwebd.log 2>&1 &
 	echo $! > /var/run/spwebd.pid
+}
+
+# State for Home Assistant, to the broker set in the dashboard.  The
+# broker password, if any, is in /etc/mqtt.pass.
+start_mqtt() {
+	stop spmqtt
+	rm -f /tmp/spmqtt.state
+	[ "$MQTT_ON" = yes ] && [ -n "$MQTT_HOST" ] || return 0
+	spmqtt -f -h $MQTT_HOST -p ${MQTT_PORT:-1883} -n $HOSTNAME \
+	    ${MQTT_USER:+-u $MQTT_USER -P /etc/mqtt.pass} \
+	    -l $LAN_IF -w $WAN_IF >>/tmp/spmqtt.log 2>&1 &
+	echo $! > /var/run/spmqtt.pid
 }
 
 WIFI_IF=bnw0
@@ -99,8 +112,9 @@ wifi)	case "$2" in
 dhcp)	start_dhcp; exit 0 ;;
 dns)	start_dns; exit 0 ;;
 web)	start_web; exit 0 ;;
+mqtt)	start_mqtt; exit 0 ;;
 '')	;;
-*)	echo "usage: rc.router [dhcp|dns|web|wifi on|wifi off]"; exit 1 ;;
+*)	echo "usage: rc.router [dhcp|dns|web|mqtt|wifi on|wifi off]"; exit 1 ;;
 esac
 
 mkdir -p /var/run
@@ -125,6 +139,7 @@ start_dhcp
 start_dns
 start_web
 [ "$WIFI_ON" = yes ] && wifi_up
+start_mqtt
 
 echo "rc.router: LAN $LAN_IP on $LAN_IF, DHCP $DHCP_ON $DHCP_RANGE, DNS on $LAN_IP"
 echo "rc.router: WAN $WAN_IF (port $WAN_PORT) by DHCP, NAT on; log in /tmp/wan.log"
