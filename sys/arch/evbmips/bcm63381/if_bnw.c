@@ -187,6 +187,7 @@ struct bnw_softc {
 	struct ieee80211_amrr	sc_amrr;
 	struct bnw_hwkey	sc_hwkey[BNW_NKEYS];
 	u_int			sc_nrxnodec;
+	u_int			sc_txmax, sc_txfull;	/* debug */
 	u_int			sc_amrrtick;
 	u_int			sc_nintr, sc_nrx, sc_ntx, sc_ntxack;
 	int			sc_dbgtick;
@@ -890,9 +891,12 @@ bnw_tick(void *arg)
 	}
 	if ((sc->sc_if.if_flags & IFF_DEBUG) && ++sc->sc_dbgtick >= 10) {
 		sc->sc_dbgtick = 0;
-		printf("%s: tx %u acked %u rx %u undecrypted %u\n",
+		printf("%s: tx %u acked %u rx %u undecrypted %u; ring max %u "
+		    "full %u, queue %d drops %" PRIu64 "\n",
 		    device_xname(sc->sc_dev), sc->sc_ntx, sc->sc_ntxack,
-		    sc->sc_nrx, sc->sc_nrxnodec);
+		    sc->sc_nrx, sc->sc_nrxnodec, sc->sc_txmax, sc->sc_txfull,
+		    sc->sc_if.if_snd.ifq_len, sc->sc_if.if_snd.ifq_drops);
+		sc->sc_txmax = 0;
 		bnw_phy_debug(sc->sc_phy, device_xname(sc->sc_dev));
 	}
 	callout_schedule(&sc->sc_tick_ch, sc->sc_nintr != 0 ? hz / 2 : 1);
@@ -1068,7 +1072,8 @@ bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
 	sc->sc_txbusy[slot] = true;
 	sc->sc_txnoack[slot] = mcast;
 	sc->sc_txni[slot] = ni;
-	sc->sc_txused++;
+	if (++sc->sc_txused > sc->sc_txmax)
+		sc->sc_txmax = sc->sc_txused;
 	sc->sc_ntx++;
 	sc->sc_txidx = (slot + 1) % BNW_NSLOTS;
 	bnw_reg_write4(sc, D11_DMA_TX + DMA64_TXINDEX, sc->sc_txidx * 16);
@@ -1093,6 +1098,7 @@ bnw_start(struct ifnet *ifp)
 		if (sc->sc_txused >= BNW_NSLOTS - 1 ||
 		    sc->sc_txbusy[sc->sc_txidx]) {
 			ifp->if_flags |= IFF_OACTIVE;
+			sc->sc_txfull++;
 			break;
 		}
 		IF_DEQUEUE(&ic->ic_mgtq, m);
