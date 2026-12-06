@@ -695,7 +695,7 @@ bnw_rxeof(struct bnw_softc *sc)
 	struct ieee80211_node *ni;
 	struct mbuf *m;
 	uint32_t macst;
-	uint8_t *b;
+	uint8_t *b, fc0;
 	int cur, len, flen, pad, i, rssi;
 
 	cur = (bnw_reg_read4(sc, D11_DMA_RX + DMA64_RXSTATUS) & 0x1fff) / 16;
@@ -718,6 +718,16 @@ bnw_rxeof(struct bnw_softc *sc)
 			if_statinc(ifp, if_ierrors);
 			goto next;
 		}
+		/*
+		 * With "keep control frames" the chip also hands up every
+		 * ACK, RTS and CTS; only PS-Poll is of use to net80211.
+		 */
+		fc0 = b[BNW_RX_FRAMEOFF + pad + BNW_PLCP_LEN];
+		if ((fc0 & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_CTL &&
+		    (fc0 & IEEE80211_FC0_SUBTYPE_MASK) !=
+		    IEEE80211_FC0_SUBTYPE_PS_POLL &&
+		    ic->ic_opmode != IEEE80211_M_MONITOR)
+			goto next;
 		MGETHDR(m, M_DONTWAIT, MT_DATA);
 		if (m != NULL && flen > MHLEN) {
 			MCLGET(m, M_DONTWAIT);
@@ -830,6 +840,9 @@ bnw_softintr(void *arg)
 			bnw_phy_pmq_drain(sc->sc_phy);
 		bnw_rxeof(sc);
 		bnw_txeof(sc);
+		/* a PS-Poll puts the frame it releases on the send queue */
+		if (!IFQ_IS_EMPTY(&sc->sc_if.if_snd))
+			bnw_start(&sc->sc_if);
 		if (sc->sc_beacon_dirty)
 			bnw_beacon_upload(sc);
 		bnw_reg_write4(sc, D11_IRQ_MASK, BNW_IRQ_MASK);

@@ -724,8 +724,9 @@ bnw_phy_set_opmode(struct bnw_phy *bp, int ap, int promisc, int allbeacons)
 	 * queue fills up it stops answering with ACK and CTS.
 	 */
 	ctl |= 0x40000000;
+	/* an access point needs the PS-Poll control frames */
 	if (ap)
-		ctl |= B43_MACCTL_AP;
+		ctl |= B43_MACCTL_AP | B43_MACCTL_KEEP_CTL;
 	if (promisc)
 		ctl |= B43_MACCTL_PROMISC;
 	if (allbeacons)
