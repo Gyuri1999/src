@@ -251,6 +251,8 @@ fi
 start_dhcp
 start_dns
 start_web
+# tcpdump (dashboard tools) drops root into this empty directory
+mkdir -p /var/chroot/tcpdump
 start_lan1
 [ "$WIFI_ON" = yes ] && wifi_up
 start_mqtt

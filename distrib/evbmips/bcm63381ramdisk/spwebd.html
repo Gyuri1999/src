@@ -44,6 +44,8 @@ label{color:var(--muted);font-size:14px}
 input[type=text],input[type=password],select{width:100%;font:inherit;padding:7px 10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
 input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
 button{font:inherit;color:#fff;background:var(--accent);border:1px solid var(--accent);border-radius:10px;padding:7px 14px;cursor:pointer}
+.tools{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}button.alt{background:none;color:var(--accent)}
+pre.out{margin:10px 0 0;padding:10px 12px;max-height:340px;overflow:auto;font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;background:var(--bg);border:1px solid var(--line);border-radius:10px;white-space:pre-wrap;word-break:break-all}
 button.x{background:none;color:var(--bad);border-color:var(--line);padding:2px 9px}
 button:disabled{opacity:.5;cursor:not-allowed}
 .pb{gap:16px}.pb label{display:inline-flex;align-items:center;gap:5px;color:var(--ink)}
@@ -187,6 +189,18 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <p class="note">Διάλεξε δύο ή περισσότερες θύρες: στη μία βάζεις το άλλο router, στις άλλες τις συσκευές που θα παίρνουν internet από εκείνο. Οι θύρες αυτές μιλάνε μόνο μεταξύ τους· δεν βλέπουν το Speedport ούτε το panel.</p></section>
 </div>
 
+<section class="panel"><h2>Εργαλεία τεχνικού</h2>
+<div class="row"><label for="tt">Στόχος</label><div class="inline"><input type="text" id="tt" placeholder="π.χ. 9.9.9.9 ή example.com" autocomplete="off" spellcheck="false"><input type="text" id="tp" placeholder="θύρα" inputmode="numeric" style="flex:0 0 84px"></div></div>
+<div class="tools" id="tb1"><button type="button" data-t="ping">Ping</button><button type="button" data-t="trace">Traceroute</button><button type="button" data-t="port">Έλεγχος θύρας</button><button type="button" data-t="dns">DNS</button></div>
+<div class="tools" id="tb2"><button type="button" class="alt" data-t="scan">Σάρωση Wi-Fi</button><button type="button" class="alt" data-t="arp">Πίνακας ARP</button><button type="button" class="alt" data-t="routes">Διαδρομές</button><button type="button" class="alt" data-t="ifs">Μετρητές δικτύων</button><button type="button" class="alt" data-t="conns">Συνδέσεις NAT</button></div>
+<h2 style="margin-top:18px">Σύλληψη πακέτων</h2>
+<div class="row"><label for="ci">Δίκτυο</label><div class="inline"><select id="ci"><option value="bcmeth0">LAN</option><option value="wan0">WAN</option><option value="lan1">LAN 2</option><option value="bnw0">Wi-Fi</option></select><select id="cs" style="flex:0 0 110px"><option value="10">10 s</option><option value="30" selected>30 s</option><option value="60">60 s</option><option value="120">120 s</option></select></div></div>
+<div class="row"><label for="cf">Φίλτρο</label><div><input type="text" id="cf" placeholder="προαιρετικό, π.χ. host 192.168.1.50 ή udp port 53" autocomplete="off" spellcheck="false"></div></div>
+<div class="tools"><button type="button" id="csn">Ζωντανή προβολή</button><button type="button" id="ccp">Σύλληψη για Wireshark</button><button type="button" class="alt hide" id="tdl">Λήψη αρχείου</button><button type="button" class="x hide" id="tstop" style="padding:7px 12px">Στοπ</button></div>
+<div class="msg" id="tmsg"></div><div class="note" id="tst"></div>
+<pre class="out" id="tout">Διάλεξε ένα εργαλείο.</pre>
+<p class="note">Τα εργαλεία τρέχουν πάνω στο router, άρα δείχνουν το δίκτυο όπως το βλέπει εκείνο. Η σύλληψη δεν γράφει την κίνηση του ίδιου του panel και σταματά στα 5000 πακέτα· το αρχείο ανοίγει στο Wireshark και σβήνεται με την επανεκκίνηση.</p></section>
+
 <section class="panel"><h2>Φίλτρο DNS</h2>
 <div class="big"><span id="nblk">0</span> <span style="font-size:14px;font-weight:500;color:var(--muted)">ονόματα μπλοκαρισμένα</span></div>
 <form id="fb" class="inline" style="margin-top:10px"><input type="text" id="bname" autocomplete="off" spellcheck="false" placeholder="π.χ. ads.example.com">
@@ -329,7 +343,28 @@ $('rb').onclick=function(){if(!confirm('Επανεκκίνηση; Θα ξεκι�
 (function(){var t='cat';try{t=localStorage.getItem('sptheme')||'cat'}catch(e){}
  function ap(v){document.documentElement.dataset.theme=v;$('theme').value=v}ap(t);
  $('theme').onchange=function(){ap(this.value);try{localStorage.setItem('sptheme',this.value)}catch(e){}}})();
-poll();timer=setInterval(poll,5000);
+var ttimer=null;
+function twhy(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='target'?'Γράψε στόχο: διεύθυνση IP ή όνομα με τελεία, π.χ. example.com.':r.error==='port'?'Γράψε θύρα από 1 έως 65535.':r.error==='capture'?'Το φίλτρο δέχεται μόνο λατινικά, αριθμούς και . : / ( ) ! = < > & | - [ ]':'Δεν έγινε ('+(r.error||st)+').'}
+function tpoll(){req('GET','/api/tool',null,function(st,r){if(st!==200)return;
+ var o=$('tout'),end=o.scrollTop+o.clientHeight>=o.scrollHeight-8;
+ o.textContent=r.out||(r.running?'…':r.tool?'(καμία έξοδος)':'Διάλεξε ένα εργαλείο.');if(end)o.scrollTop=o.scrollHeight;
+ $('tst').textContent=r.running?'Τρέχει: '+r.tool+' · '+r.secs+' s':r.tool?'Τελείωσε: '+r.tool:'';
+ show('tstop',r.running);show('tdl',!r.running&&r.pcap>24);
+ if(r.pcap>24)$('tdl').textContent='Λήψη αρχείου ('+(r.pcap<1048576?Math.round(r.pcap/1024)+' KB':(r.pcap/1048576).toFixed(1)+' MB')+')';
+ if(!r.running&&ttimer){clearInterval(ttimer);ttimer=null}})}
+function trun(o){$('tmsg').textContent='';$('tout').textContent='…';req('POST','/api/tool',form(o),function(st,r){
+ if(st===200){if(!ttimer)ttimer=setInterval(tpoll,1000);setTimeout(tpoll,300)}else{$('tout').textContent='';msg('tmsg',false,twhy(st,r))}})}
+['tb1','tb2'].forEach(function(id){$(id).addEventListener('click',function(e){var t=e.target.getAttribute('data-t');if(!t)return;
+ trun({tool:t,target:$('tt').value.trim(),port:$('tp').value.trim()})})});
+function tcap(t){trun({tool:t,iface:$('ci').value,secs:$('cs').value,filter:$('cf').value.trim()})}
+$('csn').addEventListener('click',function(){tcap('sniff')});
+$('ccp').addEventListener('click',function(){tcap('capture')});
+$('tstop').addEventListener('click',function(){req('POST','/api/tool',form({tool:'stop'}),function(){tpoll()})});
+$('tdl').addEventListener('click',function(){var x=new XMLHttpRequest();x.open('GET','/api/capture.pcap');x.responseType='blob';
+ x.setRequestHeader('X-Panel-Key',key());x.onload=function(){if(x.status!==200){msg('tmsg',false,'Δεν υπάρχει αρχείο σύλληψης.');return}
+  var a=document.createElement('a');a.href=URL.createObjectURL(x.response);a.download='speedport-capture.pcap';document.body.appendChild(a);a.click();a.remove()};
+ x.onerror=function(){msg('tmsg',false,'Το router δεν απάντησε.')};x.send()});
+poll();timer=setInterval(poll,5000);tpoll();
 </script>
 </body>
 </html>

@@ -37,6 +37,7 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 
 #include <net/if.h>
 #include <net/if_dl.h>
@@ -49,6 +50,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
+#include <netdb.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdbool.h>
@@ -1233,6 +1235,372 @@ api_key(int fd, struct kv *f)
 }
 
 /* read the whole request (headers + Content-Length body) */
+/* ---- technician tools ---- */
+
+/*
+ * One tool runs at a time, in the background, so the dashboard keeps
+ * answering.  A supervisor child starts the program (always with execv,
+ * never through a shell), sends its output to TOOLOUT and stops it at
+ * the time limit.  The page polls GET /api/tool for the text.
+ */
+#define TOOLOUT		"/tmp/tool.out"
+#define TOOLPCAP	"/tmp/capture.pcap"
+#define TOOLTAIL	24576
+
+static pid_t	tool_pid;
+static char	tool_name[16];
+static time_t	tool_started;
+static int	listen_fd = -1;
+
+static bool
+tool_running(void)
+{
+	int st;
+	pid_t r;
+
+	if (tool_pid <= 0)
+		return false;
+	r = waitpid(tool_pid, &st, WNOHANG);
+	if (r == tool_pid || (r < 0 && errno == ECHILD)) {
+		tool_pid = 0;
+		return false;
+	}
+	return true;
+}
+
+static void
+tool_stop(void)
+{
+	int i;
+
+	if (!tool_running())
+		return;
+	kill(-tool_pid, SIGTERM);
+	for (i = 0; i < 15 && tool_running(); i++)
+		usleep(100000);
+	if (tool_running()) {
+		kill(-tool_pid, SIGKILL);
+		(void)waitpid(tool_pid, NULL, 0);
+		tool_pid = 0;
+	}
+}
+
+/* name or address to addresses, and an address back to a name */
+static void
+tool_dns(const char *target)
+{
+	struct addrinfo hints, *res, *ai;
+	struct timeval t0, t1;
+	char host[NI_MAXHOST];
+	int e;
+
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_family = AF_INET;
+	hints.ai_socktype = SOCK_STREAM;
+	gettimeofday(&t0, NULL);
+	e = getaddrinfo(target, NULL, &hints, &res);
+	gettimeofday(&t1, NULL);
+	printf("%s: ", target);
+	if (e != 0) {
+		printf("%s\n", gai_strerror(e));
+	} else {
+		printf("\n");
+		for (ai = res; ai != NULL; ai = ai->ai_next) {
+			if (getnameinfo(ai->ai_addr, ai->ai_addrlen, host,
+			    sizeof(host), NULL, 0, NI_NUMERICHOST) == 0)
+				printf("  address %s\n", host);
+			if (getnameinfo(ai->ai_addr, ai->ai_addrlen, host,
+			    sizeof(host), NULL, 0, NI_NAMEREQD) == 0)
+				printf("  name    %s\n", host);
+		}
+		freeaddrinfo(res);
+	}
+	printf("answer in %ld ms\n", (long)((t1.tv_sec - t0.tv_sec) * 1000 +
+	    (t1.tv_usec - t0.tv_usec) / 1000));
+}
+
+static bool
+tool_start(int cfd, const char *name, char *const argv[], int secs,
+    const char *dnsname)
+{
+	pid_t pid, kid;
+	int out, i, st;
+
+	tool_stop();
+	unlink(TOOLOUT);
+	if ((pid = fork()) < 0)
+		return false;
+	if (pid > 0) {
+		tool_pid = pid;
+		strlcpy(tool_name, name, sizeof(tool_name));
+		tool_started = time(NULL);
+		return true;
+	}
+	/* supervisor */
+	setsid();
+	close(cfd);
+	if (listen_fd >= 0)
+		close(listen_fd);
+	if ((out = open(TOOLOUT, O_WRONLY | O_CREAT | O_TRUNC, 0600)) < 0)
+		_exit(1);
+	dup2(out, STDOUT_FILENO);
+	dup2(out, STDERR_FILENO);
+	if (out > STDERR_FILENO)
+		close(out);
+	if ((kid = fork()) == 0) {
+		if (argv != NULL) {
+			execv(argv[0], argv);
+			printf("%s: %s\n", argv[0], strerror(errno));
+		} else {
+			tool_dns(dnsname);
+			fflush(stdout);
+		}
+		_exit(127);
+	}
+	if (kid < 0)
+		_exit(1);
+	for (i = 0; i < secs * 5; i++) {
+		if (waitpid(kid, &st, WNOHANG) != 0)
+			_exit(0);
+		usleep(200000);
+	}
+	kill(kid, SIGTERM);
+	for (i = 0; i < 10; i++) {
+		if (waitpid(kid, &st, WNOHANG) != 0)
+			break;
+		usleep(100000);
+	}
+	if (i == 10) {
+		kill(kid, SIGKILL);
+		(void)waitpid(kid, &st, 0);
+	}
+	dprintf(STDOUT_FILENO, "\n-- stopped at the %d s limit --\n", secs);
+	_exit(0);
+}
+
+static bool
+valid_ifname(const char *s)
+{
+	size_t i, l = strlen(s);
+
+	if (l == 0 || l >= IFNAMSIZ)
+		return false;
+	for (i = 0; i < l; i++)
+		if (!isalnum((u_char)s[i]))
+			return false;
+	return if_nametoindex(s) != 0;
+}
+
+/* pcap filter text: one argument for tcpdump, plain characters only */
+static bool
+valid_filter(const char *s)
+{
+	if (strlen(s) > 120)
+		return false;
+	for (; *s; s++)
+		if (!isalnum((u_char)*s) && strchr(" .:/()!=<>&|-[]", *s) == NULL)
+			return false;
+	return true;
+}
+
+static void
+api_tool(int fd, struct kv *f)
+{
+	const char *tool = kv_get(f, "tool"), *target = kv_get(f, "target");
+	const char *iface = kv_get(f, "iface"), *filter = kv_get(f, "filter");
+	static char a1[64], a2[64], a3[300];
+	char *argv[20];
+	struct in_addr a;
+	long port, secs, count;
+	int n = 0, limit = 20;
+	bool dns = false;
+
+	if (tool == NULL) {
+		reply_err(fd, 400, "invalid");
+		return;
+	}
+	if (target == NULL)
+		target = "";
+	if (strcmp(tool, "stop") == 0) {
+		tool_stop();
+		reply_json(fd, 200, "{\"stopped\":true}");
+		return;
+	}
+	if (strcmp(tool, "ping") == 0 || strcmp(tool, "trace") == 0 ||
+	    strcmp(tool, "port") == 0 || strcmp(tool, "dns") == 0) {
+		if (!valid_ip(target, &a) && !valid_name(target)) {
+			reply_err(fd, 400, "target");
+			return;
+		}
+	}
+	if (strcmp(tool, "ping") == 0) {
+		argv[n++] = __UNCONST("/sbin/ping");
+		argv[n++] = __UNCONST("-n");
+		argv[n++] = __UNCONST("-c");
+		argv[n++] = __UNCONST("5");
+		argv[n++] = __UNCONST("-w");
+		argv[n++] = __UNCONST("10");
+		argv[n++] = __UNCONST(target);
+		limit = 15;
+	} else if (strcmp(tool, "trace") == 0) {
+		argv[n++] = __UNCONST("/usr/sbin/traceroute");
+		argv[n++] = __UNCONST("-n");
+		argv[n++] = __UNCONST("-q");
+		argv[n++] = __UNCONST("1");
+		argv[n++] = __UNCONST("-w");
+		argv[n++] = __UNCONST("2");
+		argv[n++] = __UNCONST("-m");
+		argv[n++] = __UNCONST("20");
+		argv[n++] = __UNCONST(target);
+		limit = 50;
+	} else if (strcmp(tool, "port") == 0) {
+		if (!num(kv_get(f, "port"), 1, 65535, &port)) {
+			reply_err(fd, 400, "port");
+			return;
+		}
+		snprintf(a1, sizeof(a1), "%ld", port);
+		argv[n++] = __UNCONST("/usr/bin/nc");
+		argv[n++] = __UNCONST("-z");
+		argv[n++] = __UNCONST("-v");
+		argv[n++] = __UNCONST("-w");
+		argv[n++] = __UNCONST("3");
+		argv[n++] = __UNCONST(target);
+		argv[n++] = a1;
+		limit = 8;
+	} else if (strcmp(tool, "dns") == 0) {
+		dns = true;
+		limit = 12;
+	} else if (strcmp(tool, "scan") == 0) {
+		argv[n++] = __UNCONST("/sbin/ifconfig");
+		argv[n++] = __UNCONST("bnw0");
+		argv[n++] = __UNCONST("list");
+		argv[n++] = __UNCONST("scan");
+	} else if (strcmp(tool, "arp") == 0) {
+		argv[n++] = __UNCONST("/usr/sbin/arp");
+		argv[n++] = __UNCONST("-an");
+	} else if (strcmp(tool, "routes") == 0) {
+		argv[n++] = __UNCONST("/usr/bin/netstat");
+		argv[n++] = __UNCONST("-rnf");
+		argv[n++] = __UNCONST("inet");
+	} else if (strcmp(tool, "ifs") == 0) {
+		argv[n++] = __UNCONST("/usr/bin/netstat");
+		argv[n++] = __UNCONST("-in");
+	} else if (strcmp(tool, "conns") == 0) {
+		argv[n++] = __UNCONST("/sbin/npfctl");
+		argv[n++] = __UNCONST("list");
+	} else if (strcmp(tool, "sniff") == 0 || strcmp(tool, "capture") == 0) {
+		bool pcap = strcmp(tool, "capture") == 0;
+
+		if (iface == NULL || !valid_ifname(iface) ||
+		    !num(kv_get(f, "secs"), 1, 120, &secs) ||
+		    (filter != NULL && !valid_filter(filter))) {
+			reply_err(fd, 400, "capture");
+			return;
+		}
+		/* never the dashboard's own traffic */
+		if (filter != NULL && *filter != '\0')
+			snprintf(a3, sizeof(a3), "not (host %s and tcp port 80)"
+			    " and (%s)", listen_addr, filter);
+		else
+			snprintf(a3, sizeof(a3), "not (host %s and tcp port 80)",
+			    listen_addr);
+		count = pcap ? 5000 : 300;
+		snprintf(a1, sizeof(a1), "%ld", count);
+		strlcpy(a2, iface, sizeof(a2));
+		argv[n++] = __UNCONST("/usr/sbin/tcpdump");
+		argv[n++] = __UNCONST("-n");
+		argv[n++] = __UNCONST("-i");
+		argv[n++] = a2;
+		argv[n++] = __UNCONST("-c");
+		argv[n++] = a1;
+		if (pcap) {
+			unlink(TOOLPCAP);
+			argv[n++] = __UNCONST("-s");
+			argv[n++] = __UNCONST("0");
+			argv[n++] = __UNCONST("-U");
+			argv[n++] = __UNCONST("-w");
+			argv[n++] = __UNCONST(TOOLPCAP);
+		} else {
+			argv[n++] = __UNCONST("-l");
+			argv[n++] = __UNCONST("-q");
+		}
+		argv[n++] = a3;
+		limit = (int)secs;
+	} else {
+		reply_err(fd, 400, "tool");
+		return;
+	}
+	argv[n] = NULL;
+	fprintf(stderr, "tool: %s\n", tool);
+	if (!tool_start(fd, tool, dns ? NULL : argv, limit, target))
+		reply_err(fd, 500, "fork");
+	else
+		reply_json(fd, 200, "{\"started\":true}");
+}
+
+static void
+api_tool_get(int fd)
+{
+	struct buf b = { NULL, 0, 0 };
+	struct stat st;
+	bool run = tool_running();
+	char *out = NULL;
+	int o;
+
+	if ((o = open(TOOLOUT, O_RDONLY)) >= 0) {
+		if (fstat(o, &st) == 0 && (out = malloc(TOOLTAIL + 1)) != NULL) {
+			ssize_t n;
+			if (st.st_size > TOOLTAIL)
+				lseek(o, st.st_size - TOOLTAIL, SEEK_SET);
+			n = read(o, out, TOOLTAIL);
+			out[n > 0 ? n : 0] = '\0';
+		}
+		close(o);
+	}
+	bput(&b, "{", 1);
+	bprintf(&b, "\"running\":%s,", run ? "true" : "false");
+	bkv(&b, "tool", tool_name);
+	bprintf(&b, "\"secs\":%ld,", tool_started ?
+	    (long)(time(NULL) - tool_started) : 0L);
+	bprintf(&b, "\"pcap\":%lld,", stat(TOOLPCAP, &st) == 0 ?
+	    (long long)st.st_size : 0LL);
+	bkv(&b, "out", out != NULL ? out : "");
+	bend(&b, '}');
+	free(out);
+	if (b.p == NULL)
+		reply_err(fd, 500, "nomem");
+	else
+		reply_json(fd, 200, b.p);
+	free(b.p);
+}
+
+/* the capture file, for Wireshark */
+static void
+api_pcap(int fd)
+{
+	struct stat st;
+	char *p = NULL;
+	ssize_t n = -1;
+	int o;
+
+	if (tool_running() && strcmp(tool_name, "capture") == 0) {
+		reply_err(fd, 400, "running");
+		return;
+	}
+	if ((o = open(TOOLPCAP, O_RDONLY)) >= 0) {
+		if (fstat(o, &st) == 0 && st.st_size > 0 &&
+		    st.st_size <= 16 * 1024 * 1024 &&
+		    (p = malloc((size_t)st.st_size)) != NULL)
+			n = read(o, p, (size_t)st.st_size);
+		close(o);
+	}
+	if (n <= 0)
+		reply_err(fd, 404, "nocapture");
+	else
+		reply(fd, 200, "application/vnd.tcpdump.pcap", p, (size_t)n);
+	free(p);
+}
+
 static int
 read_req(int fd, char *buf, size_t size, struct req *r)
 {
@@ -1372,6 +1740,15 @@ handle(int fd)
 		api_status(fd, false);
 		return;
 	}
+	if (get && strcmp(r.path, "/api/tool") == 0) {
+		cur_method = cur_path = NULL;	/* polled, keep the log short */
+		api_tool_get(fd);
+		return;
+	}
+	if (get && strcmp(r.path, "/api/capture.pcap") == 0) {
+		api_pcap(fd);
+		return;
+	}
 	if (!post) {
 		reply_err(fd, 404, "path");
 		return;
@@ -1393,6 +1770,8 @@ handle(int fd)
 		api_mqtt(fd, &form);
 	else if (strcmp(r.path, "/api/block") == 0)
 		api_block(fd, &form);
+	else if (strcmp(r.path, "/api/tool") == 0)
+		api_tool(fd, &form);
 	else if (strcmp(r.path, "/api/reboot") == 0) {
 		reply_json(fd, 200, "{\"rebooting\":true}");
 		shutdown(fd, SHUT_WR);
@@ -1462,6 +1841,7 @@ main(int argc, char **argv)
 		err(1, "bind %s:80", listen_addr);
 	if (listen(s, 8) < 0)
 		err(1, "listen");
+	listen_fd = s;
 
 	signal(SIGPIPE, SIG_IGN);
 	signal(SIGCHLD, SIG_DFL);
