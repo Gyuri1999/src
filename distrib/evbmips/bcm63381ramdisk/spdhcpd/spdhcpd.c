@@ -102,6 +102,7 @@ static uint32_t		leasetime = 86400;
 static const char	*domain = "lan";
 static const char	*leasefile = "/tmp/dhcpd.leases";
 static int		bpf = -1, usock = -1;
+static unsigned int	myindex;	/* of the interface we serve */
 
 static bool	in_pool(struct in_addr);
 
@@ -588,6 +589,10 @@ main(int argc, char **argv)
 	if ((usock = socket(AF_INET, SOCK_DGRAM, 0)) < 0)
 		err(1, "socket");
 	setsockopt(usock, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+	/* one server per LAN: share the port, take only our interface */
+	setsockopt(usock, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on));
+	setsockopt(usock, IPPROTO_IP, IP_RECVIF, &on, sizeof(on));
+	myindex = if_nametoindex(ifname);
 	setsockopt(usock, SOL_SOCKET, SO_BROADCAST, &on, sizeof(on));
 	memset(&sin, 0, sizeof(sin));
 	sin.sin_len = sizeof(sin);
@@ -606,12 +611,27 @@ main(int argc, char **argv)
 	save_leases();
 
 	for (;;) {
-		n = recv(usock, &q, sizeof(q), 0);
+		struct iovec iov = { &q, sizeof(q) };
+		char cbuf[128];
+		struct msghdr mh = { .msg_iov = &iov, .msg_iovlen = 1,
+		    .msg_control = cbuf, .msg_controllen = sizeof(cbuf) };
+		struct cmsghdr *cm;
+		unsigned int rcvif = 0;
+
+		n = recvmsg(usock, &mh, 0);
 		if (n < 0) {
 			if (errno != EINTR)
 				syslog(LOG_ERR, "recv: %m");
 			continue;
 		}
+		for (cm = CMSG_FIRSTHDR(&mh); cm != NULL;
+		    cm = CMSG_NXTHDR(&mh, cm))
+			if (cm->cmsg_level == IPPROTO_IP &&
+			    cm->cmsg_type == IP_RECVIF)
+				rcvif = ((struct sockaddr_dl *)(void *)
+				    CMSG_DATA(cm))->sdl_index;
+		if (rcvif != 0 && myindex != 0 && rcvif != myindex)
+			continue;
 		handle(&q, n);
 	}
 }

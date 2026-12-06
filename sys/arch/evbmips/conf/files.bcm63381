@@ -31,6 +31,7 @@ file	arch/evbmips/bcm63381/bcmuart.c		bcmuart
 device	bcmeth: ether, ifnet, arp
 attach	bcmeth at mainbus
 file	arch/evbmips/bcm63381/bcmeth.c		bcmeth
+file	arch/evbmips/bcm63381/ifgw.c		bcmeth & inet
 
 # PCIe root complex (the Wi-Fi chip sits behind it)
 include "dev/i2o/files.i2o"

@@ -10,6 +10,8 @@
 #	rc.router dns		restart the DNS forwarder
 #	rc.router web		restart the dashboard
 #	rc.router mqtt		restart the MQTT publisher (Home Assistant)
+#	rc.router lan1		second LAN (LAN1_PORTS) and its Internet
+#	rc.router dhcp1		restart the DHCP server of the second LAN
 #
 # Logs go to /tmp/*.log, process ids to /var/run/*.pid.
 
@@ -31,6 +33,41 @@ start_dhcp() {
 	spdhcpd -f -i $LAN_IF -r $DHCP_RANGE -t $DHCP_LEASE -d $LAN_IP \
 	    -n $DOMAIN -l /tmp/dhcpd.leases >>/tmp/spdhcpd.log 2>&1 &
 	echo $! > /var/run/spdhcpd.pid
+}
+
+# Second LAN, lan1: the switch ports in LAN1_PORTS, with their own
+# addresses.  Its Internet is the Wi-Fi client connection, while the first
+# LAN keeps the WAN port (hw.ifgw in the kernel sends lan1 to the Wi-Fi
+# gateway; see dhcpcd-hook).  Its clients get the DNS servers of that
+# connection, so they do not depend on the WAN port at all.
+LAN1_IF=lan1
+
+start_dhcp1() {
+	stop spdhcpd1
+	[ "${LAN1_PORTS:-0}" != 0 ] || return 0
+	dns=1.1.1.1
+	if [ -f /tmp/wan2.state ]; then
+		for d in `sed -n 's/^dns=//p' /tmp/wan2.state`; do
+			dns=$d; break
+		done
+	fi
+	spdhcpd -f -i $LAN1_IF -r $LAN1_RANGE -t $DHCP_LEASE -d $dns \
+	    -n $DOMAIN -l /tmp/dhcpd1.leases >>/tmp/spdhcpd1.log 2>&1 &
+	echo $! > /var/run/spdhcpd1.pid
+}
+
+start_lan1() {
+	stop spdhcpd1
+	sysctl -w hw.ifgw.gateway=0.0.0.0 >/dev/null
+	if [ "${LAN1_PORTS:-0}" = 0 ]; then
+		sysctl -w hw.bcmeth0.lan1_ports=0 >/dev/null
+		ifconfig $LAN1_IF down 2>/dev/null
+		return 0
+	fi
+	sysctl -w hw.bcmeth0.lan1_ports=$LAN1_PORTS >/dev/null || return 1
+	ifconfig $LAN1_IF inet $LAN1_IP netmask 255.255.255.0 up
+	start_dhcp1
+	echo "rc.router: lan1 $LAN1_IP on ports mask $LAN1_PORTS"
 }
 
 start_dns() {
@@ -72,7 +109,28 @@ uplink() {
 	route delete -net ${LAN_IP%.*}.0/25 >/dev/null 2>&1
 	route delete -net ${LAN_IP%.*}.128/25 >/dev/null 2>&1
 	echo "state=down" > /tmp/wan.state
-	if [ $1 = $WAN_IF ]; then
+	rm -f /tmp/uplink2 /tmp/wan2.state
+	if [ "$2" = second ]; then
+		# $1 (Wi-Fi) for lan1 only; the WAN port stays the default
+		echo $WAN_IF > /tmp/uplink
+		echo $1 > /tmp/uplink2
+		echo "state=down" > /tmp/wan2.state
+		lan1net=${LAN1_IP%.*}.0/24
+		sed "/^group default/i\\
+map $1 dynamic $lan1net -> ifaddrs($1)\\
+group \"wifi\" on $1 {\\
+	block all\\
+	pass stateful out final all\\
+	pass in final proto udp from any port 67 to any port 68\\
+	pass in final proto icmp all\\
+}\\
+" /etc/npf.conf > /tmp/npf.conf
+		{ sed "s/wan0/$1/g" /etc/dhcpcd.conf; echo nogateway; } \
+		    > /tmp/dhcpcd2.conf
+		dhcpcd -b -j /tmp/dhcpcd.log $WAN_IF
+		dhcpcd -b -f /tmp/dhcpcd2.conf -j /tmp/dhcpcd2.log $1
+		npfctl reload /tmp/npf.conf
+	elif [ $1 = $WAN_IF ]; then
 		rm -f /tmp/npf.conf /tmp/dhcpcd.conf
 		dhcpcd -b -j /tmp/dhcpcd.log $1
 		npfctl reload /etc/npf.conf
@@ -106,8 +164,13 @@ wifi_client() {
 	wpa_supplicant -D bsd -i $WIFI_IF -c /etc/wpa_up.conf \
 	    >/tmp/wpa_supplicant.log 2>&1 &
 	echo $! > /var/run/wpa_supplicant.pid
-	uplink $WIFI_IF
-	echo "rc.router: Wi-Fi client, Internet from $WIFI_IF"
+	if [ "${LAN1_PORTS:-0}" != 0 ]; then
+		uplink $WIFI_IF second
+		echo "rc.router: Wi-Fi client, Internet for lan1 from $WIFI_IF"
+	else
+		uplink $WIFI_IF
+		echo "rc.router: Wi-Fi client, Internet from $WIFI_IF"
+	fi
 }
 
 wifi_up() {
@@ -155,6 +218,11 @@ dhcp)	start_dhcp; exit 0 ;;
 dns)	start_dns; exit 0 ;;
 web)	start_web; exit 0 ;;
 mqtt)	start_mqtt; exit 0 ;;
+dhcp1)	start_dhcp1; exit 0 ;;
+lan1)	start_lan1
+	# the Wi-Fi client serves either everything or lan1: start it again
+	[ "$WIFI_ON" = yes ] && [ "$WIFI_MODE" = client ] && wifi_client
+	exit 0 ;;
 '')	;;
 *)	echo "usage: rc.router [dhcp|dns|web|mqtt|wifi on|wifi off]"; exit 1 ;;
 esac
@@ -183,6 +251,7 @@ fi
 start_dhcp
 start_dns
 start_web
+start_lan1
 [ "$WIFI_ON" = yes ] && wifi_up
 start_mqtt
 

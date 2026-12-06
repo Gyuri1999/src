@@ -4,15 +4,29 @@
 # dhcpcd hook: DNS servers from the WAN go to /etc/resolv.conf (read by
 # spdnsd), npf is reloaded so NAT uses the new WAN address, and the
 # state goes to /tmp/wan.state for the dashboard.
+#
+# With two Internet connections (rc.router: /tmp/uplink2 names the second
+# one, the Wi-Fi) the second one only serves the second LAN, lan1: its
+# gateway goes to the ifgw hook in the kernel instead of the routing table,
+# its DNS servers to the DHCP server of lan1, its state to /tmp/wan2.state.
+
+second=no
+state=/tmp/wan.state
+if [ -f /tmp/uplink2 ] && [ "$interface" = "`cat /tmp/uplink2`" ]; then
+	second=yes
+	state=/tmp/wan2.state
+fi
 
 case "$reason" in
 BOUND|RENEW|REBIND|REBOOT|STATIC)
-	: > /etc/resolv.conf.new
-	for ns in $new_domain_name_servers; do
-		echo "nameserver $ns" >> /etc/resolv.conf.new
-	done
-	mv /etc/resolv.conf.new /etc/resolv.conf
-	# rc.router writes /tmp/npf.conf when the Internet comes over Wi-Fi
+	if [ $second = no ]; then
+		: > /etc/resolv.conf.new
+		for ns in $new_domain_name_servers; do
+			echo "nameserver $ns" >> /etc/resolv.conf.new
+		done
+		mv /etc/resolv.conf.new /etc/resolv.conf
+	fi
+	# rc.router writes /tmp/npf.conf when the Wi-Fi brings Internet
 	if [ -f /tmp/npf.conf ]; then
 		npfctl reload /tmp/npf.conf
 	else
@@ -38,11 +52,11 @@ BOUND|RENEW|REBIND|REBOOT|STATIC)
 			# the gateway is inside those: keep it on the Wi-Fi
 			for r in $new_routers; do
 				route delete -host $r >/dev/null 2>&1
-				route add -host $r -link -iface $interface >/dev/null
+				route add -host $r -iface $new_ip_address >/dev/null
 			done
 		fi
 	fi
-	cat > /tmp/wan.state <<EOT
+	cat > $state <<EOT
 clash=$clash
 state=up
 reason=$reason
@@ -54,12 +68,21 @@ lease=$new_dhcp_lease_time
 server=$new_dhcp_server_identifier
 since=$(date +%s)
 EOT
+	if [ $second = yes ]; then
+		for r in $new_routers; do
+			sysctl -w hw.ifgw.in=lan1 hw.ifgw.out=$interface \
+			    hw.ifgw.gateway=$r >/dev/null
+			break
+		done
+		# lan1 clients ask this connection's DNS servers
+		sh /etc/rc.router dhcp1
+	fi
 	echo "$(date): $reason $interface $new_ip_address" \
 	    "router $new_routers dns $new_domain_name_servers" >> /tmp/wan.log
 	;;
 EXPIRE|FAIL|RELEASE|STOP|NOCARRIER)
 	echo "$(date): $reason $interface" >> /tmp/wan.log
 	printf 'state=down\nreason=%s\nsince=%s\n' "$reason" "$(date +%s)" \
-	    > /tmp/wan.state
+	    > $state
 	;;
 esac

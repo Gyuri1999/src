@@ -9,6 +9,7 @@
  *	POST /api/key		set the panel password (first time: no key needed)
  *	POST /api/dhcp		on, first, last, lease
  *	POST /api/wanport	port (-1..3)
+ *	POST /api/lan1		mask: LAN ports of the second LAN (Internet from Wi-Fi)
  *	POST /api/passports	mask: LAN ports switched only among themselves
  *	POST /api/wifi		on, ssid, chan, psk (empty: keep the stored one),
  *				mode (ap, client), upssid, uppsk: the network to join
@@ -435,6 +436,9 @@ status_ports(struct buf *b)
 	if (sysctlbyname("hw.bcmeth0.wan_port", &wan, &len, NULL, 0) == 0)
 		bprintf(b, "\"wan_port\":%d,", wan);
 	len = sizeof(wan);
+	if (sysctlbyname("hw.bcmeth0.lan1_ports", &wan, &len, NULL, 0) == 0)
+		bprintf(b, "\"lan1_ports\":%d,", wan);
+	len = sizeof(wan);
 	if (sysctlbyname("hw.bcmeth0.pass_ports", &wan, &len, NULL, 0) == 0)
 		bprintf(b, "\"pass_ports\":%d,", wan);
 }
@@ -746,6 +750,7 @@ api_status(int fd, bool setup)
 		status_ifs(&b);
 		status_ports(&b);
 		status_file_kv(&b, "wan", WANSTATE);
+		status_file_kv(&b, "wan2", "/tmp/wan2.state");
 		status_dns(&b);
 		status_leases(&b);
 		status_file_kv(&b, "conf", conffile);
@@ -874,6 +879,47 @@ printable(const char *s, size_t min, size_t max)
 		if ((u_char)*s < 0x20 || (u_char)*s > 0x7e)
 			return false;
 	return true;
+}
+
+/*
+ * Ports of the second LAN.  rc.router sets the switch, the addresses and
+ * the DHCP server, and restarts the Wi-Fi client, which then serves this
+ * LAN only.
+ */
+static void
+api_lan1(int fd, struct kv *f)
+{
+	struct kv conf = { 0 };
+	long mask;
+	int m, old = 0;
+	size_t len = sizeof(old);
+	char s[8];
+
+	if (!num(kv_get(f, "mask"), 0, 15, &mask)) {
+		reply_err(fd, 400, "invalid");
+		return;
+	}
+	/* let the driver judge the mask, then put the old one back */
+	m = (int)mask;
+	if (sysctlbyname("hw.bcmeth0.lan1_ports", &old, &len, &m,
+	    sizeof(m)) < 0) {
+		reply_err(fd, errno == EINVAL ? 400 : 500,
+		    errno == EINVAL ? "lan1ports" : "sysctl");
+		return;
+	}
+	kv_load(&conf, conffile);
+	snprintf(s, sizeof(s), "%d", m);
+	kv_set(&conf, "LAN1_PORTS", s);
+	if (!conf_save(&conf)) {
+		kv_free(&conf);
+		(void)sysctlbyname("hw.bcmeth0.lan1_ports", NULL, NULL, &old,
+		    sizeof(old));
+		reply_err(fd, 500, "save");
+		return;
+	}
+	kv_free(&conf);
+	reply_json(fd, 200, "{\"saved\":true}");
+	run_rc("lan1");
 }
 
 /*
@@ -1337,6 +1383,8 @@ handle(int fd)
 		api_dhcp(fd, &form);
 	else if (strcmp(r.path, "/api/wanport") == 0)
 		api_wanport(fd, &form);
+	else if (strcmp(r.path, "/api/lan1") == 0)
+		api_lan1(fd, &form);
 	else if (strcmp(r.path, "/api/passports") == 0)
 		api_passports(fd, &form);
 	else if (strcmp(r.path, "/api/wifi") == 0)
