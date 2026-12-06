@@ -127,6 +127,13 @@ footer{text-align:center;color:var(--muted);font-size:13px;margin-top:18px}
 <div class="row"><label for="dlease">Διάρκεια μίσθωσης</label><select id="dlease"><option value="3600">1 ώρα</option><option value="21600">6 ώρες</option><option value="43200">12 ώρες</option><option value="86400">1 ημέρα</option><option value="604800">1 εβδομάδα</option></select></div>
 <button type="submit">Αποθήκευση</button><div class="msg" id="dmsg"></div></form></section>
 
+<section class="panel"><h2>Wi-Fi</h2><div class="big" id="wfst">—</div>
+<form id="fwf" style="margin-top:10px"><div class="row"><label for="wfon">Ενεργό</label><div><input type="checkbox" id="wfon"></div></div>
+<div class="row"><label for="wfssid">Όνομα δικτύου</label><input type="text" id="wfssid" maxlength="32" autocomplete="off" spellcheck="false"></div>
+<div class="row"><label for="wfchan">Κανάλι</label><select id="wfchan"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option></select></div>
+<div class="row"><label for="wfpsk">Κωδικός WPA2</label><input type="password" id="wfpsk" maxlength="63" autocomplete="new-password" placeholder="8 έως 63 χαρακτήρες"></div>
+<button type="submit">Αποθήκευση</button><div class="msg" id="wfmsg"></div></form></section>
+
 <section class="panel"><h2>Θύρα WAN</h2>
 <form id="fw"><div class="row"><label for="wsel">Το internet μπαίνει από</label><select id="wsel">
 <option value="3">Θύρα 4 (STB)</option><option value="2">Θύρα 3</option><option value="1">Θύρα 2</option><option value="0">Θύρα 1</option><option value="-1">Καμία (όλες LAN)</option></select></div>
@@ -155,7 +162,7 @@ footer{text-align:center;color:var(--muted);font-size:13px;margin-top:18px}
 <footer>ᓚᘏᗢ &nbsp; Speedport · NetBSD &nbsp; ᓚᘏᗢ</footer>
 </div>
 <script>
-var $=function(i){return document.getElementById(i)},prev=null,prevT=0,blocked=[],dirtyD=false,dirtyW=false,timer=null;
+var $=function(i){return document.getElementById(i)},prev=null,prevT=0,blocked=[],dirtyD=false,dirtyW=false,dirtyF=false,timer=null;
 function set(i,v){$(i).textContent=(v===undefined||v===null||v==='')?'—':v}
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
 function show(id,on){$(id).classList.toggle('hide',!on)}
@@ -171,7 +178,7 @@ function req(method,url,body,done){var x=new XMLHttpRequest();x.open(method,url)
  x.onload=function(){var r={};try{r=JSON.parse(x.responseText)}catch(e){}done(x.status,r)};
  x.onerror=x.ontimeout=function(){done(0,{})};x.send(body)}
 function form(o){return Object.keys(o).map(function(k){return k+'='+encodeURIComponent(o[k])}).join('&')}
-function why(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='range'?'Το εύρος πρέπει να είναι στο ίδιο δίκτυο με το router και να μην το περιέχει.':r.error==='invalid'?'Κάποια τιμή δεν είναι σωστή.':r.error==='length'?'Ο κωδικός θέλει 6 έως 64 χαρακτήρες.':r.error==='chars'?'Ο κωδικός δεν μπορεί να έχει κενά ή ελληνικά.':r.error==='name'?'Αυτό δεν μοιάζει με όνομα: '+r.name:'Δεν έγινε ('+(r.error||st)+').'}
+function why(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='range'?'Το εύρος πρέπει να είναι στο ίδιο δίκτυο με το router και να μην το περιέχει.':r.error==='invalid'?'Κάποια τιμή δεν είναι σωστή.':r.error==='ssid'?'Το όνομα δικτύου θέλει 1 έως 32 λατινικά γράμματα, αριθμούς, κενά ή - _ .':r.error==='psklen'?'Ο κωδικός Wi-Fi θέλει 8 έως 63 χαρακτήρες.':r.error==='pskchars'?'Ο κωδικός Wi-Fi δεν μπορεί να έχει ελληνικά ή ειδικά σύμβολα εκτός πληκτρολογίου.':r.error==='nopsk'?'Όρισε πρώτα κωδικό Wi-Fi· το panel δεν ανοίγει δίκτυο χωρίς κωδικό.':r.error==='length'?'Ο κωδικός θέλει 6 έως 64 χαρακτήρες.':r.error==='chars'?'Ο κωδικός δεν μπορεί να έχει κενά ή ελληνικά.':r.error==='name'?'Αυτό δεν μοιάζει με όνομα: '+r.name:'Δεν έγινε ('+(r.error||st)+').'}
 function fail(){$('dot').className='dot bad';set('state','χωρίς απάντηση');mood('sleep','Νιάου;','Το router δεν απαντάει.')}
 function poll(){req('GET','/api/status',null,function(st,s){
  if(st===0)return fail();
@@ -208,6 +215,8 @@ function render(s){
  if(!ls.length){var tr=el('tr'),td=el('td','',c.DHCP_ON==='yes'?'Καμία συσκευή δεν έχει πάρει διεύθυνση ακόμα.':'Ο DHCP server είναι κλειστός.');td.colSpan=4;td.style.color='var(--muted)';tr.appendChild(td);dv.appendChild(tr)}
  if(!dirtyD){var r=(c.DHCP_RANGE||'').split('-');$('don').checked=c.DHCP_ON==='yes';$('dfirst').value=r[0]||'';$('dlast').value=r[1]||'';$('dlease').value=c.DHCP_LEASE||'86400'}
  if(!dirtyW)$('wsel').value=String(s.wan_port);
+ set('wfst',s.wifi_up?'Εκπέμπει με WPA2':c.WIFI_ON==='yes'?'Ενεργό':'Κλειστό');
+ if(!dirtyF){$('wfon').checked=c.WIFI_ON==='yes';$('wfssid').value=c.WIFI_SSID||'';$('wfchan').value=c.WIFI_CHAN||'6';$('wfpsk').placeholder=s.wifi_psk?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'8 έως 63 χαρακτήρες'}
  blocked=(s.block||'').split('\n').filter(function(x){return x});set('nblk',blocked.length);
  var ch=$('chips');ch.textContent='';blocked.forEach(function(n){var e=el('span','chip',n),x=el('button','x','×');x.type='button';x.title='Ξεμπλόκαρε';
   x.onclick=function(){saveBlock(blocked.filter(function(b){return b!==n}),'Ξεμπλοκαρίστηκε.')};e.appendChild(x);ch.appendChild(e)});
@@ -218,6 +227,10 @@ function saveBlock(list,okt){req('POST','/api/block',form({list:list.join('\n')}
  if(st===200){msg('bmsg',true,okt);$('bname').value='';poll()}else msg('bmsg',false,why(st,r))})}
 $('fb').addEventListener('submit',function(e){e.preventDefault();var n=$('bname').value.trim().toLowerCase().replace(/^https?:\/\//,'').replace(/\/.*$/,'');
  if(!n)return;if(blocked.indexOf(n)>=0){msg('bmsg',true,'Ήταν ήδη στη λίστα.');return}saveBlock(blocked.concat([n]),'Μπλοκαρίστηκε.')});
+$('fwf').addEventListener('input',function(){dirtyF=true});
+$('fwf').addEventListener('submit',function(e){e.preventDefault();
+ req('POST','/api/wifi',form({on:$('wfon').checked?'yes':'no',ssid:$('wfssid').value.trim(),chan:$('wfchan').value,psk:$('wfpsk').value}),function(st,r){
+  if(st===200){dirtyF=false;$('wfpsk').value='';msg('wfmsg',true,'Αποθηκεύτηκε. Το Wi-Fi ξαναξεκινά σε λίγα δευτερόλεπτα.');setTimeout(poll,8000)}else msg('wfmsg',false,why(st,r))})});
 $('fd').addEventListener('input',function(){dirtyD=true});
 $('fd').addEventListener('submit',function(e){e.preventDefault();
  if(!$('don').checked&&!confirm('Να κλείσει ο DHCP server; Οι συσκευές θα χρειαστούν σταθερή διεύθυνση.'))return;

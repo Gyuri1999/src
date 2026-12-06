@@ -9,6 +9,7 @@
  *	POST /api/key		set the panel password (first time: no key needed)
  *	POST /api/dhcp		on, first, last, lease
  *	POST /api/wanport	port (-1..3)
+ *	POST /api/wifi		on, ssid, chan, psk (empty: keep the stored one)
  *	POST /api/block		list (one name per line)
  *	POST /api/reboot
  *
@@ -64,6 +65,7 @@
 static const char *listen_addr = "192.168.1.1";
 static const char *conffile = "/etc/router.conf";
 static const char *keyfile = "/etc/spwebd.key";
+static const char *pskfile = "/etc/wifi.psk";
 static const char *pagefile = "/etc/spwebd.html";
 static char myname[MAXHOSTNAMELEN];
 
@@ -299,8 +301,10 @@ conf_save(const struct kv *kv)
 
 	bprintf(&b, "# Router settings, written by spwebd.\n"
 	    "# Lives in RAM until the image can store it in flash.\n");
+	/* the file is read by sh: quote a value that has a space */
 	for (int i = 0; i < kv->n; i++)
-		bprintf(&b, "%s=%s\n", kv->k[i], kv->v[i]);
+		bprintf(&b, strchr(kv->v[i], ' ') != NULL ? "%s='%s'\n" :
+		    "%s=%s\n", kv->k[i], kv->v[i]);
 	ok = b.p != NULL && writefile(conffile, b.p, 0644);
 	free(b.p);
 	return ok;
@@ -434,10 +438,20 @@ status_file_kv(struct buf *b, const char *name, const char *path)
 	bstr(b, name);
 	bput(b, ":{", 2);
 	for (int i = 0; i < kv.n; i++)
-		bkv(b, kv.k[i], kv.v[i]);
+		if (strcmp(kv.k[i], "WIFI_PSK") != 0)	/* never sent */
+			bkv(b, kv.k[i], kv.v[i]);
 	bend(b, '}');
 	bput(b, ",", 1);
 	kv_free(&kv);
+}
+
+/* Wi-Fi: is a passphrase stored, is the access point running */
+static void
+status_wifi(struct buf *b)
+{
+	bprintf(b, "\"wifi_psk\":%s,\"wifi_up\":%s,",
+	    access(pskfile, F_OK) == 0 ? "true" : "false",
+	    access("/var/run/hostapd.pid", F_OK) == 0 ? "true" : "false");
 }
 
 static void
@@ -666,6 +680,7 @@ api_status(int fd, bool setup)
 		status_dns(&b);
 		status_leases(&b);
 		status_file_kv(&b, "conf", conffile);
+		status_wifi(&b);
 		status_block(&b);
 	}
 	bend(&b, '}');
@@ -745,6 +760,77 @@ api_wanport(int fd, struct kv *f)
 	conf_save(&conf);
 	kv_free(&conf);
 	reply_json(fd, 200, "{\"saved\":true}");
+}
+
+/*
+ * Wi-Fi access point.  The network name goes into router.conf, which sh
+ * reads, and into hostapd.conf, so it is limited to letters, digits,
+ * space, '-', '_' and '.'.  The passphrase is kept apart in /etc/wifi.psk
+ * (mode 600) and is never sent back; printable ASCII, 8 to 63 characters
+ * as WPA2 wants.  The panel does not start an open network.
+ */
+static void
+api_wifi(int fd, struct kv *f)
+{
+	struct kv conf = { 0 };
+	const char *on = kv_get(f, "on"), *ssid = kv_get(f, "ssid");
+	const char *psk = kv_get(f, "psk"), *p;
+	char s[8];
+	size_t l;
+	long chan;
+
+	if (on == NULL || (strcmp(on, "yes") != 0 && strcmp(on, "no") != 0) ||
+	    ssid == NULL || !num(kv_get(f, "chan"), 1, 11, &chan)) {
+		reply_err(fd, 400, "invalid");
+		return;
+	}
+	l = strlen(ssid);
+	if (l == 0 || l > 32 || ssid[0] == ' ' || ssid[l - 1] == ' ') {
+		reply_err(fd, 400, "ssid");
+		return;
+	}
+	for (p = ssid; *p; p++)
+		if (!isalnum((u_char)*p) && strchr(" -_.", *p) == NULL) {
+			reply_err(fd, 400, "ssid");
+			return;
+		}
+	if (psk != NULL && *psk != '\0') {
+		l = strlen(psk);
+		if (l < 8 || l > 63) {
+			reply_err(fd, 400, "psklen");
+			return;
+		}
+		for (p = psk; *p; p++)
+			if ((u_char)*p < 0x20 || (u_char)*p > 0x7e) {
+				reply_err(fd, 400, "pskchars");
+				return;
+			}
+		struct buf b = { NULL, 0, 0 };
+		bprintf(&b, "%s\n", psk);
+		if (b.p == NULL || !writefile(pskfile, b.p, 0600)) {
+			free(b.p);
+			reply_err(fd, 500, "save");
+			return;
+		}
+		free(b.p);
+	} else if (strcmp(on, "yes") == 0 && access(pskfile, F_OK) != 0) {
+		reply_err(fd, 400, "nopsk");
+		return;
+	}
+	kv_load(&conf, conffile);
+	kv_set(&conf, "WIFI_ON", on);
+	kv_set(&conf, "WIFI_SSID", ssid);
+	snprintf(s, sizeof(s), "%ld", chan);
+	kv_set(&conf, "WIFI_CHAN", s);
+	if (!conf_save(&conf)) {
+		kv_free(&conf);
+		reply_err(fd, 500, "save");
+		return;
+	}
+	kv_free(&conf);
+	/* answer first: the browser may be on the Wi-Fi that restarts */
+	reply_json(fd, 200, "{\"saved\":true}");
+	run_rc(strcmp(on, "yes") == 0 ? "wifi on" : "wifi off");
 }
 
 static bool
@@ -979,6 +1065,8 @@ handle(int fd)
 		api_dhcp(fd, &form);
 	else if (strcmp(r.path, "/api/wanport") == 0)
 		api_wanport(fd, &form);
+	else if (strcmp(r.path, "/api/wifi") == 0)
+		api_wifi(fd, &form);
 	else if (strcmp(r.path, "/api/block") == 0)
 		api_block(fd, &form);
 	else if (strcmp(r.path, "/api/reboot") == 0) {

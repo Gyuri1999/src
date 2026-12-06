@@ -58,7 +58,10 @@ wifi_down() {
 
 wifi_up() {
 	wifi_down
-	[ -z "$WIFI_PSK" ] && [ -f /tmp/wifi.psk ] && WIFI_PSK=`cat /tmp/wifi.psk`
+	# passphrase: /etc/wifi.psk (written by the dashboard), or /tmp/wifi.psk
+	WIFI_PSK=
+	[ -f /tmp/wifi.psk ] && WIFI_PSK=`cat /tmp/wifi.psk`
+	[ -f /etc/wifi.psk ] && WIFI_PSK=`cat /etc/wifi.psk`
 	ifconfig $WIFI_IF ssid "$WIFI_SSID" media autoselect mode 11g \
 	    mediaopt hostap chan $WIFI_CHAN || return 1
 	if [ -n "$WIFI_PSK" ]; then
