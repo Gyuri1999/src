@@ -55,6 +55,13 @@ pre.out{margin:10px 0 0;padding:10px 12px;max-height:340px;overflow:auto;font:12
 .graph{width:100%;height:110px;display:block;border-bottom:1px solid var(--line)}.graph .ga{fill:var(--soft);stroke:none}.graph .gl{fill:none;stroke-width:2;vector-effect:non-scaling-stroke;stroke-linejoin:round}
 .gauges{display:flex;flex-wrap:wrap;gap:10px 22px;margin-top:12px;font-size:13px}.gauge{display:flex;align-items:center;gap:8px;flex:1;min-width:190px}.gauge span{color:var(--muted);min-width:56px}
 .bar{flex:1;height:8px;border-radius:99px;background:var(--bg);border:1px solid var(--line);overflow:hidden}.bar i{display:block;height:100%;width:0;background:var(--accent);border-radius:99px;transition:width .8s ease,background .4s}.bar i.hot{background:var(--bad)}
+.devs{display:grid;gap:6px}.dv{display:grid;grid-template-columns:minmax(110px,1.2fr) 2fr minmax(150px,auto);gap:10px;align-items:center;font-size:13px}
+.dv .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.dv .nm small{color:var(--muted);margin-left:6px}.dv .bars{display:grid;gap:3px}
+.dv .bars i{display:block;height:6px;min-width:2px;width:0;border-radius:99px;background:var(--accent);transition:width .9s ease}.dv .bars i.u{background:var(--good)}
+.dv .rt{text-align:right;font:12px ui-monospace,Menlo,monospace;color:var(--muted);white-space:nowrap}
+.nets{display:grid;gap:4px;margin:6px 0 10px;max-height:230px;overflow:auto}.nets button{display:grid;grid-template-columns:1fr auto auto auto;gap:10px;align-items:center;text-align:left;background:var(--bg);color:var(--ink);border-color:var(--line);padding:6px 10px;font-size:13px}
+.nets button:hover{border-color:var(--accent)}.nets small{color:var(--muted)}.sig{display:inline-flex;gap:2px;align-items:flex-end;height:12px}.sig i{width:3px;background:var(--line);border-radius:1px}.sig i.on{background:var(--good)}
+.ares{display:grid;gap:4px;margin:4px 0 8px;font-size:13px}.ares div{display:grid;grid-template-columns:22px 1fr auto;gap:8px;align-items:center}.ares .ok{color:var(--good)}.ares .no{color:var(--bad)}.ares .wt{color:var(--muted)}.ares small{color:var(--muted)}
 button.x{background:none;color:var(--bad);border-color:var(--line);padding:2px 9px}
 button:disabled{opacity:.5;cursor:not-allowed}
 .pb{gap:16px}.pb label{display:inline-flex;align-items:center;gap:5px;color:var(--ink)}
@@ -140,6 +147,7 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <div class="scroll"><svg id="map" class="map" viewBox="0 0 720 200" role="img" aria-label="Χάρτης κίνησης δικτύου"></svg></div>
 <div class="legend"><span><i class="k fdk"></i>Λήψη <b id="gd">—</b></span><span><i class="k fuk"></i>Αποστολή <b id="gu">—</b></span><span class="muted">κορυφή <b id="gmax">—</b> · τελευταία 3 λεπτά</span></div>
 <svg id="graph" class="graph" viewBox="0 0 720 110" preserveAspectRatio="none" aria-hidden="true"></svg>
+<h2 style="margin-top:16px">Κίνηση ανά συσκευή</h2><div id="dvb" class="devs"><div class="note">Μετράει…</div></div>
 <div class="gauges"><div class="gauge"><span>CPU</span><div class="bar"><i id="gcpu"></i></div><b id="gcpuv">—</b></div><div class="gauge"><span>Μνήμη</span><div class="bar"><i id="gram"></i></div><b id="gramv">—</b></div><div class="gauge"><span>Συσκευές</span><b id="gdev" class="num">—</b></div></div>
 </section>
 <div class="grid">
@@ -175,6 +183,8 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <div class="row"><label for="wfchan">Κανάλι</label><select id="wfchan"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option><option value="11">11</option></select></div>
 <div class="row"><label for="wfpsk">Κωδικός WPA2</label><input type="password" id="wfpsk" maxlength="63" autocomplete="new-password" placeholder="8 έως 63 χαρακτήρες"></div></div>
 <div id="wfcl" class="hide"><div class="row"><label for="wfup">Δίκτυο που θα συνδεθεί</label><input type="text" id="wfup" maxlength="32" autocomplete="off" spellcheck="false"></div>
+<button type="button" class="alt" id="wfscan" style="width:100%;margin:2px 0 6px">Αναζήτηση δικτύων</button>
+<div id="wfnets" class="nets hide"></div>
 <div class="row"><label for="wfuppsk">Κωδικός του δικτύου</label><input type="password" id="wfuppsk" maxlength="63" autocomplete="new-password"></div>
 <p class="note">Το router μπαίνει ως συσκευή στο άλλο δίκτυο (WPA2) και δίνει internet από τις θύρες LAN. Όσο είναι έτσι δεν εκπέμπει δικό του Wi-Fi και η θύρα WAN δεν χρησιμοποιείται.</p></div>
 <button type="submit">Αποθήκευση και άνοιγμα</button> <button type="button" id="wfoff">Κλείσιμο Wi-Fi</button><div class="msg" id="wfmsg"></div></form></section>
@@ -206,8 +216,13 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 
 <section class="panel"><h2>Εργαλεία τεχνικού</h2>
 <div class="row"><label for="tt">Στόχος</label><div class="inline"><input type="text" id="tt" placeholder="π.χ. 9.9.9.9 ή example.com" autocomplete="off" spellcheck="false"><input type="text" id="tp" placeholder="θύρα" inputmode="numeric" style="flex:0 0 84px"></div></div>
-<div class="tools" id="tb1"><button type="button" data-t="ping">Ping</button><button type="button" data-t="trace">Traceroute</button><button type="button" data-t="port">Έλεγχος θύρας</button><button type="button" data-t="dns">DNS</button></div>
+<div class="tools" id="tb1"><button type="button" data-t="ping">Ping</button><button type="button" data-t="trace">Traceroute</button><button type="button" data-t="port">Έλεγχος θύρας</button><button type="button" data-t="dns">DNS</button><button type="button" data-t="wol">Wake-on-LAN</button></div>
 <div class="tools" id="tb2"><button type="button" class="alt" data-t="scan">Σάρωση Wi-Fi</button><button type="button" class="alt" data-t="arp">Πίνακας ARP</button><button type="button" class="alt" data-t="routes">Διαδρομές</button><button type="button" class="alt" data-t="ifs">Μετρητές δικτύων</button><button type="button" class="alt" data-t="conns">Συνδέσεις NAT</button></div>
+<h2 style="margin-top:18px">Έλεγχος δικτύου</h2>
+<div class="row"><label for="ti">Δίκτυο</label><div><select id="ti"><option value="bcmeth0">LAN</option><option value="wan0">WAN</option><option value="lan1">LAN 2</option><option value="bnw0">Wi-Fi</option></select></div></div>
+<div class="tools" id="tb3"><button type="button" data-t="sweep">Σάρωση συσκευών</button><button type="button" data-t="dhcpd">Ποιος δίνει DHCP</button><button type="button" data-t="lldp">Γείτονας switch (LLDP/CDP)</button><button type="button" data-t="vlan">VLAN</button></div>
+<div class="tools"><button type="button" id="auto">Αυτόματος έλεγχος</button><button type="button" class="alt hide" id="arep">Λήψη αναφοράς</button></div>
+<div id="ares" class="ares hide"></div>
 <h2 style="margin-top:18px">Σύλληψη πακέτων</h2>
 <div class="row"><label for="ci">Δίκτυο</label><div class="inline"><select id="ci"><option value="bcmeth0">LAN</option><option value="wan0">WAN</option><option value="lan1">LAN 2</option><option value="bnw0">Wi-Fi</option></select><select id="cs" style="flex:0 0 110px"><option value="10">10 s</option><option value="30" selected>30 s</option><option value="60">60 s</option><option value="120">120 s</option></select></div></div>
 <div class="row"><label for="cf">Φίλτρο</label><div><input type="text" id="cf" placeholder="προαιρετικό, π.χ. host 192.168.1.50 ή udp port 53" autocomplete="off" spellcheck="false"></div></div>
@@ -281,7 +296,22 @@ function live(s,ifs,pv,dt){var L=[],R=[],cl=!!s.wifi_client,two=cl&&(s.lan1_port
  var sy=s.system||{},c=sy.cpu_busy,mm=sy.mem;
  if(c!==undefined){$('gcpu').style.width=Math.min(100,c)+'%';$('gcpu').classList.toggle('hot',c>85);$('gcpuv').textContent=c.toFixed(0)+' %'}
  if(mm&&mm.total){var u=100*(1-mm.free/mm.total);$('gram').style.width=u.toFixed(0)+'%';$('gram').classList.toggle('hot',u>90);$('gramv').textContent=u.toFixed(0)+' %'}
- $('gdev').textContent=(s.leases||[]).length}
+ $('gdev').textContent=(s.leases||[]).length;devs(s,dt);lastS=s}
+var acctPrev={},devRow={};
+function devs(s,dt){var box=$('dvb'),names={},rows=[],mx=1250;if(!s.acct){box.textContent='';box.appendChild(el('div','note','Δεν υπάρχει μέτρηση σε αυτή την έκδοση.'));return}
+ (s.leases||[]).forEach(function(l){if(l.host)names[l.ip]=l.host});
+ s.acct.forEach(function(a){var q=acctPrev[a.ip],d=0,u=0;if(q&&dt>0){d=Math.max(0,a.rx-q.rx)/dt;u=Math.max(0,a.tx-q.tx)/dt}
+  acctPrev[a.ip]={rx:a.rx,tx:a.tx};rows.push({ip:a.ip,d:d,u:u,t:a.rx+a.tx,rx:a.rx,tx:a.tx});mx=Math.max(mx,d,u)});
+ rows.sort(function(a,b){return (b.d+b.u)-(a.d+a.u)||b.t-a.t});rows=rows.slice(0,10);
+ var keep={};if(!rows.length){box.textContent='';devRow={};box.appendChild(el('div','note','Καμία κίνηση ακόμη.'));return}
+ if(box.firstChild&&box.firstChild.className==='note')box.textContent='';
+ rows.forEach(function(r,i){var e=devRow[r.ip];keep[r.ip]=1;
+  if(!e){e=el('div','dv');e.appendChild(el('div','nm'));var b=el('div','bars');b.appendChild(el('i'));b.appendChild(el('i','u'));e.appendChild(b);e.appendChild(el('div','rt'));devRow[r.ip]=e}
+  var nm=e.firstChild;nm.textContent=names[r.ip]||r.ip;if(names[r.ip])nm.appendChild(el('small','',r.ip));nm.title='σύνολο ↓ '+bytes(r.rx)+' · ↑ '+bytes(r.tx);
+  e.children[1].children[0].style.width=(100*Math.sqrt(r.d/mx)).toFixed(1)+'%';e.children[1].children[1].style.width=(100*Math.sqrt(r.u/mx)).toFixed(1)+'%';
+  e.children[2].textContent='↓ '+rate(r.d)+'  ↑ '+rate(r.u);
+  if(box.children[i]!==e)box.insertBefore(e,box.children[i]||null)});
+ Object.keys(devRow).forEach(function(ip){if(!keep[ip]){devRow[ip].remove();delete devRow[ip]}})}
 function rate(b){b*=8;return b>=1e6?(b/1e6).toFixed(2)+' Mbit/s':b>=1e3?(b/1e3).toFixed(1)+' kbit/s':Math.round(b)+' bit/s'}
 function mood(m,t,l){$('hero').dataset.mood=m;set('ct',t);set('cl',l)}
 function msg(id,ok,t){var m=$(id);m.className='msg '+(ok?'ok':'err');m.textContent=t}
@@ -357,6 +387,25 @@ function wfsave(on){
  req('POST','/api/wifi',form({on:on?'yes':'no',ssid:$('wfssid').value.trim(),chan:$('wfchan').value,psk:$('wfpsk').value,mode:$('wfmode').value,upssid:$('wfup').value,uppsk:$('wfuppsk').value}),function(st,r){
   if(st===200){dirtyF=false;$('wfpsk').value='';$('wfuppsk').value='';msg('wfmsg',true,on?'Αποθηκεύτηκε. Το Wi-Fi ξεκινά σε λίγα δευτερόλεπτα.':'Το Wi-Fi έκλεισε.');setTimeout(poll,8000)}else msg('wfmsg',false,why(st,r))})}
 $('fwf').addEventListener('submit',function(e){e.preventDefault();wfsave(true)});
+function nets(out){var seen={},list=[],re=/^(.*?)\s+((?:[0-9a-f]{2}:){5}[0-9a-f]{2})\s+(\d+)\s+\S+\s+(-?\d+):-?\d+\s+\d+\s+(\S+)\s*(.*)$/i;
+ out.split('\n').forEach(function(l){var m=re.exec(l);if(!m)return;var n=m[1].trim();if(!n||n==='SSID')return;
+  var o={n:n,ch:+m[3],s:+m[4],sec:/RSN/.test(m[6])?'WPA2':/WPA/.test(m[6])?'WPA':/P/.test(m[5])?'WEP':'ανοιχτό'};
+  if(!seen[n]){seen[n]=o;list.push(o)}else if(o.s>seen[n].s){seen[n].s=o.s;seen[n].ch=o.ch}});
+ return list.sort(function(a,b){return b.s-a.s})}
+function wfscan(tries){req('GET','/api/tool',null,function(st,r){var box=$('wfnets');
+ if(st!==200){msg('wfmsg',false,why(st,r));$('wfscan').disabled=false;return}
+ if(r.running||r.tool!=='scan'){if(tries>0)setTimeout(function(){wfscan(tries-1)},1000);else{$('wfscan').disabled=false;msg('wfmsg',false,'Η αναζήτηση δεν τελείωσε.')}return}
+ $('wfscan').disabled=false;box.textContent='';show('wfnets',true);
+ if(/AP-MODE/.test(r.out)){box.appendChild(el('div','note','Όσο το router εκπέμπει δικό του Wi-Fi δεν μπορεί να ψάξει. Πάτα «Κλείσιμο Wi-Fi» και ξαναδοκίμασε.'));return}
+ var l=nets(r.out||'');if(!l.length){box.appendChild(el('div','note','Δεν βρέθηκε κανένα δίκτυο. Δοκίμασε ξανά σε λίγα δευτερόλεπτα.'));return}
+ l.forEach(function(o){var b=el('button');b.type='button';b.appendChild(el('span','',o.n));
+  var sg=el('span','sig'),lv=o.s>=40?4:o.s>=28?3:o.s>=16?2:1;sg.title='σήμα '+o.s;for(var i=1;i<=4;i++){var x=el('i',i<=lv?'on':'');x.style.height=(i*3)+'px';sg.appendChild(x)}
+  b.appendChild(sg);b.appendChild(el('small','','κανάλι '+o.ch));b.appendChild(el('small','',o.sec));
+  b.addEventListener('click',function(){$('wfup').value=o.n;dirtyF=true;show('wfnets',false);$('wfuppsk').focus();
+   if(o.sec!=='WPA2')msg('wfmsg',false,'Το router συνδέεται μόνο σε δίκτυα WPA2· αυτό είναι '+o.sec+'.');else $('wfmsg').textContent=''});
+  box.appendChild(b)})})}
+$('wfscan').addEventListener('click',function(){$('wfscan').disabled=true;$('wfmsg').textContent='';var box=$('wfnets');box.textContent='';box.appendChild(el('div','note','Ψάχνει δίκτυα…'));show('wfnets',true);
+ req('POST','/api/tool',form({tool:'scan'}),function(st,r){if(st===200)setTimeout(function(){wfscan(20)},1500);else{$('wfscan').disabled=false;show('wfnets',false);msg('wfmsg',false,why(st,r))}})});
 $('wfoff').addEventListener('click',function(){wfsave(false)});
 ['input','change','click'].forEach(function(e){$('fmq').addEventListener(e,function(){dirtyM=true})});
 function mqsave(on){
@@ -397,7 +446,7 @@ $('rb').onclick=function(){if(!confirm('Επανεκκίνηση; Θα ξεκι�
  function ap(v){document.documentElement.dataset.theme=v;$('theme').value=v}ap(t);
  $('theme').onchange=function(){ap(this.value);try{localStorage.setItem('sptheme',this.value)}catch(e){}}})();
 var ttimer=null;
-function twhy(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='target'?'Γράψε στόχο: διεύθυνση IP ή όνομα με τελεία, π.χ. example.com.':r.error==='port'?'Γράψε θύρα από 1 έως 65535.':r.error==='capture'?'Το φίλτρο δέχεται μόνο λατινικά, αριθμούς και . : / ( ) ! = < > & | - [ ]':'Δεν έγινε ('+(r.error||st)+').'}
+function twhy(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='target'?'Γράψε στόχο: διεύθυνση IP ή όνομα με τελεία, π.χ. example.com.':r.error==='port'?'Γράψε θύρα από 1 έως 65535.':r.error==='mac'?'Για Wake-on-LAN γράψε στον στόχο τη MAC της συσκευής, π.χ. a0:b1:c2:d3:e4:f5.':r.error==='iface'?'Αυτό το δίκτυο δεν υπάρχει τώρα στο router.':r.error==='capture'?'Το φίλτρο δέχεται μόνο λατινικά, αριθμούς και . : / ( ) ! = < > & | - [ ]':'Δεν έγινε ('+(r.error||st)+').'}
 function tpoll(){req('GET','/api/tool',null,function(st,r){if(st!==200)return;
  var o=$('tout'),end=o.scrollTop+o.clientHeight>=o.scrollHeight-8;
  o.textContent=r.out||(r.running?'…':r.tool?'(καμία έξοδος)':'Διάλεξε ένα εργαλείο.');if(end)o.scrollTop=o.scrollHeight;
@@ -407,8 +456,30 @@ function tpoll(){req('GET','/api/tool',null,function(st,r){if(st!==200)return;
  if(!r.running&&ttimer){clearInterval(ttimer);ttimer=null}})}
 function trun(o){$('tmsg').textContent='';$('tout').textContent='…';req('POST','/api/tool',form(o),function(st,r){
  if(st===200){if(!ttimer)ttimer=setInterval(tpoll,1000);setTimeout(tpoll,300)}else{$('tout').textContent='';msg('tmsg',false,twhy(st,r))}})}
-['tb1','tb2'].forEach(function(id){$(id).addEventListener('click',function(e){var t=e.target.getAttribute('data-t');if(!t)return;
- trun({tool:t,target:$('tt').value.trim(),port:$('tp').value.trim()})})});
+['tb1','tb2','tb3'].forEach(function(id){$(id).addEventListener('click',function(e){var t=e.target.getAttribute('data-t');if(!t)return;
+ trun({tool:t,target:$('tt').value.trim(),port:$('tp').value.trim(),iface:$('ti').value})})});
+var lastS=null,autoTxt='';
+function tjob(o,done,tries){req('POST','/api/tool',form(o),function(st,r){if(st!==200){done(null,twhy(st,r));return}
+ var n=tries||90,w=function(){req('GET','/api/tool',null,function(st2,r2){tpoll();
+  if(st2===200&&!r2.running&&r2.tool===o.tool)done(r2.out||'');else if(--n>0)setTimeout(w,1000);else done(null,'δεν τελείωσε')})};setTimeout(w,700)})}
+$('auto').addEventListener('click',function(){var s=lastS||{},w=s.wan||{},gw=w.router||'',box=$('ares'),bt=$('auto'),i=0,rows=[];
+ var steps=[
+  {n:'Gateway '+(gw||'(άγνωστο)'),o:gw?{tool:'ping',target:gw}:null,ok:/ [1-9]\d* packets received/,v:/min\/avg\/max\/stddev = [\d.]+\/([\d.]+)/,u:' ms'},
+  {n:'DNS (example.com)',o:{tool:'dns',target:'example.com'},ok:/address /,v:/answer in (\d+) ms/,u:' ms'},
+  {n:'Internet (ping 9.9.9.9)',o:{tool:'ping',target:'9.9.9.9'},ok:/ [1-9]\d* packets received/,v:/min\/avg\/max\/stddev = [\d.]+\/([\d.]+)/,u:' ms'},
+  {n:'HTTPS προς τα έξω (θύρα 443)',o:{tool:'port',target:'9.9.9.9',port:'443'},ok:/succeeded/},
+  {n:'DHCP στο '+$('ti').selectedOptions[0].textContent,o:{tool:'dhcpd',iface:$('ti').value},ok:/as it should be/,v:/(\d+) (?:other )?DHCP servers? /,u:' server'},
+  {n:'Συσκευές στο '+$('ti').selectedOptions[0].textContent,o:{tool:'sweep',iface:$('ti').value},ok:/device/,v:/(\d+) devices? answered/,u:''},
+  {n:'Γείτονας switch (έως 65 s)',o:{tool:'lldp',iface:$('ti').value},ok:/LLDP|CDP/,opt:true}];
+ bt.disabled=true;show('arep',false);box.textContent='';show('ares',true);
+ var sy=s.system||{};autoTxt='Speedport NetBSD · αυτόματος έλεγχος\n'+new Date().toLocaleString('el-GR')+'\nRouter: '+(sy.hostname||'')+' · '+(sy.release||'')+'\nWAN: '+(w.state||'—')+' '+(w.ip||'')+' gateway '+gw+'\nΘύρες: '+(s.ports||'')+'\n';
+ steps.forEach(function(p){var d=el('div');d.appendChild(el('span','wt','·'));d.appendChild(el('span','',p.n));d.appendChild(el('small','',''));box.appendChild(d);rows.push(d)});
+ (function next(){if(i>=steps.length){bt.disabled=false;show('arep',true);return}var p=steps[i],d=rows[i++];
+  var fin=function(out,err){var good=out!==null&&p.ok.test(out),m=out&&p.v?p.v.exec(out):null;
+   d.children[0].className=good?'ok':p.opt?'wt':'no';d.children[0].textContent=good?'✓':p.opt?'–':'✗';d.children[2].textContent=err||(m?m[1]+p.u:good?'':p.opt?'δεν ακούστηκε':'');
+   autoTxt+='\n== '+p.n+': '+(good?'OK':p.opt?'τίποτα':'ΑΠΟΤΥΧΙΑ')+'\n'+(out||err||'')+'\n';next()};
+  d.children[0].textContent='…';if(!p.o){fin(null,'δεν υπάρχει gateway');return}tjob(p.o,fin)})()});
+$('arep').addEventListener('click',function(){var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([autoTxt],{type:'text/plain;charset=utf-8'}));a.download='speedport-elegxos.txt';document.body.appendChild(a);a.click();a.remove()});
 function tcap(t){trun({tool:t,iface:$('ci').value,secs:$('cs').value,filter:$('cf').value.trim()})}
 $('csn').addEventListener('click',function(){tcap('sniff')});
 $('ccp').addEventListener('click',function(){tcap('capture')});

@@ -15,6 +15,11 @@
  * filters of the chosen interface itself, so NAT applies as usual.  The
  * answers come back through the normal path.  Packets larger than the
  * MTU of the outgoing interface are dropped.
+ *
+ * The same hooks count IPv4 bytes per device on the LAN side (bcmeth0
+ * and lan1), by address: hw.ifgw.acct is a table of struct ifacct_ent,
+ * read by the dashboard.  When the table is full the entry that was
+ * quiet the longest is reused.
  */
 
 #include <sys/cdefs.h>
@@ -43,6 +48,79 @@ static struct in_addr	ifgw_gw;		/* 0: off */
 static bool		ifgw_hooked;
 static uint64_t		ifgw_npkts, ifgw_ndrops;
 
+#define	IFACCT_N	64
+struct ifacct_ent {
+	uint32_t	addr;		/* network order; 0: free */
+	uint32_t	last;		/* time_uptime of the last packet */
+	uint64_t	rx;		/* bytes to the device */
+	uint64_t	tx;		/* bytes from the device */
+};
+static struct ifacct_ent ifacct_tab[IFACCT_N];
+static u_int		ifacct_hint;
+
+static void
+ifacct_count(struct mbuf *m, struct ifnet *ifp, int dir)
+{
+	struct ifacct_ent *e, *old;
+	struct sockaddr_in sin;
+	struct ip *ip;
+	uint32_t a;
+	u_int i;
+
+	if ((strcmp(ifp->if_xname, "bcmeth0") != 0 &&
+	    strcmp(ifp->if_xname, "lan1") != 0) ||
+	    m->m_len < (int)sizeof(*ip))
+		return;
+	ip = mtod(m, struct ip *);
+	a = dir == PFIL_IN ? ip->ip_src.s_addr : ip->ip_dst.s_addr;
+	if (a == 0 || a == INADDR_BROADCAST || IN_MULTICAST(a))
+		return;
+	e = &ifacct_tab[ifacct_hint];
+	if (e->addr != a) {
+		old = NULL;
+		for (i = 0, e = ifacct_tab; i < IFACCT_N; i++, e++) {
+			if (e->addr == a)
+				break;
+			if (old == NULL || (old->addr != 0 &&
+			    (e->addr == 0 || e->last < old->last)))
+				old = e;
+		}
+		if (i == IFACCT_N) {
+			/*
+			 * New entries only for devices that sent something
+			 * themselves: not the router's own addresses, not
+			 * what a scan from here sends to empty addresses.
+			 */
+			struct in_addr ia = { .s_addr = a };
+
+			if (dir != PFIL_IN)
+				return;
+
+			sockaddr_in_init(&sin, &ia, 0);
+			if (in_broadcast(ia, ifp) ||
+			    ifa_ifwithaddr(sintosa(&sin)) != NULL)
+				return;
+			e = old;
+			e->addr = a;
+			e->rx = e->tx = 0;
+		}
+		ifacct_hint = e - ifacct_tab;
+	}
+	e->last = (uint32_t)time_uptime;
+	if (dir == PFIL_IN)
+		e->tx += m->m_pkthdr.len;
+	else
+		e->rx += m->m_pkthdr.len;
+}
+
+static int
+ifacct_out_hook(void *arg, struct mbuf **mp, struct ifnet *ifp, int dir)
+{
+	if (*mp != NULL)
+		ifacct_count(*mp, ifp, PFIL_OUT);
+	return 0;
+}
+
 static int
 ifgw_hook(void *arg, struct mbuf **mp, struct ifnet *ifp, int dir)
 {
@@ -51,6 +129,7 @@ ifgw_hook(void *arg, struct mbuf **mp, struct ifnet *ifp, int dir)
 	struct ifnet *ofp;
 	struct ip *ip;
 
+	ifacct_count(m, ifp, PFIL_IN);
 	if (ifgw_gw.s_addr == 0 || strcmp(ifp->if_xname, ifgw_in) != 0 ||
 	    m->m_len < (int)sizeof(*ip))
 		return 0;
@@ -97,6 +176,39 @@ ifgw_hook(void *arg, struct mbuf **mp, struct ifnet *ifp, int dir)
 	return 0;
 }
 
+/* the pfil head does not exist yet when the sysctl tree is set up */
+static int
+ifgw_attach(void)
+{
+	int error;
+
+	if (ifgw_hooked)
+		return 0;
+	error = pfil_add_hook(ifgw_hook, NULL, PFIL_IN, inet_pfil_hook);
+	if (error)
+		return error;
+	error = pfil_add_hook(ifacct_out_hook, NULL, PFIL_OUT, inet_pfil_hook);
+	if (error) {
+		pfil_remove_hook(ifgw_hook, NULL, PFIL_IN, inet_pfil_hook);
+		return error;
+	}
+	ifgw_hooked = true;
+	return 0;
+}
+
+static int
+ifgw_sysctl_acct(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	int error;
+
+	if ((error = ifgw_attach()) != 0)
+		return error;
+	node.sysctl_data = ifacct_tab;
+	node.sysctl_size = sizeof(ifacct_tab);
+	return sysctl_lookup(SYSCTLFN_CALL(&node));
+}
+
 static int
 ifgw_sysctl_gw(SYSCTLFN_ARGS)
 {
@@ -117,12 +229,8 @@ ifgw_sysctl_gw(SYSCTLFN_ARGS)
 	buf[sizeof(buf) - 1] = '\0';
 	if (inet_aton(buf, &a) != 1)
 		return EINVAL;
-	if (!ifgw_hooked) {
-		error = pfil_add_hook(ifgw_hook, NULL, PFIL_IN, inet_pfil_hook);
-		if (error)
-			return error;
-		ifgw_hooked = true;
-	}
+	if ((error = ifgw_attach()) != 0)
+		return error;
 	ifgw_gw = a;
 	return 0;
 }
@@ -151,4 +259,8 @@ SYSCTL_SETUP(sysctl_ifgw_setup, "sysctl hw.ifgw subtree setup")
 	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READONLY,
 	    CTLTYPE_QUAD, "drops", SYSCTL_DESCR("packets dropped"),
 	    NULL, 0, &ifgw_ndrops, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READONLY,
+	    CTLTYPE_STRUCT, "acct", SYSCTL_DESCR("bytes per LAN device"),
+	    ifgw_sysctl_acct, 0, NULL, sizeof(ifacct_tab),
+	    CTL_CREATE, CTL_EOL);
 }

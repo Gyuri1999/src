@@ -214,6 +214,19 @@ wifi)	case "$2" in
 	*)	echo "usage: rc.router wifi on|off"; exit 1 ;;
 	esac
 	exit 0 ;;
+scan)	# Wi-Fi networks in range, for the dashboard
+	if [ -f /var/run/hostapd.pid ]; then
+		echo "AP-MODE"		# the radio is busy as access point
+	elif [ -f /var/run/wpa_supplicant.pid ]; then
+		ifconfig $WIFI_IF list scan
+	else
+		ifconfig $WIFI_IF -mediaopt hostap 2>/dev/null
+		ifconfig $WIFI_IF media autoselect mode 11g up
+		sleep 6
+		ifconfig $WIFI_IF list scan
+		ifconfig $WIFI_IF down
+	fi
+	exit 0 ;;
 dhcp)	start_dhcp; exit 0 ;;
 dns)	start_dns; exit 0 ;;
 web)	start_web; exit 0 ;;
@@ -251,6 +264,7 @@ fi
 start_dhcp
 start_dns
 start_web
+ifconfig lo0 inet 127.0.0.1 up
 # tcpdump (dashboard tools) drops root into this empty directory
 mkdir -p /var/chroot/tcpdump
 start_lan1

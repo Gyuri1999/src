@@ -462,6 +462,34 @@ status_file_kv(struct buf *b, const char *name, const char *path)
 }
 
 /* Wi-Fi: is a passphrase stored, is the access point running */
+/* bytes per LAN device, counted by the kernel (hw.ifgw.acct) */
+static void
+status_acct(struct buf *b)
+{
+	struct {
+		uint32_t addr, last;
+		uint64_t rx, tx;
+	} t[64];
+	size_t len = sizeof(t), i;
+	char ip[INET_ADDRSTRLEN];
+	struct in_addr a;
+
+	if (sysctlbyname("hw.ifgw.acct", t, &len, NULL, 0) != 0)
+		return;
+	bprintf(b, "\"acct\":[");
+	for (i = 0; i < len / sizeof(t[0]); i++) {
+		if (t[i].addr == 0)
+			continue;
+		a.s_addr = t[i].addr;
+		if (inet_ntop(AF_INET, &a, ip, sizeof(ip)) == NULL)
+			continue;
+		bprintf(b, "{\"ip\":\"%s\",\"rx\":%llu,\"tx\":%llu},", ip,
+		    (unsigned long long)t[i].rx, (unsigned long long)t[i].tx);
+	}
+	bend(b, ']');
+	bput(b, ",", 1);
+}
+
 static void
 status_wifi(struct buf *b)
 {
@@ -755,6 +783,7 @@ api_status(int fd, bool setup)
 		status_file_kv(&b, "wan2", "/tmp/wan2.state");
 		status_dns(&b);
 		status_leases(&b);
+		status_acct(&b);
 		status_file_kv(&b, "conf", conffile);
 		status_wifi(&b);
 		status_mqtt(&b);
@@ -1287,7 +1316,7 @@ tool_stop(void)
 
 /* name or address to addresses, and an address back to a name */
 static void
-tool_dns(const char *target)
+tool_dns(const char *target, const char *unused)
 {
 	struct addrinfo hints, *res, *ai;
 	struct timeval t0, t1;
@@ -1319,9 +1348,270 @@ tool_dns(const char *target)
 	    (t1.tv_usec - t0.tv_usec) / 1000));
 }
 
+/* IPv4 address, netmask and broadcast address of an interface */
+static bool
+if_inet(const char *ifname, struct in_addr *addr, struct in_addr *mask,
+    struct in_addr *brd)
+{
+	struct ifaddrs *ifa, *i;
+	bool ok = false;
+
+	if (getifaddrs(&ifa) != 0)
+		return false;
+	for (i = ifa; i != NULL && !ok; i = i->ifa_next) {
+		if (strcmp(i->ifa_name, ifname) != 0 || i->ifa_addr == NULL ||
+		    i->ifa_addr->sa_family != AF_INET ||
+		    i->ifa_netmask == NULL)
+			continue;
+		*addr = ((struct sockaddr_in *)(void *)i->ifa_addr)->sin_addr;
+		*mask = ((struct sockaddr_in *)(void *)i->ifa_netmask)->sin_addr;
+		brd->s_addr = addr->s_addr | ~mask->s_addr;
+		ok = true;
+	}
+	freeifaddrs(ifa);
+	return ok;
+}
+
+/*
+ * Every address of the interface's network gets one small UDP packet,
+ * which makes the kernel ask for it with ARP; then the ARP table shows
+ * who is there, also devices that do not answer ping.
+ */
+static void
+tool_sweep(const char *ifname, const char *unused)
+{
+	struct in_addr addr, mask, brd;
+	struct sockaddr_in sin;
+	char line[256], tag[32];
+	uint32_t net, last, h;
+	int s, n = 0;
+	FILE *f;
+
+	if (!if_inet(ifname, &addr, &mask, &brd)) {
+		printf("%s has no IPv4 address\n", ifname);
+		return;
+	}
+	/* at most 254 addresses around our own */
+	if (ntohl(mask.s_addr) < 0xffffff00U)
+		mask.s_addr = htonl(0xffffff00U);
+	net = ntohl(addr.s_addr & mask.s_addr);
+	last = net | ~ntohl(mask.s_addr);
+	if ((s = socket(AF_INET, SOCK_DGRAM, 0)) < 0)
+		return;
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_len = sizeof(sin);
+	sin.sin_family = AF_INET;
+	sin.sin_port = htons(9);
+	for (h = net + 1; h < last; h++) {
+		if (h == ntohl(addr.s_addr))
+			continue;
+		sin.sin_addr.s_addr = htonl(h);
+		(void)sendto(s, "", 1, 0, (struct sockaddr *)&sin, sizeof(sin));
+		if ((h & 3) == 0)
+			usleep(10000);
+	}
+	close(s);
+	sleep(2);
+	sin.sin_addr.s_addr = htonl(net);
+	printf("network %s/%d on %s\n", inet_ntoa(sin.sin_addr),
+	    32 - (ffs((int)ntohl(mask.s_addr)) - 1), ifname);
+	snprintf(tag, sizeof(tag), " on %s ", ifname);
+	if ((f = popen("/usr/sbin/arp -an", "r")) == NULL)
+		return;
+	while (fgets(line, sizeof(line), f) != NULL) {
+		char *ip = strchr(line, '('), *e, *at;
+
+		if (strstr(line, tag) == NULL || strstr(line, "incomplete") ||
+		    ip == NULL || (e = strchr(ip, ')')) == NULL ||
+		    (at = strstr(e, " at ")) == NULL)
+			continue;
+		*e = '\0';
+		at += 4;
+		at[strcspn(at, " \n")] = '\0';
+		printf("  %-16s %s\n", ip + 1, at);
+		n++;
+	}
+	pclose(f);
+	printf("%d device%s answered\n", n, n == 1 ? "" : "s");
+}
+
+/* Wake-on-LAN magic packet to the interface's broadcast address */
+static void
+tool_wol(const char *mac, const char *ifname)
+{
+	struct in_addr addr, mask, brd;
+	struct sockaddr_in sin;
+	unsigned int m[6];
+	u_char pkt[102];
+	int s, i, on = 1;
+
+	if (sscanf(mac, "%2x:%2x:%2x:%2x:%2x:%2x", &m[0], &m[1], &m[2], &m[3],
+	    &m[4], &m[5]) != 6 || !if_inet(ifname, &addr, &mask, &brd) ||
+	    (s = socket(AF_INET, SOCK_DGRAM, 0)) < 0) {
+		printf("cannot send on %s\n", ifname);
+		return;
+	}
+	memset(pkt, 0xff, 6);
+	for (i = 6; i < (int)sizeof(pkt); i++)
+		pkt[i] = (u_char)m[i % 6];
+	setsockopt(s, SOL_SOCKET, SO_BROADCAST, &on, sizeof(on));
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_len = sizeof(sin);
+	sin.sin_family = AF_INET;
+	sin.sin_port = htons(9);
+	sin.sin_addr = brd;
+	for (i = 0; i < 3; i++) {
+		if (sendto(s, pkt, sizeof(pkt), 0, (struct sockaddr *)&sin,
+		    sizeof(sin)) < 0) {
+			printf("send: %s\n", strerror(errno));
+			break;
+		}
+		usleep(100000);
+	}
+	close(s);
+	if (i == 3)
+		printf("magic packet for %s sent 3 times to %s on %s\n", mac,
+		    inet_ntoa(brd), ifname);
+}
+
+/*
+ * Who hands out addresses here?  One DHCPDISCOVER from a made-up client,
+ * then every server that offers is listed.  More than one answer on a
+ * network usually means a forgotten router or access point.
+ */
+static void
+tool_dhcp(const char *ifname, const char *unused)
+{
+	struct in_addr addr, mask, brd, a;
+	struct sockaddr_in sin, from;
+	struct timeval tv, end, now;
+	u_char pkt[548], buf[1500], *o, *oe;
+	uint32_t xid, seen[16];
+	socklen_t fl;
+	fd_set rf;
+	ssize_t n;
+	int s, on = 1, nseen = 0, i;
+	bool own;
+
+	if (!if_inet(ifname, &addr, &mask, &brd)) {
+		printf("%s has no IPv4 address\n", ifname);
+		return;
+	}
+	/* our own server on this interface does not hear our question */
+	own = (strcmp(ifname, "bcmeth0") == 0 &&
+	    access("/var/run/spdhcpd.pid", F_OK) == 0) ||
+	    (strcmp(ifname, "lan1") == 0 &&
+	    access("/var/run/spdhcpd1.pid", F_OK) == 0);
+	if ((s = socket(AF_INET, SOCK_DGRAM, 0)) < 0)
+		return;
+	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+	setsockopt(s, SOL_SOCKET, SO_REUSEPORT, &on, sizeof(on));
+	setsockopt(s, SOL_SOCKET, SO_BROADCAST, &on, sizeof(on));
+	memset(&sin, 0, sizeof(sin));
+	sin.sin_len = sizeof(sin);
+	sin.sin_family = AF_INET;
+	sin.sin_port = htons(68);
+	if (bind(s, (struct sockaddr *)&sin, sizeof(sin)) < 0) {
+		printf("cannot listen on the DHCP client port: %s\n",
+		    strerror(errno));
+		return;
+	}
+	xid = arc4random();
+	memset(pkt, 0, sizeof(pkt));
+	pkt[0] = 1;			/* BOOTREQUEST */
+	pkt[1] = 1;			/* Ethernet */
+	pkt[2] = 6;
+	memcpy(pkt + 4, &xid, 4);
+	pkt[10] = 0x80;			/* answer by broadcast */
+	pkt[28] = 0x02;			/* made-up client address */
+	arc4random_buf(pkt + 29, 5);
+	memcpy(pkt + 236, "\x63\x82\x53\x63", 4);
+	o = pkt + 240;
+	*o++ = 53; *o++ = 1; *o++ = 1;	/* DHCPDISCOVER */
+	*o++ = 55; *o++ = 3; *o++ = 1; *o++ = 3; *o++ = 6;
+	*o++ = 255;
+	sin.sin_port = htons(67);
+	sin.sin_addr = brd;
+	if (sendto(s, pkt, 300, 0, (struct sockaddr *)&sin, sizeof(sin)) < 0) {
+		printf("send: %s\n", strerror(errno));
+		return;
+	}
+	printf("asked on %s (%s), waiting 5 s\n", ifname, inet_ntoa(brd));
+	fflush(stdout);
+	gettimeofday(&end, NULL);
+	end.tv_sec += 5;
+	for (;;) {
+		gettimeofday(&now, NULL);
+		if (!timercmp(&now, &end, <))
+			break;
+		timersub(&end, &now, &tv);
+		FD_ZERO(&rf);
+		FD_SET(s, &rf);
+		if (select(s + 1, &rf, NULL, NULL, &tv) <= 0)
+			break;
+		fl = sizeof(from);
+		n = recvfrom(s, buf, sizeof(buf), 0, (struct sockaddr *)&from,
+		    &fl);
+		if (n < 244 || buf[0] != 2 || memcmp(buf + 4, &xid, 4) != 0 ||
+		    memcmp(buf + 236, "\x63\x82\x53\x63", 4) != 0)
+			continue;
+		uint32_t server = from.sin_addr.s_addr, router = 0, dns = 0;
+		uint32_t lease = 0, nm = 0;
+		for (o = buf + 240, oe = buf + n; o < oe && *o != 255; ) {
+			if (*o == 0) {
+				o++;
+				continue;
+			}
+			if (o + 2 > oe || o + 2 + o[1] > oe)
+				break;
+			if (o[1] >= 4) {
+				if (*o == 54) memcpy(&server, o + 2, 4);
+				else if (*o == 3) memcpy(&router, o + 2, 4);
+				else if (*o == 6) memcpy(&dns, o + 2, 4);
+				else if (*o == 1) memcpy(&nm, o + 2, 4);
+				else if (*o == 51) memcpy(&lease, o + 2, 4);
+			}
+			o += 2 + o[1];
+		}
+		for (i = 0; i < nseen && seen[i] != server; i++)
+			;
+		if (i < nseen || nseen == 16)
+			continue;
+		seen[nseen++] = server;
+		a.s_addr = server;
+		printf("server %s%s\n", inet_ntoa(a),
+		    server == addr.s_addr ? "  (this router)" : "");
+		memcpy(&a, buf + 16, 4);
+		printf("  offers  %s", inet_ntoa(a));
+		a.s_addr = nm;
+		printf(" mask %s\n", inet_ntoa(a));
+		a.s_addr = router;
+		printf("  gateway %s", inet_ntoa(a));
+		a.s_addr = dns;
+		printf("  dns %s  lease %u s\n", inet_ntoa(a),
+		    (unsigned)ntohl(lease));
+		fflush(stdout);
+	}
+	close(s);
+	if (own && nseen == 0)
+		printf("only this router gives addresses here, "
+		    "as it should be\n");
+	else if (own)
+		printf("WARNING: %d other DHCP server%s besides this router\n",
+		    nseen, nseen == 1 ? "" : "s");
+	else if (nseen == 0)
+		printf("no DHCP server answered\n");
+	else if (nseen == 1)
+		printf("1 DHCP server, as it should be\n");
+	else
+		printf("WARNING: %d DHCP servers answer on this network\n",
+		    nseen);
+}
+
 static bool
 tool_start(int cfd, const char *name, char *const argv[], int secs,
-    const char *dnsname)
+    void (*fn)(const char *, const char *), const char *arg1,
+    const char *arg2)
 {
 	pid_t pid, kid;
 	int out, i, st;
@@ -1352,7 +1642,7 @@ tool_start(int cfd, const char *name, char *const argv[], int secs,
 			execv(argv[0], argv);
 			printf("%s: %s\n", argv[0], strerror(errno));
 		} else {
-			tool_dns(dnsname);
+			fn(arg1, arg2);
 			fflush(stdout);
 		}
 		_exit(127);
@@ -1413,7 +1703,9 @@ api_tool(int fd, struct kv *f)
 	struct in_addr a;
 	long port, secs, count;
 	int n = 0, limit = 20;
-	bool dns = false;
+	void (*fn)(const char *, const char *) = NULL;
+	const char *arg1 = target, *arg2 = NULL;
+	unsigned int m[6];
 
 	if (tool == NULL) {
 		reply_err(fd, 400, "invalid");
@@ -1468,12 +1760,56 @@ api_tool(int fd, struct kv *f)
 		argv[n++] = a1;
 		limit = 8;
 	} else if (strcmp(tool, "dns") == 0) {
-		dns = true;
+		fn = tool_dns;
 		limit = 12;
+	} else if (strcmp(tool, "sweep") == 0 || strcmp(tool, "dhcpd") == 0 ||
+	    strcmp(tool, "wol") == 0 || strcmp(tool, "lldp") == 0 ||
+	    strcmp(tool, "vlan") == 0) {
+		if (iface == NULL || !valid_ifname(iface)) {
+			reply_err(fd, 400, "iface");
+			return;
+		}
+		strlcpy(a2, iface, sizeof(a2));
+		if (strcmp(tool, "sweep") == 0) {
+			fn = tool_sweep;
+			arg1 = a2;
+			limit = 15;
+		} else if (strcmp(tool, "dhcpd") == 0) {
+			fn = tool_dhcp;
+			arg1 = a2;
+			limit = 10;
+		} else if (strcmp(tool, "wol") == 0) {
+			if (strlen(target) != 17 || sscanf(target,
+			    "%2x:%2x:%2x:%2x:%2x:%2x", &m[0], &m[1], &m[2],
+			    &m[3], &m[4], &m[5]) != 6) {
+				reply_err(fd, 400, "mac");
+				return;
+			}
+			fn = tool_wol;
+			arg2 = a2;
+			limit = 5;
+		} else {
+			bool lldp = strcmp(tool, "lldp") == 0;
+
+			argv[n++] = __UNCONST("/usr/sbin/tcpdump");
+			argv[n++] = __UNCONST("-n");
+			argv[n++] = __UNCONST(lldp ? "-v" : "-e");
+			argv[n++] = __UNCONST("-l");
+			argv[n++] = __UNCONST("-i");
+			argv[n++] = a2;
+			argv[n++] = __UNCONST("-s");
+			argv[n++] = __UNCONST("1500");
+			argv[n++] = __UNCONST("-c");
+			argv[n++] = __UNCONST(lldp ? "1" : "40");
+			/* LLDP, or CDP's multicast address */
+			argv[n++] = __UNCONST(lldp ? "ether proto 0x88cc or "
+			    "ether dst 01:00:0c:cc:cc:cc" : "vlan");
+			limit = lldp ? 65 : 20;
+		}
 	} else if (strcmp(tool, "scan") == 0) {
-		argv[n++] = __UNCONST("/sbin/ifconfig");
-		argv[n++] = __UNCONST("bnw0");
-		argv[n++] = __UNCONST("list");
+		/* rc.router brings the radio up for it when the Wi-Fi is off */
+		argv[n++] = __UNCONST("/bin/sh");
+		argv[n++] = __UNCONST("/etc/rc.router");
 		argv[n++] = __UNCONST("scan");
 	} else if (strcmp(tool, "arp") == 0) {
 		argv[n++] = __UNCONST("/usr/sbin/arp");
@@ -1532,7 +1868,8 @@ api_tool(int fd, struct kv *f)
 	}
 	argv[n] = NULL;
 	fprintf(stderr, "tool: %s\n", tool);
-	if (!tool_start(fd, tool, dns ? NULL : argv, limit, target))
+	if (!tool_start(fd, tool, fn != NULL ? NULL : argv, limit, fn, arg1,
+	    arg2))
 		reply_err(fd, 500, "fork");
 	else
 		reply_json(fd, 200, "{\"started\":true}");
