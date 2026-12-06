@@ -42,6 +42,7 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <net/bpf.h>
 
 #include <net80211/ieee80211_var.h>
+#include <net80211/ieee80211_amrr.h>
 
 #include <mips/cache.h>
 #include <mips/cpuregs.h>
@@ -129,6 +130,11 @@ __KERNEL_RCSID(0, "$NetBSD$");
 
 #define	BNW_NSLOTS		64
 
+struct bnw_node {
+	struct ieee80211_node	bn_ni;		/* must be first */
+	struct ieee80211_amrr_node bn_amn;
+};
+
 struct bnw_softc {
 	device_t		sc_dev;
 	pci_chipset_tag_t	sc_pc;
@@ -166,6 +172,9 @@ struct bnw_softc {
 	int			sc_txidx, sc_txused, sc_tx_timer;
 	bool			sc_txbusy[BNW_NSLOTS], sc_txnoack[BNW_NSLOTS];
 	struct ieee80211_node	*sc_txni[BNW_NSLOTS];
+	bool			sc_txrc[BNW_NSLOTS];	/* counts for AMRR */
+	struct ieee80211_amrr	sc_amrr;
+	u_int			sc_amrrtick;
 	u_int			sc_nintr, sc_nrx, sc_ntx, sc_ntxack;
 	int			sc_dbgtick;
 	struct mbuf		*sc_beacon;	/* access point mode */
@@ -742,6 +751,15 @@ bnw_txeof(struct bnw_softc *sc)
 			continue;
 		sc->sc_txbusy[slot] = false;
 		if (sc->sc_txni[slot] != NULL) {
+			if (sc->sc_txrc[slot]) {
+				struct bnw_node *bn =
+				    (struct bnw_node *)sc->sc_txni[slot];
+
+				/* bits 12-15: number of transmissions */
+				bn->bn_amn.amn_txcnt++;
+				if (!(v0 & 2) || ((v0 >> 12) & 0xf) > 1)
+					bn->bn_amn.amn_retrycnt++;
+			}
 			ieee80211_free_node(sc->sc_txni[slot]);
 			sc->sc_txni[slot] = NULL;
 		}
@@ -814,6 +832,8 @@ bnw_intr(void *arg)
 	return 1;
 }
 
+static void	bnw_amrr_node(void *, struct ieee80211_node *);
+
 /*
  * Until an interrupt has been seen, poll every tick; afterwards this
  * only catches a lost one.
@@ -826,6 +846,17 @@ bnw_tick(void *arg)
 	if (!sc->sc_running)
 		return;
 	softint_schedule(sc->sc_sih);
+	if (sc->sc_nintr != 0 && ++sc->sc_amrrtick >= 2) {
+		int s = splnet();
+
+		sc->sc_amrrtick = 0;
+		if (sc->sc_ic.ic_opmode == IEEE80211_M_STA)
+			bnw_amrr_node(sc, sc->sc_ic.ic_bss);
+		else
+			ieee80211_iterate_nodes(&sc->sc_ic.ic_sta,
+			    bnw_amrr_node, sc);
+		splx(s);
+	}
 	if ((sc->sc_if.if_flags & IFF_DEBUG) && ++sc->sc_dbgtick >= 10) {
 		sc->sc_dbgtick = 0;
 		printf("%s: tx %u acked %u rx %u\n", device_xname(sc->sc_dev),
@@ -938,14 +969,17 @@ bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni)
 	mcast = IEEE80211_IS_MULTICAST(wh->i_addr1);
 
 	rate = 2;
+	sc->sc_txrc[slot] = false;
 	if ((wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) ==
 	    IEEE80211_FC0_TYPE_DATA && !mcast && ni != NULL &&
 	    ni->ni_rates.rs_nrates > 0) {
 		if (ic->ic_fixed_rate != -1 &&
 		    ic->ic_fixed_rate < ni->ni_rates.rs_nrates)
 			rate = ni->ni_rates.rs_rates[ic->ic_fixed_rate];
-		else
+		else {
 			rate = ni->ni_rates.rs_rates[ni->ni_txrate];
+			sc->sc_txrc[slot] = true;
+		}
 		rate &= IEEE80211_RATE_VAL;
 		if (rate == 0)
 			rate = 2;
@@ -1187,11 +1221,42 @@ bnw_set_tim(struct ieee80211_node *ni, int set)
 	bnw_beacon_upload(sc);
 }
 
-/* No rate control yet: start at 24 Mb/s or the best rate below it. */
+static struct ieee80211_node *
+bnw_node_alloc(struct ieee80211_node_table *nt)
+{
+	struct bnw_node *bn;
+
+	bn = malloc(sizeof(*bn), M_80211_NODE, M_NOWAIT | M_ZERO);
+	return bn != NULL ? &bn->bn_ni : NULL;
+}
+
+/* AMRR: once a second, move each station's rate by its retry ratio */
+static void
+bnw_amrr_node(void *arg, struct ieee80211_node *ni)
+{
+	struct bnw_softc *sc = arg;
+	struct bnw_node *bn = (struct bnw_node *)ni;
+	int old = ni->ni_txrate;
+
+	if (ni->ni_rates.rs_nrates == 0 ||
+	    bn->bn_amn.amn_success_threshold == 0)
+		return;
+	ieee80211_amrr_choose(&sc->sc_amrr, ni, &bn->bn_amn);
+	if (ni->ni_txrate != old && (sc->sc_if.if_flags & IFF_DEBUG))
+		printf("%s: %s rate %d -> %d (x 500 kb/s)\n",
+		    device_xname(sc->sc_dev), ether_sprintf(ni->ni_macaddr),
+		    ni->ni_rates.rs_rates[old] & IEEE80211_RATE_VAL,
+		    ni->ni_rates.rs_rates[ni->ni_txrate] & IEEE80211_RATE_VAL);
+}
+
+/* Start at 24 Mb/s or the best rate below it; AMRR takes it from there. */
 static void
 bnw_newassoc(struct ieee80211_node *ni, int isnew)
 {
+	struct bnw_softc *sc = ni->ni_ic->ic_ifp->if_softc;
 	int i;
+
+	ieee80211_amrr_node_init(&sc->sc_amrr, &((struct bnw_node *)ni)->bn_amn);
 
 	for (i = ni->ni_rates.rs_nrates - 1; i > 0 &&
 	    (ni->ni_rates.rs_rates[i] & IEEE80211_RATE_VAL) > 48; i--)
@@ -1410,6 +1475,9 @@ bnw_net_attach(struct bnw_softc *sc)
 	sc->sc_newstate = ic->ic_newstate;
 	ic->ic_newstate = bnw_newstate;
 	ic->ic_newassoc = bnw_newassoc;
+	ic->ic_node_alloc = bnw_node_alloc;
+	sc->sc_amrr.amrr_min_success_threshold = 1;
+	sc->sc_amrr.amrr_max_success_threshold = 10;
 	ic->ic_updateslot = bnw_updateslot;
 	sc->sc_set_tim = ic->ic_set_tim;
 	ic->ic_set_tim = bnw_set_tim;
