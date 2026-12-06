@@ -7,6 +7,9 @@
  * The CPU sits on the switch's IMP port.  The switch is split with
  * port-based VLANs into a LAN (bcmeth0: every port but the WAN port) and
  * a WAN (wan0: one port, hw.bcmeth0.wan_port, default 3; -1 = all LAN).
+ * hw.bcmeth0.pass_ports (a bit mask, default 0) takes two or more LAN
+ * ports away from the CPU: they only see each other, like a separate
+ * switch, e.g. for a second router and the machines that use it.
  * TX descriptors name the destination ports; RX descriptors carry the
  * source port in the status bits 9:8, which picks the interface.  Frames
  * are copied to and from fixed DMA buffers (no mbuf mapping): simple, and
@@ -159,6 +162,7 @@ struct bcmeth_softc {
 
 	int			sc_phybase;
 	int			sc_wanport;		/* -1: none */
+	u_int			sc_pass;		/* ports not ours */
 	uint8_t			sc_link[NPORTS];
 	uint64_t		sc_rxport[16];		/* frames per port */
 	struct {
@@ -318,7 +322,7 @@ bcmeth_portmask(struct bcmeth_softc *sc, int idx)
 	u_int all = (1U << NPORTS) - 1;
 	u_int wan = sc->sc_wanport >= 0 ? 1U << sc->sc_wanport : 0;
 
-	return idx == IF_WAN ? wan : all & ~wan;
+	return idx == IF_WAN ? wan : all & ~wan & ~sc->sc_pass;
 }
 
 /* Port-based VLANs: LAN ports see each other and the CPU, so does WAN. */
@@ -329,9 +333,13 @@ bcmeth_vlan_setup(struct bcmeth_softc *sc)
 	u_int wan = bcmeth_portmask(sc, IF_WAN);
 	int p;
 
-	for (p = 0; p < NPORTS; p++)
-		SW16(SW_PVLAN_PAGE, SW_PVLAN(p)) = (1U << IMP_PORT) |
-		    ((wan & (1U << p)) ? wan : lan);
+	for (p = 0; p < NPORTS; p++) {
+		if (sc->sc_pass & (1U << p))
+			SW16(SW_PVLAN_PAGE, SW_PVLAN(p)) = sc->sc_pass;
+		else
+			SW16(SW_PVLAN_PAGE, SW_PVLAN(p)) = (1U << IMP_PORT) |
+			    ((wan & (1U << p)) ? wan : lan);
+	}
 	SW16(SW_PVLAN_PAGE, SW_PVLAN(IMP_PORT)) =
 	    (1U << IMP_PORT) | lan | wan;
 }
@@ -351,10 +359,36 @@ bcmeth_sysctl_wanport(SYSCTLFN_ARGS)
 		return EINVAL;
 	s = splnet();
 	sc->sc_wanport = v;
+	if (v >= 0 && (sc->sc_pass & (1U << v)))
+		sc->sc_pass = 0;	/* the WAN port cannot be in the group */
 	bcmeth_vlan_setup(sc);
 	memset(sc->sc_link, 0, sizeof(sc->sc_link));	/* re-announce */
 	splx(s);
 	aprint_normal_dev(sc->sc_dev, "WAN port %d\n", v);
+	return 0;
+}
+
+/* Ports that are switched among themselves only, as a bit mask. */
+static int
+bcmeth_sysctl_pass(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bcmeth_softc * const sc = node.sysctl_data;
+	int v = (int)sc->sc_pass, error, s;
+
+	node.sysctl_data = &v;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	/* none, or at least two ports, and never the WAN port */
+	if (v < 0 || v >= (1 << NPORTS) || (v != 0 && (v & (v - 1)) == 0) ||
+	    (sc->sc_wanport >= 0 && (v & (1 << sc->sc_wanport))))
+		return EINVAL;
+	s = splnet();
+	sc->sc_pass = (u_int)v;
+	bcmeth_vlan_setup(sc);
+	splx(s);
+	aprint_normal_dev(sc->sc_dev, "pass-through ports 0x%x\n", v);
 	return 0;
 }
 
@@ -487,6 +521,11 @@ bcmeth_attach(device_t parent, device_t self, void *aux)
 		    CTLFLAG_READWRITE, CTLTYPE_INT, "wan_port",
 		    SYSCTL_DESCR("switch port of wan0 (-1: none)"),
 		    bcmeth_sysctl_wanport, 0, (void *)sc, 0,
+		    CTL_CREATE, CTL_EOL),
+		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
+		    CTLFLAG_READWRITE, CTLTYPE_INT, "pass_ports",
+		    SYSCTL_DESCR("mask of ports switched only among themselves"),
+		    bcmeth_sysctl_pass, 0, (void *)sc, 0,
 		    CTL_CREATE, CTL_EOL),
 		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
 		    CTLFLAG_READONLY, CTLTYPE_STRING, "ports",

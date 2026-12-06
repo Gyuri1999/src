@@ -9,6 +9,7 @@
  *	POST /api/key		set the panel password (first time: no key needed)
  *	POST /api/dhcp		on, first, last, lease
  *	POST /api/wanport	port (-1..3)
+ *	POST /api/passports	mask: LAN ports switched only among themselves
  *	POST /api/wifi		on, ssid, chan, psk (empty: keep the stored one),
  *				mode (ap, client), upssid, uppsk: the network to join
  *	POST /api/mqtt		on, host, port, user, pass (empty: keep the stored one)
@@ -433,6 +434,9 @@ status_ports(struct buf *b)
 	len = sizeof(wan);
 	if (sysctlbyname("hw.bcmeth0.wan_port", &wan, &len, NULL, 0) == 0)
 		bprintf(b, "\"wan_port\":%d,", wan);
+	len = sizeof(wan);
+	if (sysctlbyname("hw.bcmeth0.pass_ports", &wan, &len, NULL, 0) == 0)
+		bprintf(b, "\"pass_ports\":%d,", wan);
 }
 
 static void
@@ -872,6 +876,38 @@ printable(const char *s, size_t min, size_t max)
 	return true;
 }
 
+/*
+ * Ports taken away from the router: they are switched among themselves,
+ * for a second router and the machines that use it.  The driver refuses
+ * a single port and the WAN port.
+ */
+static void
+api_passports(int fd, struct kv *f)
+{
+	struct kv conf = { 0 };
+	long mask;
+	int m;
+	char s[8];
+
+	if (!num(kv_get(f, "mask"), 0, 15, &mask)) {
+		reply_err(fd, 400, "invalid");
+		return;
+	}
+	m = (int)mask;
+	if (sysctlbyname("hw.bcmeth0.pass_ports", NULL, NULL, &m,
+	    sizeof(m)) < 0) {
+		reply_err(fd, errno == EINVAL ? 400 : 500,
+		    errno == EINVAL ? "passports" : "sysctl");
+		return;
+	}
+	kv_load(&conf, conffile);
+	snprintf(s, sizeof(s), "%d", m);
+	kv_set(&conf, "PASS_PORTS", s);
+	conf_save(&conf);
+	kv_free(&conf);
+	reply_json(fd, 200, "{\"saved\":true}");
+}
+
 static void
 api_wifi(int fd, struct kv *f)
 {
@@ -1301,6 +1337,8 @@ handle(int fd)
 		api_dhcp(fd, &form);
 	else if (strcmp(r.path, "/api/wanport") == 0)
 		api_wanport(fd, &form);
+	else if (strcmp(r.path, "/api/passports") == 0)
+		api_passports(fd, &form);
 	else if (strcmp(r.path, "/api/wifi") == 0)
 		api_wifi(fd, &form);
 	else if (strcmp(r.path, "/api/mqtt") == 0)

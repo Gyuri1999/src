@@ -163,6 +163,9 @@ mkdir -p /var/run
 hostname $HOSTNAME
 ifconfig $LAN_IF inet $LAN_IP netmask $LAN_MASK up
 sysctl -w hw.bcmeth0.wan_port=$WAN_PORT >/dev/null
+# LAN ports that belong to another router (see the dashboard)
+[ "${PASS_PORTS:-0}" != 0 ] && \
+    sysctl -w hw.bcmeth0.pass_ports=$PASS_PORTS >/dev/null
 sysctl -w net.inet.ip.forwarding=1 >/dev/null
 
 # WAN: address, gateway and DNS servers by DHCP (see /etc/dhcpcd-hook)

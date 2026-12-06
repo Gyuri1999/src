@@ -46,6 +46,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent)}
 button{font:inherit;color:#fff;background:var(--accent);border:1px solid var(--accent);border-radius:10px;padding:7px 14px;cursor:pointer}
 button.x{background:none;color:var(--bad);border-color:var(--line);padding:2px 9px}
 button:disabled{opacity:.5;cursor:not-allowed}
+#ppb{gap:16px}#ppb label{display:inline-flex;align-items:center;gap:5px;color:var(--ink)}
 .inline{display:flex;gap:8px}.inline input{flex:1;min-width:0}
 .msg{margin-top:8px;font-size:14px;min-height:20px}.msg.ok{color:var(--good)}.msg.err{color:var(--bad)}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
@@ -174,7 +175,11 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <form id="fw"><div class="row"><label for="wsel">Το internet μπαίνει από</label><select id="wsel">
 <option value="3">Θύρα 4 (STB)</option><option value="2">Θύρα 3</option><option value="1">Θύρα 2</option><option value="0">Θύρα 1</option><option value="-1">Καμία (όλες LAN)</option></select></div>
 <button type="submit">Αλλαγή</button><div class="msg" id="wmsg"></div></form>
-<p class="note">Αν βάλεις WAN τη θύρα όπου είναι συνδεδεμένος ο υπολογιστής σου, θα χάσεις τη σύνδεση με το panel. Άλλαξε καλώδιο θύρα.</p></section>
+<p class="note">Αν βάλεις WAN τη θύρα όπου είναι συνδεδεμένος ο υπολογιστής σου, θα χάσεις τη σύνδεση με το panel. Άλλαξε καλώδιο θύρα.</p>
+<h2 style="margin-top:18px">Θύρες για άλλο router</h2>
+<form id="fpp"><div class="row"><label>Ξεχωριστή ομάδα</label><div class="inline" id="ppb"><label><input type="checkbox" value="1"> 1</label><label><input type="checkbox" value="2"> 2</label><label><input type="checkbox" value="4"> 3</label><label><input type="checkbox" value="8"> 4</label></div></div>
+<button type="submit">Αλλαγή</button><div class="msg" id="ppmsg"></div></form>
+<p class="note">Διάλεξε δύο ή περισσότερες θύρες: στη μία βάζεις το άλλο router, στις άλλες τις συσκευές που θα παίρνουν internet από εκείνο. Οι θύρες αυτές μιλάνε μόνο μεταξύ τους· δεν βλέπουν το Speedport ούτε το panel.</p></section>
 </div>
 
 <section class="panel"><h2>Φίλτρο DNS</h2>
@@ -198,7 +203,7 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <footer>ᓚᘏᗢ &nbsp; Speedport · NetBSD &nbsp; ᓚᘏᗢ</footer>
 </div>
 <script>
-var $=function(i){return document.getElementById(i)},prev=null,prevT=0,blocked=[],dirtyD=false,dirtyW=false,dirtyF=false,dirtyM=false,timer=null;
+var $=function(i){return document.getElementById(i)},prev=null,prevT=0,blocked=[],dirtyD=false,dirtyW=false,dirtyF=false,dirtyM=false,dirtyP=false,timer=null;
 function set(i,v){var e=$(i),t=String((v===undefined||v===null||v==='')?'—':v);if(e.textContent===t)return;e.textContent=t;
  if(e.classList.contains('big')){e.classList.remove('tick');void e.offsetWidth;e.classList.add('tick')}}
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
@@ -215,7 +220,7 @@ function req(method,url,body,done){var x=new XMLHttpRequest();x.open(method,url)
  x.onload=function(){var r={};try{r=JSON.parse(x.responseText)}catch(e){}done(x.status,r)};
  x.onerror=x.ontimeout=function(){done(0,{})};x.send(body)}
 function form(o){return Object.keys(o).map(function(k){return k+'='+encodeURIComponent(o[k])}).join('&')}
-function why(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='range'?'Το εύρος πρέπει να είναι στο ίδιο δίκτυο με το router και να μην το περιέχει.':r.error==='invalid'?'Κάποια τιμή δεν είναι σωστή.':r.error==='ssid'?'Το όνομα δικτύου θέλει 1 έως 32 λατινικά γράμματα, αριθμούς, κενά ή - _ .':r.error==='psklen'?'Ο κωδικός Wi-Fi θέλει 8 έως 63 χαρακτήρες.':r.error==='pskchars'?'Ο κωδικός Wi-Fi δεν μπορεί να έχει ελληνικά ή ειδικά σύμβολα εκτός πληκτρολογίου.':r.error==='mqtthost'?'Γράψε τη διεύθυνση του broker, π.χ. 192.168.2.10.':r.error==='mqttuser'?'Ο χρήστης θέλει μόνο λατινικά γράμματα, αριθμούς και - _ . @':r.error==='mqttpass'?'Ο κωδικός του broker θέλει έως 128 χαρακτήρες πληκτρολογίου.':r.error==='upssid'?'Το όνομα του άλλου δικτύου θέλει 1 έως 32 λατινικούς χαρακτήρες.':r.error==='uppsk'?'Γράψε και τον κωδικό του δικτύου που θα συνδεθεί.':r.error==='noup'?'Γράψε πρώτα το δίκτυο και τον κωδικό του.':r.error==='nopsk'?'Όρισε πρώτα κωδικό Wi-Fi· το panel δεν ανοίγει δίκτυο χωρίς κωδικό.':r.error==='length'?'Ο κωδικός θέλει 6 έως 64 χαρακτήρες.':r.error==='chars'?'Ο κωδικός δεν μπορεί να έχει κενά ή ελληνικά.':r.error==='name'?'Αυτό δεν μοιάζει με όνομα: '+r.name:'Δεν έγινε ('+(r.error||st)+').'}
+function why(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='range'?'Το εύρος πρέπει να είναι στο ίδιο δίκτυο με το router και να μην το περιέχει.':r.error==='invalid'?'Κάποια τιμή δεν είναι σωστή.':r.error==='ssid'?'Το όνομα δικτύου θέλει 1 έως 32 λατινικά γράμματα, αριθμούς, κενά ή - _ .':r.error==='psklen'?'Ο κωδικός Wi-Fi θέλει 8 έως 63 χαρακτήρες.':r.error==='pskchars'?'Ο κωδικός Wi-Fi δεν μπορεί να έχει ελληνικά ή ειδικά σύμβολα εκτός πληκτρολογίου.':r.error==='mqtthost'?'Γράψε τη διεύθυνση του broker, π.χ. 192.168.2.10.':r.error==='mqttuser'?'Ο χρήστης θέλει μόνο λατινικά γράμματα, αριθμούς και - _ . @':r.error==='mqttpass'?'Ο κωδικός του broker θέλει έως 128 χαρακτήρες πληκτρολογίου.':r.error==='upssid'?'Το όνομα του άλλου δικτύου θέλει 1 έως 32 λατινικούς χαρακτήρες.':r.error==='uppsk'?'Γράψε και τον κωδικό του δικτύου που θα συνδεθεί.':r.error==='noup'?'Γράψε πρώτα το δίκτυο και τον κωδικό του.':r.error==='passports'?'Θέλει τουλάχιστον δύο θύρες και όχι τη θύρα WAN.':r.error==='nopsk'?'Όρισε πρώτα κωδικό Wi-Fi· το panel δεν ανοίγει δίκτυο χωρίς κωδικό.':r.error==='length'?'Ο κωδικός θέλει 6 έως 64 χαρακτήρες.':r.error==='chars'?'Ο κωδικός δεν μπορεί να έχει κενά ή ελληνικά.':r.error==='name'?'Αυτό δεν μοιάζει με όνομα: '+r.name:'Δεν έγινε ('+(r.error||st)+').'}
 function fail(){$('dot').className='dot bad';set('state','χωρίς απάντηση');mood('sleep','Νιάου;','Το router δεν απαντάει.')}
 function poll(){req('GET','/api/status',null,function(st,s){
  if(st===0)return fail();
@@ -240,7 +245,7 @@ function render(s){
  for(var i=0;i<4;i++){var on=pl[i]&&pl[i]!=='-',d=el('div','port'+(on?' on':'')+(i==s.wan_port?' wan':''));
   d.appendChild(el('b','','Θύρα '+(i+1)+(i==3?' · STB':'')));
   d.appendChild(el('span','',on?pl[i].replace(/F$/,' Mbit/s').replace(/H$/,' Mbit/s half'):'χωρίς καλώδιο'));
-  d.appendChild(el('br'));d.appendChild(el('span','role',i==s.wan_port?'WAN':'LAN'));pe.appendChild(d)}
+  d.appendChild(el('br'));d.appendChild(el('span','role',i==s.wan_port?'WAN':((s.pass_ports||0)>>i&1)?'άλλο router':'LAN'));pe.appendChild(d)}
  var now=Date.now(),tb=$('traf'),dt=(now-prevT)/1000;tb.textContent='';
  [['bcmeth0','Τοπικό δίκτυο (LAN)'],[s.uplink||'wan0','Internet (WAN)']].forEach(function(p){var a=ifs[p[0]];if(!a)return;var q=prev&&prev[p[0]],tr=el('tr');
   tr.appendChild(el('td','',p[1]));tr.appendChild(el('td','r',q&&dt>0?rate(Math.max(0,a.rx-q.rx)/dt):'…'));
@@ -252,6 +257,7 @@ function render(s){
  if(!ls.length){var tr=el('tr'),td=el('td','',c.DHCP_ON==='yes'?'Καμία συσκευή δεν έχει πάρει διεύθυνση ακόμα.':'Ο DHCP server είναι κλειστός.');td.colSpan=4;td.style.color='var(--muted)';tr.appendChild(td);dv.appendChild(tr)}
  if(!dirtyD){var r=(c.DHCP_RANGE||'').split('-');$('don').checked=c.DHCP_ON==='yes';$('dfirst').value=r[0]||'';$('dlast').value=r[1]||'';$('dlease').value=c.DHCP_LEASE||'86400'}
  if(!dirtyW)$('wsel').value=String(s.wan_port);
+ if(!dirtyP)[].forEach.call($('ppb').querySelectorAll('input'),function(x){x.checked=!!((s.pass_ports||0)&+x.value);x.disabled=(1<<s.wan_port)===+x.value});
  var cl=c.WIFI_MODE==='client',wl=ifs.bnw0||{};
  set('wfst',c.WIFI_ON!=='yes'?'Κλειστό':cl?(w.clash==='fatal'?'Ίδια διεύθυνση με το άλλο router':wl.link&&wl.ip?'Συνδεδεμένο στο '+(s.wifi_upssid||'δίκτυο'):wl.link?'Συνδέθηκε, περιμένει διεύθυνση':'Ψάχνει το '+(s.wifi_upssid||'δίκτυο')+'…'):s.wifi_up?'Εκπέμπει με WPA2':'Ενεργό');
  if(!dirtyF){$('wfon').checked=c.WIFI_ON==='yes';$('wfssid').value=c.WIFI_SSID||'';$('wfchan').value=c.WIFI_CHAN||'6';$('wfmode').value=cl?'client':'ap';$('wfup').value=s.wifi_upssid||'';$('wfuppsk').placeholder=s.wifi_upssid?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'8 έως 63 χαρακτήρες';wfmode();$('wfpsk').placeholder=s.wifi_psk?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'8 έως 63 χαρακτήρες'}
@@ -287,6 +293,12 @@ $('fd').addEventListener('submit',function(e){e.preventDefault();
  req('POST','/api/dhcp',form({on:$('don').checked?'yes':'no',first:$('dfirst').value.trim(),last:$('dlast').value.trim(),lease:$('dlease').value}),function(st,r){
   if(st===200){dirtyD=false;msg('dmsg',true,'Αποθηκεύτηκε και εφαρμόστηκε.');poll()}else msg('dmsg',false,why(st,r))})});
 $('wsel').addEventListener('change',function(){dirtyW=true});
+['change','click'].forEach(function(e){$('fpp').addEventListener(e,function(){dirtyP=true})});
+$('fpp').addEventListener('submit',function(e){e.preventDefault();var m=0,n=0;
+ [].forEach.call($('ppb').querySelectorAll('input'),function(x){if(x.checked){m|=+x.value;n++}});
+ if(n===1){msg('ppmsg',false,'Διάλεξε τουλάχιστον δύο θύρες, ή καμία.');return}
+ if(m&&!confirm('Οι θύρες που διάλεξες θα πάψουν να βλέπουν το Speedport και το panel. Αν ο υπολογιστής σου είναι σε μία από αυτές, θα χάσεις τη σύνδεση. Συνέχεια;'))return;
+ req('POST','/api/passports',form({mask:m}),function(st,r){if(st===200){dirtyP=false;msg('ppmsg',true,m?'Έγινε. Οι θύρες είναι πλέον ξεχωριστή ομάδα.':'Έγινε. Όλες οι θύρες είναι ξανά του Speedport.');poll()}else msg('ppmsg',false,why(st,r))})});
 $('fw').addEventListener('submit',function(e){e.preventDefault();var v=$('wsel').value;
  if(!confirm('Να γίνει WAN η επιλογή «'+$('wsel').selectedOptions[0].textContent+'»;'))return;
  req('POST','/api/wanport',form({port:v}),function(st,r){if(st===200){dirtyW=false;msg('wmsg',true,'Άλλαξε. Το WAN θα ξαναπάρει διεύθυνση σε λίγο.');poll()}else msg('wmsg',false,why(st,r))})});
