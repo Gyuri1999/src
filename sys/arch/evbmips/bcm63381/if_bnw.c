@@ -129,6 +129,17 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	D11_PHY_VER		0x3e0
 
 #define	BNW_NSLOTS		64
+#define	BNW_NGROUPKEYS		4	/* chip key slots 0-3: default keys */
+#define	BNW_NKEYS		(BNW_NGROUPKEYS + 50)
+#define	BNW_ALGO_AES		3	/* b43 B43_SEC_ALGO_AES */
+
+/* copy of a chip key slot; the chip forgets them at every bnw_init() */
+struct bnw_hwkey {
+	bool		hk_used;	/* slot allocated */
+	uint8_t		hk_algo;	/* 0: nothing in the chip */
+	uint8_t		hk_key[16];
+	uint8_t		hk_mac[IEEE80211_ADDR_LEN];
+};
 
 struct bnw_node {
 	struct ieee80211_node	bn_ni;		/* must be first */
@@ -174,6 +185,8 @@ struct bnw_softc {
 	struct ieee80211_node	*sc_txni[BNW_NSLOTS];
 	bool			sc_txrc[BNW_NSLOTS];	/* counts for AMRR */
 	struct ieee80211_amrr	sc_amrr;
+	struct bnw_hwkey	sc_hwkey[BNW_NKEYS];
+	u_int			sc_nrxnodec;
 	u_int			sc_amrrtick;
 	u_int			sc_nintr, sc_nrx, sc_ntx, sc_ntxack;
 	int			sc_dbgtick;
@@ -568,6 +581,8 @@ bnw_file_load(struct bnw_softc *sc, const char *name, uint8_t **bufp,
 #define	BNW_RXH_MACSTAT		16
 #define	 BNW_RXH_FCSERR		0x1
 #define	 BNW_RXH_PADDING	0x4
+#define	 BNW_RXH_DEC		0x8	/* decryption attempted */
+#define	 BNW_RXH_DECERR		0x10
 #define	BNW_RXH_MACTIME		20
 #define	BNW_PLCP_LEN		6
 #define	BNW_TXH_LEN		118
@@ -695,7 +710,7 @@ bnw_rxeof(struct bnw_softc *sc)
 		macst = le32dec(b + BNW_RXH_MACSTAT);
 		pad = (macst & BNW_RXH_PADDING) ? 2 : 0;
 		flen = len - pad - BNW_PLCP_LEN;
-		if (len == 0 || (macst & BNW_RXH_FCSERR) ||
+		if (len == 0 || (macst & (BNW_RXH_FCSERR | BNW_RXH_DECERR)) ||
 		    flen < (int)sizeof(struct ieee80211_frame_min) +
 		    IEEE80211_CRC_LEN || flen > MCLBYTES ||
 		    len > BNW_BUFSIZE - BNW_RX_FRAMEOFF) {
@@ -724,6 +739,22 @@ bnw_rxeof(struct bnw_softc *sc)
 		sc->sc_nrx++;
 		ni = ieee80211_find_rxnode(ic,
 		    mtod(m, struct ieee80211_frame_min *));
+		/*
+		 * A protected frame from a station whose key is in the chip
+		 * arrives decrypted (IV and MIC still in place).  If the
+		 * chip did not try, net80211 cannot decrypt it either.
+		 */
+		if ((mtod(m, struct ieee80211_frame_min *)->i_fc[1] &
+		    IEEE80211_FC1_WEP) && !(macst & BNW_RXH_DEC) &&
+		    ni->ni_ucastkey.wk_cipher->ic_cipher ==
+		    IEEE80211_CIPHER_AES_CCM &&
+		    !(ni->ni_ucastkey.wk_flags & IEEE80211_KEY_SWCRYPT)) {
+			sc->sc_nrxnodec++;
+			if_statinc(ifp, if_ierrors);
+			ieee80211_free_node(ni);
+			m_freem(m);
+			goto next;
+		}
 		ieee80211_input(ic, m, ni, rssi, le16dec(b + BNW_RXH_MACTIME));
 		ieee80211_free_node(ni);
 next:
@@ -859,8 +890,9 @@ bnw_tick(void *arg)
 	}
 	if ((sc->sc_if.if_flags & IFF_DEBUG) && ++sc->sc_dbgtick >= 10) {
 		sc->sc_dbgtick = 0;
-		printf("%s: tx %u acked %u rx %u\n", device_xname(sc->sc_dev),
-		    sc->sc_ntx, sc->sc_ntxack, sc->sc_nrx);
+		printf("%s: tx %u acked %u rx %u undecrypted %u\n",
+		    device_xname(sc->sc_dev), sc->sc_ntx, sc->sc_ntxack,
+		    sc->sc_nrx, sc->sc_nrxnodec);
 		bnw_phy_debug(sc->sc_phy, device_xname(sc->sc_dev));
 	}
 	callout_schedule(&sc->sc_tick_ch, sc->sc_nintr != 0 ? hz / 2 : 1);
@@ -944,14 +976,16 @@ bnw_phy_ctl1(int rate)
 
 /* Queue one frame; takes the mbuf and the node reference. */
 static void
-bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni)
+bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
+    struct ieee80211_key *k)
 {
 	struct ieee80211com *ic = &sc->sc_ic;
 	struct ifnet *ifp = &sc->sc_if;
 	struct ieee80211_frame *wh;
 	uint32_t *d, ctl0;
 	uint8_t *h;
-	int slot = sc->sc_txidx, len = m->m_pkthdr.len, rate, fb;
+	uint32_t macctl;
+	int slot = sc->sc_txidx, len = m->m_pkthdr.len, rate, fb, plen, hl;
 	bool mcast;
 
 	if (len < (int)sizeof(struct ieee80211_frame_min) ||
@@ -989,18 +1023,35 @@ bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni)
 		le16enc(wh->i_dur, bnw_ack_dur(rate));
 
 	memset(h, 0, BNW_TXH_LEN);
-	le32enc(h + 0, 0x8 /* start of MSDU */ | (mcast ? 0 : 0x1 /* ACK */));
+	macctl = 0x8 /* start of MSDU */ | (mcast ? 0 : 0x1 /* ACK */);
+	plen = len + IEEE80211_CRC_LEN;
+	if (k != NULL && !(k->wk_flags & IEEE80211_KEY_SWCRYPT) &&
+	    k->wk_cipher->ic_cipher == IEEE80211_CIPHER_AES_CCM &&
+	    k->wk_keyix < BNW_NKEYS && sc->sc_hwkey[k->wk_keyix].hk_algo != 0) {
+		/*
+		 * The chip encrypts: key slot and algorithm, a copy of the
+		 * CCMP header, and room on the air for the MIC it appends.
+		 */
+		hl = ieee80211_hdrspace(ic, wh);
+		if (len >= hl + 8) {
+			macctl |= (uint32_t)k->wk_keyix << 20 |
+			    BNW_ALGO_AES << 16;
+			memcpy(h + 22, (uint8_t *)wh + hl, 8);
+			plen += IEEE80211_WEP_MICLEN;
+		}
+	}
+	le32enc(h + 0, macctl);
 	h[4] = wh->i_fc[0];
 	h[5] = wh->i_fc[1];
 	le16enc(h + 8, (bnw_rate_is_ofdm(rate) ? 1 : 0) | 0x00c0);
 	le16enc(h + 10, bnw_phy_ctl1(rate));
 	le16enc(h + 12, bnw_phy_ctl1(fb));
-	bnw_plcp(h + 112, len + IEEE80211_CRC_LEN, rate);
+	bnw_plcp(h + 112, plen, rate);
 	h[18] = bnw_rate_is_ofdm(rate) ? (h[112] & 0xf) : h[112];
 	h[20] = bnw_rate_is_ofdm(fb) ? 0x01 : 0x00;
 	h[21] = sc->sc_curchan;
 	memcpy(h + 38, wh->i_addr1, 6);
-	bnw_plcp(h + 54, len + IEEE80211_CRC_LEN, fb);
+	bnw_plcp(h + 54, plen, fb);
 	memcpy(h + 60, wh->i_dur, 2);
 	le16enc(h + 76, BNW_TX_COOKIE | slot);
 
@@ -1033,6 +1084,7 @@ bnw_start(struct ifnet *ifp)
 	struct ieee80211_node *ni;
 	struct ieee80211_frame *wh;
 	struct ether_header *eh;
+	struct ieee80211_key *k;
 	struct mbuf *m;
 
 	if ((ifp->if_flags & (IFF_RUNNING | IFF_OACTIVE)) != IFF_RUNNING)
@@ -1087,15 +1139,16 @@ bnw_start(struct ifnet *ifp)
 		}
 		bpf_mtap3(ic->ic_rawbpf, m, BPF_D_OUT);
 		wh = mtod(m, struct ieee80211_frame *);
+		k = NULL;
 		if ((wh->i_fc[1] & IEEE80211_FC1_WEP) &&
-		    ieee80211_crypto_encap(ic, ni, m) == NULL) {
+		    (k = ieee80211_crypto_encap(ic, ni, m)) == NULL) {
 			m_freem(m);
 			if (ni != NULL)
 				ieee80211_free_node(ni);
 			if_statinc(ifp, if_oerrors);
 			continue;
 		}
-		bnw_tx(sc, m, ni);
+		bnw_tx(sc, m, ni, k);
 	}
 }
 
@@ -1219,6 +1272,86 @@ bnw_set_tim(struct ieee80211_node *ni, int set)
 	(*sc->sc_set_tim)(ni, set);
 	sc->sc_beacon_dirty = true;
 	bnw_beacon_upload(sc);
+}
+
+/*
+ * Keys in the chip.  Slots 0-3 hold the default (group) keys, indexed by
+ * key ID; the others hold one pairwise key each, which the chip finds by
+ * the station address.  Only AES-CCM is done by the chip; any other cipher
+ * stays in net80211 (the key is flagged IEEE80211_KEY_SWCRYPT for it).
+ */
+static int
+bnw_key_alloc(struct ieee80211com *ic, const struct ieee80211_key *k,
+    ieee80211_keyix *keyix, ieee80211_keyix *rxkeyix)
+{
+	struct bnw_softc *sc = ic->ic_ifp->if_softc;
+	int i;
+
+	if (k >= &ic->ic_nw_keys[0] &&
+	    k < &ic->ic_nw_keys[IEEE80211_WEP_NKID])
+		i = k - ic->ic_nw_keys;
+	else {
+		for (i = BNW_NGROUPKEYS; i < BNW_NKEYS &&
+		    sc->sc_hwkey[i].hk_used; i++)
+			continue;
+		if (i == BNW_NKEYS)
+			return 0;	/* net80211 falls back to software */
+	}
+	sc->sc_hwkey[i].hk_used = true;
+	*keyix = *rxkeyix = i;
+	return 1;
+}
+
+static void
+bnw_key_write(struct bnw_softc *sc, int i)
+{
+	struct bnw_hwkey *hk = &sc->sc_hwkey[i];
+	int s = splnet();
+
+	bnw_phy_key_write(sc->sc_phy, i, hk->hk_algo,
+	    hk->hk_algo != 0 ? hk->hk_key : NULL,
+	    hk->hk_algo != 0 ? hk->hk_mac : NULL);
+	splx(s);
+}
+
+static int
+bnw_key_delete(struct ieee80211com *ic, const struct ieee80211_key *k)
+{
+	struct bnw_softc *sc = ic->ic_ifp->if_softc;
+
+	if (k->wk_keyix >= BNW_NKEYS)
+		return 1;
+	memset(&sc->sc_hwkey[k->wk_keyix], 0, sizeof(sc->sc_hwkey[0]));
+	bnw_key_write(sc, k->wk_keyix);
+	return 1;
+}
+
+static int
+bnw_key_set(struct ieee80211com *ic, const struct ieee80211_key *k,
+    const uint8_t mac[IEEE80211_ADDR_LEN])
+{
+	struct bnw_softc *sc = ic->ic_ifp->if_softc;
+	struct bnw_hwkey *hk;
+
+	if (k->wk_keyix >= BNW_NKEYS)
+		return (k->wk_flags & IEEE80211_KEY_SWCRYPT) != 0;
+	hk = &sc->sc_hwkey[k->wk_keyix];
+	hk->hk_used = true;
+	if ((k->wk_flags & IEEE80211_KEY_SWCRYPT) ||
+	    k->wk_cipher->ic_cipher != IEEE80211_CIPHER_AES_CCM ||
+	    k->wk_keylen != 16) {
+		hk->hk_algo = 0;
+		bnw_key_write(sc, k->wk_keyix);
+		return (k->wk_flags & IEEE80211_KEY_SWCRYPT) != 0;
+	}
+	hk->hk_algo = BNW_ALGO_AES;
+	memcpy(hk->hk_key, k->wk_key, 16);
+	IEEE80211_ADDR_COPY(hk->hk_mac, mac);
+	bnw_key_write(sc, k->wk_keyix);
+	if (sc->sc_if.if_flags & IFF_DEBUG)
+		printf("%s: AES-CCM key in chip slot %d\n",
+		    device_xname(sc->sc_dev), k->wk_keyix);
+	return 1;
 }
 
 static struct ieee80211_node *
@@ -1456,7 +1589,7 @@ bnw_net_attach(struct bnw_softc *sc)
 	ic->ic_state = IEEE80211_S_INIT;
 	ic->ic_caps = IEEE80211_C_HOSTAP | IEEE80211_C_MONITOR |
 	    IEEE80211_C_SHPREAMBLE |
-	    IEEE80211_C_SHSLOT | IEEE80211_C_WPA;
+	    IEEE80211_C_SHSLOT | IEEE80211_C_WPA | IEEE80211_C_AES_CCM;
 	ic->ic_sup_rates[IEEE80211_MODE_11B] = ieee80211_std_rateset_11b;
 	ic->ic_sup_rates[IEEE80211_MODE_11G] = ieee80211_std_rateset_11g;
 	/* the imported 2057 rev 14 channel table ends at channel 11 */
@@ -1476,6 +1609,9 @@ bnw_net_attach(struct bnw_softc *sc)
 	ic->ic_newstate = bnw_newstate;
 	ic->ic_newassoc = bnw_newassoc;
 	ic->ic_node_alloc = bnw_node_alloc;
+	ic->ic_crypto.cs_key_alloc = bnw_key_alloc;
+	ic->ic_crypto.cs_key_delete = bnw_key_delete;
+	ic->ic_crypto.cs_key_set = bnw_key_set;
 	sc->sc_amrr.amrr_min_success_threshold = 1;
 	sc->sc_amrr.amrr_max_success_threshold = 10;
 	ic->ic_updateslot = bnw_updateslot;

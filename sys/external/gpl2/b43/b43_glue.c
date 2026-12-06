@@ -885,6 +885,43 @@ bnw_phy_pmq_drain(struct bnw_phy *bp)
 	b43_write16(dev, B43_MMIO_PS_STATUS, 0x0002);
 }
 
+/*
+ * As Linux do_key_write(), for microcode with the new key index API
+ * (revision 351 and later): slots 0-3 are the default (group) keys, slots
+ * 4.. are pairwise keys matched by the transmitter address in RCMTA.
+ * algo: 0 none, 3 AES-CCM.  key is 16 bytes or NULL, mac 6 bytes or NULL.
+ */
+void
+bnw_phy_key_write(struct bnw_phy *bp, int index, int algo, const uint8_t *key,
+    const uint8_t *mac)
+{
+	struct b43_wldev *dev = &bp->wldev;
+	uint16_t ktp;
+	int i;
+
+	if (index < 0 || index >= B43_NR_GROUP_KEYS + B43_NR_PAIRWISE_KEYS)
+		return;
+	if (index >= B43_NR_GROUP_KEYS) {
+		i = index - B43_NR_GROUP_KEYS;
+		b43_shm_write32(dev, B43_SHM_RCMTA, i * 2, 0);
+		b43_shm_write16(dev, B43_SHM_RCMTA, i * 2 + 1, 0);
+	}
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_KEYIDXBLOCK +
+	    index * 2, (index << 4) | algo);
+	ktp = b43_shm_read16(dev, B43_SHM_SHARED, B43_SHM_SH_KTP) * 2;
+	for (i = 0; i < B43_SEC_KEYSIZE; i += 2)
+		b43_shm_write16(dev, B43_SHM_SHARED,
+		    ktp + index * B43_SEC_KEYSIZE + i,
+		    key != NULL ? key[i] | key[i + 1] << 8 : 0);
+	if (index >= B43_NR_GROUP_KEYS && mac != NULL) {
+		i = index - B43_NR_GROUP_KEYS;
+		b43_shm_write32(dev, B43_SHM_RCMTA, i * 2, mac[0] |
+		    mac[1] << 8 | mac[2] << 16 | (uint32_t)mac[3] << 24);
+		b43_shm_write16(dev, B43_SHM_RCMTA, i * 2 + 1,
+		    mac[4] | mac[5] << 8);
+	}
+}
+
 /* As Linux b43_set_slot_time(): 9 us (short) or 20 us */
 void
 bnw_phy_set_slot(struct bnw_phy *bp, int shslot)
