@@ -108,11 +108,19 @@ static struct bcmnand_softc *bcmnand_sc0;
 #define	NAND_WR_FIRST		896
 #define	NAND_WR_END		960
 /*
- * Slot 1 of the stock layout: first kernel block and version head block.
+ * Slot 1 of the stock layout, first kernel block to version head block.
  * Writable only after "sysctl -w hw.bcmnand.slot1=1" (off at boot).
  */
-#define	NAND_SLOT1_KERNEL	288
+#define	NAND_SLOT1_FIRST	288
 #define	NAND_SLOT1_HEAD		425
+/*
+ * Controller setup as the stock Linux leaves it.  CFE leaves global
+ * 0x000d0000 and another clock in profile 1, and the chip then reads as
+ * 0xff; so when the ID is wrong these are written and the ID read again.
+ */
+#define	HS_GLOBAL_STOCK		0x000f0000
+#define	HS_PROF_CLK_STOCK	0x00008020
+#define	HS_PROF_SIGNAL_STOCK	0x0000e004
 static int bcmnand_slot1;
 
 struct bcmnand_softc {
@@ -301,7 +309,7 @@ bcmnand_writable(int page)
 	if (block >= NAND_WR_FIRST && block < NAND_WR_END)
 		return true;
 	return bcmnand_slot1 == 1 &&
-	    (block == NAND_SLOT1_KERNEL || block == NAND_SLOT1_HEAD);
+	    block >= NAND_SLOT1_FIRST && block <= NAND_SLOT1_HEAD;
 }
 
 /*
@@ -443,7 +451,7 @@ SYSCTL_SETUP(sysctl_bcmnand_setup, "sysctl hw.bcmnand subtree setup")
 	    NULL, NULL, 0, NULL, 0, CTL_HW, CTL_CREATE, CTL_EOL) != 0)
 		return;
 	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE, CTLTYPE_INT,
-	    "slot1", SYSCTL_DESCR("allow writes to slot 1 blocks 288 and 425"),
+	    "slot1", SYSCTL_DESCR("allow writes to slot 1, blocks 288 to 425"),
 	    NULL, 0, &bcmnand_slot1, 0, CTL_CREATE, CTL_EOL);
 	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE, CTLTYPE_INT,
 	    "erase", NULL, bcmnand_sysctl_erase, 0, NULL, 0, CTL_CREATE,
@@ -489,10 +497,21 @@ bcmnand_identify(struct bcmnand_softc *sc)
 
 	sc->sc_ok = false;
 	sc->sc_curpage = -1;
-	if (bcmnand_xfer(sc, idcmd, sizeof(idcmd), id, sizeof(id)) != 0) {
-		device_printf(self, "no answer to read ID (status 0x%08x)\n",
-		    RD(sc, HS_INT_STATUS));
-		return;
+	if (bcmnand_xfer(sc, idcmd, sizeof(idcmd), id, sizeof(id)) != 0 ||
+	    id[0] != 0xef || id[1] != 0xaa || id[2] != 0x21) {
+		/* not started from the stock Linux: set the controller up */
+		device_printf(self, "ID %02x %02x %02x, setting up the "
+		    "controller\n", id[0], id[1], id[2]);
+		WR(sc, HS_GLOBAL_CTRL, HS_GLOBAL_STOCK);
+		WR(sc, HS_PROF_CLK(NAND_PROFILE), HS_PROF_CLK_STOCK);
+		WR(sc, HS_PROF_SIGNAL(NAND_PROFILE), HS_PROF_SIGNAL_STOCK);
+		id[0] = id[1] = id[2] = 0;
+		if (bcmnand_xfer(sc, idcmd, sizeof(idcmd), id,
+		    sizeof(id)) != 0) {
+			device_printf(self, "no answer to read ID (status "
+			    "0x%08x)\n", RD(sc, HS_INT_STATUS));
+			return;
+		}
 	}
 	if (id[0] != 0xef || id[1] != 0xaa || id[2] != 0x21) {
 		device_printf(self, "ID %02x %02x %02x is not a W25N01GV\n",
