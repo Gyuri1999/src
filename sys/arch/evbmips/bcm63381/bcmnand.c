@@ -107,6 +107,13 @@ static struct bcmnand_softc *bcmnand_sc0;
 /* the only blocks that may be programmed or erased */
 #define	NAND_WR_FIRST		896
 #define	NAND_WR_END		960
+/*
+ * Slot 1 of the stock layout: first kernel block and version head block.
+ * Writable only after "sysctl -w hw.bcmnand.slot1=1" (off at boot).
+ */
+#define	NAND_SLOT1_KERNEL	288
+#define	NAND_SLOT1_HEAD		425
+static int bcmnand_slot1;
 
 struct bcmnand_softc {
 	device_t	sc_dev;
@@ -289,7 +296,12 @@ bcmnand_writable(int page)
 {
 	const int block = page / NAND_BLOCK_PAGES;
 
-	return page >= 0 && block >= NAND_WR_FIRST && block < NAND_WR_END;
+	if (page < 0)
+		return false;
+	if (block >= NAND_WR_FIRST && block < NAND_WR_END)
+		return true;
+	return bcmnand_slot1 == 1 &&
+	    (block == NAND_SLOT1_KERNEL || block == NAND_SLOT1_HEAD);
 }
 
 /*
@@ -342,7 +354,7 @@ bcmnand_erase(struct bcmnand_softc *sc, int block)
 {
 
 	KASSERT(mutex_owned(&sc->sc_lock));
-	if (block < NAND_WR_FIRST || block >= NAND_WR_END)
+	if (!bcmnand_writable(block * NAND_BLOCK_PAGES))
 		return EPERM;
 	return bcmnand_commit(sc, NAND_CMD_BLOCK_ERASE,
 	    block * NAND_BLOCK_PAGES, 100, NAND_STATUS_EFAIL);
@@ -430,6 +442,9 @@ SYSCTL_SETUP(sysctl_bcmnand_setup, "sysctl hw.bcmnand subtree setup")
 	if (sysctl_createv(clog, 0, NULL, &node, 0, CTLTYPE_NODE, "bcmnand",
 	    NULL, NULL, 0, NULL, 0, CTL_HW, CTL_CREATE, CTL_EOL) != 0)
 		return;
+	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE, CTLTYPE_INT,
+	    "slot1", SYSCTL_DESCR("allow writes to slot 1 blocks 288 and 425"),
+	    NULL, 0, &bcmnand_slot1, 0, CTL_CREATE, CTL_EOL);
 	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE, CTLTYPE_INT,
 	    "erase", NULL, bcmnand_sysctl_erase, 0, NULL, 0, CTL_CREATE,
 	    CTL_EOL);
