@@ -508,6 +508,15 @@ pmap_virtual_space(vaddr_t *vstartp, vaddr_t *vendp)
 	*vendp = pmap_limits.virtual_end;
 }
 
+#ifdef BOOT_MARKS	/* see kern/init_main.c */
+void	bootmark(int);
+void	bootmark_val(int, uint32_t);
+#define	BOOTMARK(c)	bootmark(c)
+#define	BOOTVAL(c, v)	bootmark_val(c, (uint32_t)(v))
+#else
+#define	BOOTMARK(c)	do { } while (0)
+#define	BOOTVAL(c, v)	do { } while (0)
+#endif
 vaddr_t
 pmap_growkernel(vaddr_t maxkvaddr)
 {
@@ -527,9 +536,13 @@ pmap_growkernel(vaddr_t maxkvaddr)
 	/*
 	 * Reserve PTEs for the new KVA space.
 	 */
+	BOOTVAL('g', virtual_end);
+	BOOTVAL('m', maxkvaddr);
 	for (; virtual_end < maxkvaddr; virtual_end += NBSEG) {
+		BOOTVAL('r', virtual_end);
 		pmap_pte_reserve(pmap_kernel(), virtual_end, 0);
 	}
+	BOOTMARK('R');
 
 	kasan_shadow_map((void *)pmap_curmaxkvaddr,
 	    (size_t)(virtual_end - pmap_curmaxkvaddr));
@@ -1598,6 +1611,8 @@ pmap_kenter_pa(vaddr_t va, paddr_t pa, vm_prot_t prot, u_int flags)
 	struct vm_page_md * const mdpg = (pg ? VM_PAGE_TO_MD(pg) : NULL);
 
 	UVMHIST_FUNC(__func__);
+	BOOTVAL('k', va);
+	BOOTVAL('=', pa);
 	UVMHIST_CALLARGS(pmaphist, "(va=%#jx pa=%#jx prot=%ju, flags=%#jx)",
 	    va, pa, prot, flags);
 	PMAP_COUNT(kenter_pa);

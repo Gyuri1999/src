@@ -56,7 +56,7 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <external/gpl2/b43/bnw_phy.h>
 
 #define	BNW_PCI_BAR0_WIN	0x80
-#define	BNW_PCI_BAR0_WIN2	0x84
+#define	BNW_PCI_BAR0_WIN2	0xac	/* not 0x84: that is the BAR1 window */
 #define	BNW_PCI_IRQMASK		0x94
 #define	BNW_WIN1		0x0000
 #define	BNW_WIN2		0x1000
@@ -1827,10 +1827,61 @@ bnw_attach(device_t parent, device_t self, void *aux)
 	    bnw_rd4(sc, BNW_CC + CC_PMU_MINRES),
 	    bnw_rd4(sc, BNW_CC + CC_PMU_MAXRES));
 
+	/*
+	 * Bring-up aid: the chip's PCI configuration, ChipCommon and PMU
+	 * registers, to compare a cold start (CFE) with a start after the
+	 * stock Linux driver has run.
+	 */
+	{
+		int dr, dk;
+
+		for (dr = 0; dr < 0x100; dr += 0x20) {
+			aprint_normal_dev(self, "cfg %02x:", dr);
+			for (dk = 0; dk < 0x20; dk += 4)
+				aprint_normal(" %08x", pci_conf_read(sc->sc_pc,
+				    sc->sc_tag, dr + dk));
+			aprint_normal("\n");
+		}
+		/* ChipCommon answers bus errors above 0x3c */
+		for (dr = 0; dr < 0x40; dr += 0x20) {
+			aprint_normal_dev(self, "cc %03x:", dr);
+			for (dk = 0; dk < 0x20; dk += 4)
+				aprint_normal(" %08x",
+				    bnw_rd4(sc, BNW_CC + dr + dk));
+			aprint_normal("\n");
+		}
+		for (dr = 0x600; dr < 0x620; dr += 0x20) {
+			aprint_normal_dev(self, "cc %03x:", dr);
+			for (dk = 0; dk < 0x20; dk += 4)
+				aprint_normal(" %08x",
+				    bnw_rd4(sc, BNW_CC + dr + dk));
+			aprint_normal("\n");
+		}
+		/* indirect: chip control, regulator control, PLL control */
+		for (dr = 0x650; dr <= 0x660; dr += 8) {
+			aprint_normal_dev(self, "cc ind %03x:", dr);
+			/* counts from the PMU capabilities: 2, 2 and 6 */
+			for (dk = 0; dk < (dr == 0x660 ? 6 : 2); dk++) {
+				bnw_wr4(sc, BNW_CC + dr, dk);
+				aprint_normal(" %08x",
+				    bnw_rd4(sc, BNW_CC + dr + 4));
+			}
+			aprint_normal("\n");
+		}
+	}
+	/* as Linux bcma_pmu_init() for PMU revisions above 1 */
+	bnw_wr4(sc, BNW_CC + CC_PMUCTL,
+	    bnw_rd4(sc, BNW_CC + CC_PMUCTL) | 0x00000200);
+
 	/* window 2 on the 802.11 core's wrapper: always readable */
 	pci_conf_write(sc->sc_pc, sc->sc_tag, BNW_PCI_BAR0_WIN2,
 	    BNW_ADDR_D11_WRAP);
 	sc->sc_win2 = BNW_ADDR_D11_WRAP;
+	aprint_normal_dev(self, "window 1 0x%08x window 2 0x%08x, wrapper "
+	    "reset status 0x%08x\n",
+	    pci_conf_read(sc->sc_pc, sc->sc_tag, BNW_PCI_BAR0_WIN),
+	    pci_conf_read(sc->sc_pc, sc->sc_tag, BNW_PCI_BAR0_WIN2),
+	    bnw_rd4(sc, BNW_WIN2 + 0x804));
 	/* 802.11 core revision of this chip (from its EROM) */
 	sc->sc_d11rev = 30;
 	ioctl = bnw_rd4(sc, BNW_WIN2 + AI_IOCTL);
@@ -1853,6 +1904,15 @@ bnw_attach(device_t parent, device_t self, void *aux)
 	    "resetctl 0x%08x\n", ioctl, iost, rst);
 	if (rst & AI_RESETCTL_RESET) {
 		aprint_error_dev(self, "802.11 core stays in reset\n");
+		return;
+	}
+	if ((iost & 0x00001000) == 0) {
+		/*
+		 * The 64-bit DMA status bit is tied high in a live core.
+		 * Reading the core now would end in a bus error.
+		 */
+		aprint_error_dev(self, "802.11 core does not answer "
+		    "(cold chip), Wi-Fi left off\n");
 		return;
 	}
 

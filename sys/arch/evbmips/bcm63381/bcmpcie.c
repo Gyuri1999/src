@@ -30,6 +30,8 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <sys/mutex.h>
 #include <sys/systm.h>
 
+#include <mips/cpuregs.h>
+
 #include <dev/pci/pcireg.h>
 #include <dev/pci/pcivar.h>
 #include <dev/pci/pcidevs.h>
@@ -43,6 +45,8 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	PCIE_DL_STATUS		0x1048
 #define	 PCIE_DL_LINK_UP	0x2000
 #define	PCIE_REG_SIZE		0xa000
+#define	MISC_PCIE_CTRL		0x0200	/* SoC miscPCIECtrl */
+#define	 MISC_PCIE_CORE_RESET_N	0x00000001
 
 #define	PCIE_NOANSWER		0xdeaddeadU
 
@@ -52,6 +56,7 @@ struct bcmpcie_softc {
 	bus_space_handle_t	sc_bsh;
 	kmutex_t		sc_lock;
 	int			sc_irq;
+	bool			sc_was_reset;	/* we released the core reset */
 	struct mips_pci_chipset	sc_pc;
 };
 
@@ -200,6 +205,31 @@ bcmpcie_conf_interrupt(void *v, int bus, int dev, int pin, int swiz,
 }
 
 /*
+ * After a core reset the root port is blank.  Give it what the stock
+ * Linux gives it (values read back from a Linux-started board): bridge
+ * class, bus numbers 1/2/2, the 0xa0000000 memory window towards the
+ * device and RC BAR1 over the RAM for the device's DMA.
+ */
+static void
+bcmpcie_bridge_init(struct bcmpcie_softc *sc)
+{
+
+	aprint_normal("bcmpcie: reset state: 4008 %08x 4068 %08x 406c %08x "
+	    "0408 %08x 040c %08x 830c %08x\n", rd(sc, 0x4008), rd(sc, 0x4068),
+	    rd(sc, 0x406c), rd(sc, 0x0408), rd(sc, 0x040c), rd(sc, 0x830c));
+	wr(sc, 0x8314, 0x1e);			/* unmask INTA..INTD */
+	wr(sc, 0x043c, (rd(sc, 0x043c) & ~0x00ffffffU) | 0x060400);
+	wr(sc, 0x400c, 0xa0000000);		/* CPU to PCIe window 0 */
+	wr(sc, 0x4070, 0xbff0a000);		/* its base and limit */
+	wr(sc, 0x402c, 0x0000000d);		/* RC BAR1: RAM at 0, 128 MB */
+	wr(sc, 0x0018, 0x00020201);		/* buses 1, 2, 2 */
+	wr(sc, 0x0020, 0xa000a000);		/* memory base and limit */
+	wr(sc, 0x0024, 0x0001fff1);		/* no prefetchable window */
+	wr(sc, 0x0004, rd(sc, 0x0004) | PCI_COMMAND_MEM_ENABLE |
+	    PCI_COMMAND_MASTER_ENABLE);
+}
+
+/*
  * The device on bus 2 is the Wi-Fi chip: print its ID and BAR0 and stop
  * its DMA.
  */
@@ -214,6 +244,17 @@ bcmpcie_probe_wifi(struct bcmpcie_softc *sc)
 	win = bcmpcie_conf_read(sc, tag, 0x80);
 	aprint_normal_dev(sc->sc_dev, "bus %d: id 0x%08x bar0 0x%08x "
 	    "bar0win 0x%08x\n", PCIE_RC_BUS + 1, id, bar, win);
+	if (id != 0xffffffff && sc->sc_was_reset &&
+	    PCI_MAPREG_MEM_ADDR(bar) == 0) {
+		/* nobody gave the chip an address: use the one Linux uses */
+		bcmpcie_conf_write(sc, tag, PCI_BAR(0), 0xa0000004);
+		bcmpcie_conf_write(sc, tag, PCI_BAR(1), 0);
+		bcmpcie_conf_write(sc, tag, PCI_COMMAND_STATUS_REG,
+		    bcmpcie_conf_read(sc, tag, PCI_COMMAND_STATUS_REG) |
+		    PCI_COMMAND_MEM_ENABLE);
+		bar = bcmpcie_conf_read(sc, tag, PCI_BAR(0));
+		aprint_normal_dev(sc->sc_dev, "bar0 set to 0x%08x\n", bar);
+	}
 	if (id == 0xffffffff || PCI_MAPREG_MEM_ADDR(bar) == 0)
 		return;
 	/*
@@ -270,6 +311,23 @@ bcmpcie_attach(device_t parent, device_t self, void *aux)
 	pc->pc_intr_establish = bcmpcie_intr_establish;
 	pc->pc_intr_disestablish = bcmpcie_intr_disestablish;
 	pc->pc_conf_interrupt = bcmpcie_conf_interrupt;
+
+	/*
+	 * CFE leaves the PCIe core in reset (Linux releases it).  Release
+	 * it and give the link time to train.
+	 */
+	if ((BCM63381_REG(MISC_PCIE_CTRL) & MISC_PCIE_CORE_RESET_N) == 0) {
+		int i;
+
+		BCM63381_REG(MISC_PCIE_CTRL) |= MISC_PCIE_CORE_RESET_N;
+		for (i = 0; i < 500 && !bcmpcie_link_up(sc); i++)
+			DELAY(1000);
+		sc->sc_was_reset = true;
+		DELAY(100000);
+	}
+
+	if (sc->sc_was_reset)
+		bcmpcie_bridge_init(sc);
 
 	id = bcmpcie_conf_read(sc, bcmpcie_make_tag(sc, PCIE_RC_BUS, 0, 0),
 	    PCI_ID_REG);

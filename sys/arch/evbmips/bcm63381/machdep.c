@@ -10,6 +10,7 @@
  * entered on TP0 with interrupts off.  Nothing is passed in registers.
  */
 
+#include <sys/sysctl.h>
 #include <sys/cdefs.h>
 __KERNEL_RCSID(0, "$NetBSD$");
 
@@ -83,6 +84,125 @@ bcm63381_timers_init(void)
 	ci->ci_divisor_delay = (cntfreq + 500000) / 1000000;
 }
 
+
+/*
+ * hw.bcm63381.addr / hw.bcm63381.val: read or write one 32-bit SoC
+ * register (offset from 0x10000000), for bring-up from the console.
+ */
+static int bcm63381_dbg_addr;
+
+static int
+bcm63381_sysctl_val(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	const u_int off = (u_int)bcm63381_dbg_addr & 0x00fffffc;
+	int v, error;
+
+	v = (newp == NULL) ? (int)BCM63381_REG(off) : 0;
+	node.sysctl_data = &v;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	BCM63381_REG(off) = (uint32_t)v;
+	return 0;
+}
+
+SYSCTL_SETUP(sysctl_bcm63381_setup, "sysctl hw.bcm63381 subtree setup")
+{
+	const struct sysctlnode *node;
+
+	if (sysctl_createv(clog, 0, NULL, &node, 0, CTLTYPE_NODE, "bcm63381",
+	    NULL, NULL, 0, NULL, 0, CTL_HW, CTL_CREATE, CTL_EOL) != 0)
+		return;
+	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE, CTLTYPE_INT,
+	    "addr", NULL, NULL, 0, &bcm63381_dbg_addr, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(clog, 0, &node, NULL,
+	    CTLFLAG_READWRITE | CTLFLAG_HEX, CTLTYPE_INT,
+	    "val", NULL, bcm63381_sysctl_val, 0, NULL, 0, CTL_CREATE, CTL_EOL);
+}
+
+/*
+ * Power domains.  The PMC (a small controller with its own firmware) owns
+ * the power bus; the host asks it through message queue 0 and reads the
+ * answer from queue 1 (Broadcom pmc_drv.c, DQM mode).  The vendor Linux
+ * powers the switch and the PCIe core up; CFE leaves both off, and a
+ * register access to a block without power is a bus error.
+ */
+#define	PMC_GPTMR2_CTL		0x002010b4
+#define	PMC_DQM_NOTEMPTY	0x00201820
+#define	 PMC_DQM_REPLY		0x00000002
+#define	PMC_DQM_REQ(w)		(0x00201c00 + 4 * (w))
+#define	PMC_DQM_RPL(w)		(0x00201c10 + 4 * (w))
+#define	PMC_CMD_READ_BPCM	11
+#define	PMC_CMD_POWER_DEV	22
+#define	BPCM_ZONE0_CONTROL	16		/* word offset */
+#define	 BPCM_ZONE_PWR_ON_STATE	0x04000000
+
+static int
+bcm63381_pmc_cmd(u_int cmd, u_int dev, uint32_t p0, uint32_t p1,
+    uint32_t *rp)
+{
+	static u_int msgid = 1;
+	uint32_t w0;
+	int i;
+
+	/* drop a stale answer */
+	if (BCM63381_REG(PMC_DQM_NOTEMPTY) & PMC_DQM_REPLY)
+		for (i = 0; i < 4; i++)
+			(void)BCM63381_REG(PMC_DQM_RPL(i));
+
+	BCM63381_REG(PMC_DQM_REQ(0)) = (msgid << 16) | cmd;
+	BCM63381_REG(PMC_DQM_REQ(1)) = dev << 10;
+	BCM63381_REG(PMC_DQM_REQ(2)) = p0;
+	BCM63381_REG(PMC_DQM_REQ(3)) = p1;
+	for (i = 0; i < 20000; i++) {
+		if (BCM63381_REG(PMC_DQM_NOTEMPTY) & PMC_DQM_REPLY)
+			break;
+		delay(10);
+	}
+	if (i == 20000)
+		return 256;			/* no answer */
+	w0 = BCM63381_REG(PMC_DQM_RPL(0));
+	(void)BCM63381_REG(PMC_DQM_RPL(1));
+	if (rp != NULL)
+		*rp = BCM63381_REG(PMC_DQM_RPL(2));
+	else
+		(void)BCM63381_REG(PMC_DQM_RPL(2));
+	(void)BCM63381_REG(PMC_DQM_RPL(3));
+	i = (((w0 >> 16) & 0xff) == msgid) ? (int)((w0 >> 8) & 0xff) : 257;
+	msgid = (msgid + 1) & 0xff;
+	return i;
+}
+
+/* Returns 0 when the device has power afterwards. */
+int	bcm63381_power_on(u_int, const char *);
+
+int
+bcm63381_power_on(u_int dev, const char *name)
+{
+	uint32_t before = 0, after = 0;
+	int e;
+
+	e = bcm63381_pmc_cmd(PMC_CMD_READ_BPCM, dev, BPCM_ZONE0_CONTROL, 0,
+	    &before);
+	if (e == 0 && (before & BPCM_ZONE_PWR_ON_STATE) != 0)
+		return 0;
+	if (e == 0)
+		e = bcm63381_pmc_cmd(PMC_CMD_POWER_DEV, dev, 0x01000001, 0,
+		    NULL);
+	if (e == 0) {
+		delay(10000);
+		e = bcm63381_pmc_cmd(PMC_CMD_READ_BPCM, dev,
+		    BPCM_ZONE0_CONTROL, 0, &after);
+	}
+	printf("BCM63381: %s power was off (%08x), now %08x%s\n", name,
+	    before, after,
+	    (e == 0 && (after & BPCM_ZONE_PWR_ON_STATE)) ? "" : ": FAILED");
+	if (e != 0)
+		printf("BCM63381: PMC error %d\n", e);
+	return (e == 0 && (after & BPCM_ZONE_PWR_ON_STATE)) ? 0 : 1;
+}
+
 void
 mach_init(u_long arg0, u_long arg1, u_long arg2, u_long arg3)
 {
@@ -119,25 +239,30 @@ mach_init(u_long arg0, u_long arg1, u_long arg2, u_long arg3)
 
 	/*
 	 * On BMIPS4350 the Cause SW0/SW1 bits are the two threads' IPIs.
-	 * Find the one that this thread can raise on itself (it reads back)
-	 * and run all soft interrupts on it.  Interrupts are still off.
+	 * With the routing both CFE and the vendor Linux leave (cmt_intr
+	 * 0x10008001) SW1 is the one this thread raises on itself and SW0
+	 * interrupts the other thread, TP1.  Never raise SW0 here: after
+	 * CFE, TP1 still sleeps in CFE's wait loop and an interrupt sends
+	 * it through the vector at 0x80000000, which is ours by now; it
+	 * then runs wild and the system freezes a moment later (it did,
+	 * in uvm_init, when this code probed SW0).  Probe SW1 only.
 	 */
 	{
 		const uint32_t c = mips_cp0_cause_read() & ~MIPS_SOFT_INT_MASK;
-		uint32_t r0, r1;
+		uint32_t r1;
 
-		mips_cp0_cause_write(c | MIPS_SOFT_INT_MASK_0);
-		r0 = mips_cp0_cause_read();
-		mips_cp0_cause_write(c);
 		mips_cp0_cause_write(c | MIPS_SOFT_INT_MASK_1);
 		r1 = mips_cp0_cause_read();
 		mips_cp0_cause_write(c);
-		if ((r0 & MIPS_SOFT_INT_MASK_0) == 0 &&
-		    (r1 & MIPS_SOFT_INT_MASK_1) != 0)
+		if ((r1 & MIPS_SOFT_INT_MASK_1) != 0)
 			mips_softint_bit = MIPS_SOFT_INT_MASK_1;
-		printf("BCM63381: Cause SW0 -> %08x, SW1 -> %08x: softints on SW%d\n",
-		    r0, r1, mips_softint_bit == MIPS_SOFT_INT_MASK_1);
+		printf("BCM63381: Cause SW1 -> %08x: softints on SW%d\n",
+		    r1, mips_softint_bit == MIPS_SOFT_INT_MASK_1);
 	}
+
+	/* CFE leaves these without power; see bcm63381_power_on(). */
+	(void)bcm63381_power_on(0x109, "switch");
+	(void)bcm63381_power_on(0x002, "PCIe");
 
 	uvm_md_init();
 
@@ -241,4 +366,102 @@ haltsys:
 	for (;;)
 		continue;
 	/* NOTREACHED */
+}
+
+/*
+ * See BOOTMARK in kern/init_main.c.  While the step marked 'j' (uvm_init)
+ * runs, the CP0 timer interrupt is on by itself: if the step hangs, the
+ * interrupted PC is printed once a second (cpu_intr() calls bootmark_pc).
+ */
+void	bootmark(int);
+void	bootmark_pc(vaddr_t, uint32_t);
+int	bootmark_armed;
+static uint32_t bootmark_sr;
+static volatile int bootmark_nsample;
+
+static void
+bootmark_putc(int c)
+{
+	volatile uint32_t *mctl = (volatile uint32_t *)0xb0000288;
+	volatile uint32_t *fifo = (volatile uint32_t *)0xb0000294;
+
+	while (((*mctl >> 24) & 0x1f) >= 14)
+		continue;
+	*fifo = (uint32_t)c;
+}
+
+static void
+bootmark_hex(uint32_t v)
+{
+	int i;
+
+	for (i = 28; i >= 0; i -= 4)
+		bootmark_putc("0123456789abcdef"[(v >> i) & 15]);
+}
+
+void
+bootmark_pc(vaddr_t pc, uint32_t status)
+{
+
+	bootmark_putc('\r'); bootmark_putc('\n');
+	bootmark_putc('P'); bootmark_putc('C'); bootmark_putc('=');
+	bootmark_hex((uint32_t)pc);
+	bootmark_putc(' ');
+	bootmark_hex(status);
+	bootmark_putc(' ');
+	bootmark_hex(mips_cp0_cause_read());
+	mips3_cp0_compare_write(mips3_cp0_count_read() + 150000000);
+	bootmark_nsample++;
+}
+
+/* A mark with a value, only while the sampler is armed; at most 60. */
+void	bootmark_val(int, uint32_t);
+static int bootmark_nval;
+
+void
+bootmark_val(int c, uint32_t v)
+{
+
+	if (!bootmark_armed || bootmark_nval >= 60)
+		return;
+	bootmark_nval++;
+	bootmark_putc(c);
+	bootmark_hex(v);
+	bootmark_putc(' ');
+}
+
+void
+bootmark(int c)
+{
+
+	bootmark_putc(c);
+	if (c == 'j') {
+		bootmark_sr = mips_cp0_status_read();
+		mips3_cp0_compare_write(mips3_cp0_count_read() + 150000000);
+		bootmark_armed = 1;
+		/*
+		 * The IPL is IPL_HIGH this early and splhigh() in the
+		 * interrupt entry would then leave the timer unmasked
+		 * with EXL clear: say IPL_SCHED so that it masks.
+		 */
+		curcpu()->ci_cpl = IPL_SCHED;
+		mips_cp0_status_write(bootmark_sr | MIPS_SR_INT_IE |
+		    MIPS_INT_MASK_5);
+		/* Prove that the sampler works: wait for its first line. */
+		{
+			uint32_t t0 = mips3_cp0_count_read();
+
+			while (bootmark_nsample == 0 &&
+			    mips3_cp0_count_read() - t0 < 450000000)
+				continue;
+		}
+		bootmark_putc(bootmark_nsample ? '+' : '-');
+	} else if (c == 'k') {
+		mips_cp0_status_write(bootmark_sr);
+		bootmark_armed = 0;
+		curcpu()->ci_cpl = IPL_HIGH;
+		bootmark_putc('<');
+		bootmark_hex(bootmark_sr);
+		bootmark_putc('>');
+	}
 }

@@ -267,6 +267,15 @@ kmeminit_nkmempages(void)
  *    "end" is the end.
  */
 
+#ifdef BOOT_MARKS	/* see kern/init_main.c */
+void	bootmark(int);
+void	bootmark_val(int, uint32_t);
+#define	BOOTMARK(c)	bootmark(c)
+#define	BOOTVAL(c, v)	bootmark_val(c, (uint32_t)(v))
+#else
+#define	BOOTMARK(c)	do { } while (0)
+#define	BOOTVAL(c, v)	do { } while (0)
+#endif
 void
 uvm_km_bootstrap(vaddr_t start, vaddr_t end)
 {
@@ -297,6 +306,7 @@ uvm_km_bootstrap(vaddr_t start, vaddr_t end)
 	 * have been allocated kernel space before installing.
 	 */
 
+	BOOTMARK('1');
 	uvm_map_setup(&kernel_map_store, base, end, VM_MAP_PAGEABLE);
 	kernel_map_store.pmap = pmap_kernel();
 	if (start != base) {
@@ -342,11 +352,16 @@ uvm_km_bootstrap(vaddr_t start, vaddr_t end)
 
 	kernel_map = &kernel_map_store;
 
+	BOOTMARK('2');
 	pool_subsystem_init();
+	BOOTMARK('3');
 
 	kmem_arena = vmem_init(&kmem_arena_store, "kmem",
 	    kmembase, kmemsize, PAGE_SIZE, NULL, NULL, NULL,
 	    0, VM_NOSLEEP | VM_BOOTSTRAP, IPL_VM);
+	BOOTMARK('4');
+	BOOTVAL('b', kmembase);
+	BOOTVAL('s', kmemsize);
 #ifdef PMAP_GROWKERNEL
 	/*
 	 * kmem_arena VA allocations happen independently of uvm_map.
@@ -360,7 +375,9 @@ uvm_km_bootstrap(vaddr_t start, vaddr_t end)
 	}
 #endif
 
+	BOOTMARK('5');
 	vmem_subsystem_init(kmem_arena);
+	BOOTMARK('6');
 
 	UVMHIST_LOG(maphist, "kmem vmem created (base=%#jx, size=%#jx",
 	    kmembase, kmemsize, 0,0);

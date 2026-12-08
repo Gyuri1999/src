@@ -236,6 +236,17 @@ extern void *_binary_splash_image_end;
 #include <sys/boot_duration.h>
 #endif
 
+/*
+ * BOOTMARK: one character straight to the board's UART before each early
+ * step of main(), to see where a boot stops.  Only with -DBOOT_MARKS.
+ */
+#ifdef BOOT_MARKS
+void	bootmark(int);
+#define	BOOTMARK(c)	bootmark(c)
+#else
+#define	BOOTMARK(c)	do { } while (0)
+#endif
+
 extern time_t rootfstime;
 
 #ifndef curlwp
@@ -299,49 +310,70 @@ main(void)
 	 * Attempt to find console and initialize
 	 * in case of early panic or other messages.
 	 */
+	BOOTMARK('a');
 	consinit();
 #ifdef CNMAGIC
 	cn_set_magic(CNMAGIC);
 #endif
 
+	BOOTMARK('b');
 	kernel_lock_init();
+	BOOTMARK('c');
 	once_init();
+	BOOTMARK('d');
 	todr_init();
 
+	BOOTMARK('e');
 	mi_cpu_init();
+	BOOTMARK('f');
 	kernconfig_lock_init();
+	BOOTMARK('g');
 	kthread_sysinit();
 
 	/* Initialize the device switch tables. */
+	BOOTMARK('h');
 	devsw_init();
 
 	/* Initialize event counters. */
+	BOOTMARK('i');
 	evcnt_init();
 
+	BOOTMARK('j');
 	uvm_init();
+	BOOTMARK('k');
 	ubchist_init();
+	BOOTMARK('l');
 	kcpuset_sysinit();
 
+	BOOTMARK('m');
 	prop_kern_init();
 
 #if ((NKSYMS > 0) || (NDDB > 0) || (NMODULAR > 0))
+	BOOTMARK('n');
 	ksyms_init();
 #endif
+	BOOTMARK('o');
 	kprintf_init();
 
+	BOOTMARK('p');
 	percpu_init();
 
 	/* Initialize radix trees (used by numerous subsystems). */
+	BOOTMARK('q');
 	radix_tree_init();
 
 	/* Passive serialization. */
+	BOOTMARK('r');
 	pserialize_init();
 
 	/* Initialize the extent manager. */
+	BOOTMARK('s');
 	extent_init();
 
 	/* Do machine-dependent initialization. */
+	BOOTMARK('t');
 	cpu_startup();
+	BOOTMARK('Z');
 
 	/* Initialize the sysctl subsystem. */
 	sysctl_init();

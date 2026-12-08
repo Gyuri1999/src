@@ -53,3 +53,6 @@ pseudo-device	bridge		# Wi-Fi and LAN in one network
 pseudo-device	wg		# WireGuard VPN
 pseudo-device	clockctl	# user control of clock subsystem
 pseudo-device	ksyms		# /dev/ksyms
+
+# early boot progress marks on the UART (see kern/init_main.c)
+makeoptions	CPPFLAGS+="-DBOOT_MARKS"

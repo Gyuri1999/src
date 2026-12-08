@@ -50,6 +50,15 @@ intr_init(void)
 void
 cpu_intr(int ppl, vaddr_t pc, uint32_t status)
 {
+#ifdef BOOT_MARKS
+	extern int bootmark_armed;
+	extern void bootmark_pc(vaddr_t, uint32_t);
+
+	if (__predict_false(bootmark_armed)) {
+		bootmark_pc(pc, status);
+		return;
+	}
+#endif
 	struct cpu_info * const ci = curcpu();
 	uint32_t pending;
 	int ipl;

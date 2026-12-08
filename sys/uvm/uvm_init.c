@@ -51,6 +51,13 @@ __KERNEL_RCSID(0, "$NetBSD: uvm_init.c,v 1.59 2023/09/23 18:21:12 ad Exp $");
 #include <uvm/uvm_readahead.h>
 #include <uvm/uvm_rndsource.h>
 
+#ifdef BOOT_MARKS	/* see kern/init_main.c */
+void	bootmark(int);
+#define	BOOTMARK(c)	bootmark(c)
+#else
+#define	BOOTMARK(c)	do { } while (0)
+#endif
+
 /*
  * struct uvm: we store most global vars in this structure to make them
  * easier to spot...
@@ -110,13 +117,16 @@ uvm_init(void)
 	 * is available for general use.
 	 */
 
+	BOOTMARK('A');
 	uvm_page_init(&kvm_start, &kvm_end);
+	BOOTMARK('B');
 	uvm_pglistalloc_init();
 
 	/*
 	 * Init the map sub-system.
 	 */
 
+	BOOTMARK('C');
 	uvm_map_init();
 
 	/*
@@ -125,14 +135,18 @@ uvm_init(void)
 	 * Bootstrap all kernel memory allocators.
 	 */
 
+	BOOTMARK('D');
 	uao_init();
+	BOOTMARK('E');
 	uvm_km_bootstrap(kvm_start, kvm_end);
 
 	/*
 	 * Setup uvm_map caches and init the amap.
 	 */
 
+	BOOTMARK('F');
 	uvm_map_init_caches();
+	BOOTMARK('G');
 	uvm_amap_init();
 
 	/*
@@ -140,6 +154,7 @@ uvm_init(void)
 	 * memory for its private use (e.g. pvlists).
 	 */
 
+	BOOTMARK('H');
 	pmap_init();
 
 	/*
@@ -147,8 +162,10 @@ uvm_init(void)
 	 * After this call the pool/kmem memory allocators can be used.
 	 */
 
+	BOOTMARK('I');
 	uvm_km_init();
 #ifdef __HAVE_PMAP_PV_TRACK
+	BOOTMARK('J');
 	pmap_pv_init();
 #endif
 
@@ -160,12 +177,14 @@ uvm_init(void)
 	 * Init all pagers and the pager_map.
 	 */
 
+	BOOTMARK('K');
 	uvm_pager_init();
 
 	/*
 	 * Initialize the uvm_loan() facility.
 	 */
 
+	BOOTMARK('L');
 	uvm_loan_init();
 
 	/*
@@ -177,20 +196,24 @@ uvm_init(void)
 	uao_create(VM_MAX_KERNEL_ADDRESS - VM_MIN_KERNEL_ADDRESS,
 	    UAO_FLAG_KERNSWAP);
 
+	BOOTMARK('M');
 	uvmpdpol_reinit();
 
 	/*
 	 * Init anonymous memory systems.
 	 */
 
+	BOOTMARK('N');
 	uvm_anon_init();
 
+	BOOTMARK('O');
 	uvm_uarea_init();
 
 	/*
 	 * Init readahead mechanism.
 	 */
 
+	BOOTMARK('P');
 	uvm_ra_init();
 
 	/*

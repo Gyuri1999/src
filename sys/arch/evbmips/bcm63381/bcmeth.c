@@ -80,6 +80,8 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	MISC_EPHY_PHYAD		0x5098
 #define	MISC_EPHY_PWR		0x509c
 #define	MISC_EPHY_RESET		0x50a0
+#define	MISC_EPHY_TESTCTRL	0x50a8
+#define	 MISC_EPHY_DLLBYP	0x00000002
 
 /* Switch iuDMA. */
 #define	DMA_BASE	0x10088000
@@ -254,6 +256,13 @@ bcmeth_robosw_init(struct bcmeth_softc *sc)
 {
 	int p;
 
+	/*
+	 * EPHY DLL bypass.  Linux leaves it set; CFE does not, and without
+	 * it the PHYs never get link and the switch passes no frames.
+	 * Set it before the PHY reset below.
+	 */
+	BCM63381_REG(MISC_EPHY_TESTCTRL) |= MISC_EPHY_DLLBYP;
+	DELAY(1000);
 	BCM63381_REG(MISC_ROBOSW_CTRL) |= 0x9000;
 	if (BCM63381_REG(0x208) & 1)
 		BCM63381_REG(0x208) &= ~1U;
@@ -479,6 +488,30 @@ bcmeth_sysctl_wanport(SYSCTLFN_ARGS)
 	return 0;
 }
 
+/* hw.bcmeth0.mdio_reg (phy << 8 | register) and mdio_val: PHY access. */
+static int bcmeth_dbg_mdio;
+
+static int
+bcmeth_sysctl_mdio(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	const int phy = (bcmeth_dbg_mdio >> 8) & 0x1f;
+	const int reg = bcmeth_dbg_mdio & 0x1f;
+	int v, error, s;
+
+	s = splnet();
+	v = (newp == NULL) ? bcmeth_mdio_read(phy, reg) : 0;
+	splx(s);
+	node.sysctl_data = &v;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	s = splnet();
+	bcmeth_mdio_write(phy, reg, (uint16_t)v);
+	splx(s);
+	return 0;
+}
+
 /* Ports that are switched among themselves only, as a bit mask. */
 static int
 bcmeth_sysctl_pass(SYSCTLFN_ARGS)
@@ -685,6 +718,12 @@ bcmeth_attach(device_t parent, device_t self, void *aux)
 		    SYSCTL_DESCR("port that gets the copies (8: mon0, -1: off)"),
 		    bcmeth_sysctl_mirror_to, 0, (void *)sc, 0,
 		    CTL_CREATE, CTL_EOL),
+		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
+		    CTLFLAG_READWRITE, CTLTYPE_INT, "mdio_reg", NULL,
+		    NULL, 0, &bcmeth_dbg_mdio, 0, CTL_CREATE, CTL_EOL),
+		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
+		    CTLFLAG_READWRITE | CTLFLAG_HEX, CTLTYPE_INT, "mdio_val",
+		    NULL, bcmeth_sysctl_mdio, 0, NULL, 0, CTL_CREATE, CTL_EOL),
 		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
 		    CTLFLAG_READONLY, CTLTYPE_STRING, "ports",
 		    SYSCTL_DESCR("link of switch ports 0-3"),

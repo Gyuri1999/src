@@ -716,6 +716,15 @@ pmap_md_page_syncicache(struct vm_page_md *mdpg, const kcpuset_t *onproc)
 #endif
 }
 
+#ifdef BOOT_MARKS	/* see kern/init_main.c */
+void	bootmark(int);
+void	bootmark_val(int, uint32_t);
+#define	BOOTMARK(c)	bootmark(c)
+#define	BOOTVAL(c, v)	bootmark_val(c, (uint32_t)(v))
+#else
+#define	BOOTMARK(c)	do { } while (0)
+#define	BOOTVAL(c, v)	do { } while (0)
+#endif
 struct vm_page *
 pmap_md_alloc_poolpage(int flags)
 {
@@ -725,11 +734,16 @@ pmap_md_alloc_poolpage(int flags)
 	 * that can be mapped via KSEG0.  On 64bit kernels, all memory
 	 * can be mapped via XKPHYS so just use the default freelist.
 	 */
-	if (mips_poolpage_vmfreelist != VM_FREELIST_DEFAULT)
-		return uvm_pagealloc_strat(NULL, 0, NULL, flags,
-		    UVM_PGA_STRAT_ONLY, mips_poolpage_vmfreelist);
+	struct vm_page *pg;
 
-	return uvm_pagealloc(NULL, 0, NULL, flags);
+	BOOTMARK('[');
+	if (mips_poolpage_vmfreelist != VM_FREELIST_DEFAULT)
+		pg = uvm_pagealloc_strat(NULL, 0, NULL, flags,
+		    UVM_PGA_STRAT_ONLY, mips_poolpage_vmfreelist);
+	else
+		pg = uvm_pagealloc(NULL, 0, NULL, flags);
+	BOOTVAL(']', pg ? VM_PAGE_TO_PHYS(pg) : 0xffffffff);
+	return pg;
 }
 
 vaddr_t
@@ -738,6 +752,7 @@ pmap_md_map_poolpage(paddr_t pa, size_t len)
 
 	struct vm_page * const pg = PHYS_TO_VM_PAGE(pa);
 	vaddr_t va = pmap_md_pool_phystov(pa);
+	BOOTVAL('M', pa);
 	KASSERT(cold || pg != NULL);
 	if (pg != NULL) {
 		struct vm_page_md * const mdpg = VM_PAGE_TO_MD(pg);

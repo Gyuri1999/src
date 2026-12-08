@@ -79,6 +79,7 @@ static struct bcmnand_softc *bcmnand_sc0;
 /* SPI NAND commands */
 #define	NAND_CMD_READ_ID	0x9f
 #define	NAND_CMD_GET_FEATURE	0x0f
+#define	NAND_CMD_SET_FEATURE	0x1f
 #define	NAND_CMD_PAGE_READ	0x13
 #define	NAND_CMD_READ		0x03
 #define	NAND_CMD_WRITE_DISABLE	0x04
@@ -529,10 +530,22 @@ bcmnand_identify(struct bcmnand_softc *sc)
 	    prot, conf, st);
 	if ((conf & (NAND_CONF_ECC | NAND_CONF_BUF)) !=
 	    (NAND_CONF_ECC | NAND_CONF_BUF)) {
-		/* changing it would be a write to the chip: leave it */
-		device_printf(self, "ECC or buffer mode is off: "
-		    "not reading\n");
-		return;
+		/*
+		 * CFE turns the chip's ECC off (0x08); the vendor Linux
+		 * runs with ECC and buffer mode on (0x18).  This register
+		 * is volatile; the three one-time-programmable bits stay 0.
+		 */
+		const uint8_t setf[3] = { NAND_CMD_SET_FEATURE, NAND_REG_CONF,
+		    NAND_CONF_ECC | NAND_CONF_BUF };
+
+		if (bcmnand_xfer(sc, setf, sizeof(setf), NULL, 0) != 0 ||
+		    bcmnand_feature(sc, NAND_REG_CONF, &conf) != 0 ||
+		    conf != (NAND_CONF_ECC | NAND_CONF_BUF)) {
+			device_printf(self, "ECC or buffer mode is off "
+			    "(0x%02x): not reading\n", conf);
+			return;
+		}
+		device_printf(self, "ECC and buffer mode turned on\n");
 	}
 	if (sc->sc_buf == NULL) {
 		sc->sc_buf = kmem_alloc(NAND_PAGE + NAND_SPARE, KM_SLEEP);
