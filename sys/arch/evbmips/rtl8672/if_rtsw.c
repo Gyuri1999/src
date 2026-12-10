@@ -1,0 +1,619 @@
+/*	$NetBSD$	*/
+
+/*-
+ * Copyright (c) 2026 The NetBSD Foundation, Inc.
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions
+ * are met:
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE NETBSD FOUNDATION, INC. AND CONTRIBUTORS
+ * ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED
+ * TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ */
+
+/*
+ * Driver for the CPU interface of the switch core in the Realtek RTL8672
+ * family: the four LAN ports of the ZTE ZXHN H108N.  (The SoC's other
+ * MAC, rtle(4) here, is for an internal PHY that this board leaves off.)
+ *
+ * The switch itself (ports, VLANs, PHYs) is used as the stock firmware
+ * configured it before NetBSD was loaded; only the CPU port's DMA is
+ * taken over.  Every frame we send carries an explicit destination port
+ * mask, so it does not depend on the switch's address tables.
+ *
+ * Like the first rtle(4), this version polls from a callout, and all
+ * descriptors and buffers live in one physically contiguous block that is
+ * only accessed through KSEG1, so the data cache never gets in the way.
+ */
+
+#include <sys/cdefs.h>
+__KERNEL_RCSID(0, "$NetBSD$");
+
+#include <sys/param.h>
+#include <sys/systm.h>
+#include <sys/device.h>
+#include <sys/kernel.h>
+#include <sys/callout.h>
+#include <sys/mbuf.h>
+#include <sys/socket.h>
+#include <sys/ioctl.h>
+#include <sys/errno.h>
+#include <sys/bus.h>
+
+#include <net/if.h>
+#include <net/if_dl.h>
+#include <net/if_ether.h>
+#include <net/if_media.h>
+#include <net/bpf.h>
+
+#include <mips/cpuregs.h>
+#include <mips/locore.h>
+
+#include <evbmips/rtl8672/autoconf.h>
+#include <evbmips/rtl8672/rtl8672reg.h>
+#include <evbmips/rtl8672/rtl8672var.h>
+#include <evbmips/rtl8672/if_rtswreg.h>
+
+#define	RTSW_NRX	32		/* rx pkthdrs = rx mbufs = clusters */
+#define	RTSW_NTX	16		/* tx ring 0 */
+#define	RTSW_NTX1	2		/* tx ring 1, never used */
+#define	RTSW_BUFSZ	2048
+#define	RTSW_NHDR	(RTSW_NRX + RTSW_NTX + RTSW_NTX1 + 1)	/* +1 dummy */
+
+/* Layout of the DMA block. */
+#define	RTSW_RXPD_OFF	0x000		/* rx pkthdr ring 0 */
+#define	RTSW_RXMB_OFF	0x080		/* rx mbuf ring */
+#define	RTSW_TX0_OFF	0x100		/* tx pkthdr ring 0 */
+#define	RTSW_TX1_OFF	0x140		/* tx pkthdr ring 1 */
+#define	RTSW_IDLE_OFF	0x180		/* one-entry ring we keep: rx 1..5 */
+#define	RTSW_PH_OFF	0x200		/* pkthdrs */
+#define	RTSW_MB_OFF	(RTSW_PH_OFF + RTSW_NHDR * sizeof(struct rtsw_pkthdr))
+#define	RTSW_RXB_OFF	0x1000		/* rx clusters */
+#define	RTSW_TXB_OFF	(RTSW_RXB_OFF + RTSW_NRX * RTSW_BUFSZ)
+#define	RTSW_DMASIZE	(RTSW_TXB_OFF + RTSW_NTX * RTSW_BUFSZ)
+
+/* pkthdr/mbuf header numbering: rx first, then tx ring 0, tx ring 1, dummy */
+#define	HDR_RX(i)	(i)
+#define	HDR_TX(i)	(RTSW_NRX + (i))
+#define	HDR_TX1(i)	(RTSW_NRX + RTSW_NTX + (i))
+#define	HDR_IDLE	(RTSW_NHDR - 1)
+
+#define	RTSW_MINFRAME	(ETHER_MIN_LEN - ETHER_CRC_LEN)		/* 60 */
+#define	RTSW_MAXFRAME	(ETHER_MAX_LEN - ETHER_CRC_LEN)		/* 1514 */
+
+struct rtsw_softc {
+	device_t		sc_dev;
+	bus_space_tag_t		sc_st;
+	bus_space_handle_t	sc_sh;
+	bus_dma_tag_t		sc_dmat;
+
+	struct ethercom		sc_ec;
+	struct ifmedia		sc_media;
+	uint8_t			sc_enaddr[ETHER_ADDR_LEN];
+	callout_t		sc_tick;
+
+	bus_dma_segment_t	sc_seg;
+	int			sc_nseg;
+	paddr_t			sc_pa;		/* physical base of the block */
+	vaddr_t			sc_va;		/* the same, through KSEG1 */
+
+	volatile uint32_t	*sc_rxpd;	/* rx pkthdr ring */
+	volatile uint32_t	*sc_rxmb;	/* rx mbuf ring */
+	volatile uint32_t	*sc_tx;		/* tx pkthdr ring 0 */
+
+	int			sc_rxhead;	/* next rx pkthdr to check */
+	int			sc_rxmbhead;	/* next rx mbuf to give back */
+	int			sc_txhead;	/* oldest descriptor in flight */
+	int			sc_txtail;	/* next descriptor to fill */
+	int			sc_txcnt;	/* descriptors in flight */
+
+	int			sc_dbgticks;	/* bring-up diagnostics */
+	int			sc_dbgprints;
+};
+
+/* Bring-up diagnostics on the console; to be removed once it works. */
+#define	RTSW_DEBUG	1
+#define	RTSW_DBG_PERIOD	300		/* ticks between periodic dumps */
+#define	RTSW_DBG_MAX	6		/* periodic dumps per init */
+
+#define	CSR_READ_4(sc, r)	bus_space_read_4((sc)->sc_st, (sc)->sc_sh, (r))
+#define	CSR_WRITE_2(sc, r, v)	bus_space_write_2((sc)->sc_st, (sc)->sc_sh, (r), (v))
+#define	CSR_WRITE_4(sc, r, v)	bus_space_write_4((sc)->sc_st, (sc)->sc_sh, (r), (v))
+
+/* Address the switch is given for an offset into the DMA block. */
+#define	RTSW_DMAADDR(sc, off)	((uint32_t)MIPS_PHYS_TO_KSEG1((sc)->sc_pa + (off)))
+#define	RTSW_KVA(sc, off)	((uint8_t *)((sc)->sc_va + (off)))
+#define	RTSW_PH(sc, n)		((struct rtsw_pkthdr *)RTSW_KVA(sc, \
+				    RTSW_PH_OFF + (n) * sizeof(struct rtsw_pkthdr)))
+#define	RTSW_MB(sc, n)		((struct rtsw_mbuf *)RTSW_KVA(sc, \
+				    RTSW_MB_OFF + (n) * sizeof(struct rtsw_mbuf)))
+#define	RTSW_PHADDR(sc, n)	RTSW_DMAADDR(sc, \
+				    RTSW_PH_OFF + (n) * sizeof(struct rtsw_pkthdr))
+#define	RTSW_MBADDR(sc, n)	RTSW_DMAADDR(sc, \
+				    RTSW_MB_OFF + (n) * sizeof(struct rtsw_mbuf))
+
+static int	rtsw_match(device_t, cfdata_t, void *);
+static void	rtsw_attach(device_t, device_t, void *);
+
+static int	rtsw_init(struct ifnet *);
+static void	rtsw_stop(struct ifnet *, int);
+static void	rtsw_start(struct ifnet *);
+static int	rtsw_ioctl(struct ifnet *, u_long, void *);
+static void	rtsw_tick(void *);
+static void	rtsw_rxeof(struct rtsw_softc *);
+static void	rtsw_txeof(struct rtsw_softc *);
+static void	rtsw_quiesce(struct rtsw_softc *);
+static void	*rtsw_hw2kva(struct rtsw_softc *, uint32_t, size_t);
+static void	rtsw_dump(struct rtsw_softc *, const char *);
+static int	rtsw_mediachange(struct ifnet *);
+static void	rtsw_mediastatus(struct ifnet *, struct ifmediareq *);
+
+CFATTACH_DECL_NEW(rtsw, sizeof(struct rtsw_softc),
+    rtsw_match, rtsw_attach, NULL, NULL);
+
+static int
+rtsw_match(device_t parent, cfdata_t cf, void *aux)
+{
+	struct mainbus_attach_args *ma = aux;
+
+	/* Beat the generic evbmips cpu attachment, which matches with 1. */
+	return strcmp(ma->ma_name, cf->cf_name) == 0 ? 10 : 0;
+}
+
+static void
+rtsw_attach(device_t parent, device_t self, void *aux)
+{
+	struct rtsw_softc *sc = device_private(self);
+	struct mainbus_attach_args *ma = aux;
+	struct ifnet *ifp = &sc->sc_ec.ec_if;
+	/*
+	 * The station address lives in the switch's interface table; until
+	 * that is read, use a fixed locally administered one.  (The PRNG is
+	 * not running yet at autoconf time.)
+	 */
+	static const uint8_t enaddr[ETHER_ADDR_LEN] =
+	    { 0x02, 0x00, 0x86, 0x72, 0x00, 0x01 };
+	int error;
+
+	sc->sc_dev = self;
+	sc->sc_st = ma->ma_iot;
+	sc->sc_dmat = ma->ma_dmat;
+	memcpy(sc->sc_enaddr, enaddr, sizeof(sc->sc_enaddr));
+
+	if (bus_space_map(sc->sc_st, ma->ma_addr, RTSW_REGSIZE, 0,
+	    &sc->sc_sh) != 0) {
+		aprint_error(": can't map registers\n");
+		return;
+	}
+
+	aprint_naive("\n");
+	aprint_normal(": RTL8672 switch core CPU port, address %s\n",
+	    ether_sprintf(sc->sc_enaddr));
+
+	if (RTSW_DEBUG)
+		rtsw_dump(sc, "attach");
+
+	/* The boot loader stopped it already; make sure. */
+	rtsw_quiesce(sc);
+
+	error = bus_dmamem_alloc(sc->sc_dmat, RTSW_DMASIZE, PAGE_SIZE, 0,
+	    &sc->sc_seg, 1, &sc->sc_nseg, BUS_DMA_NOWAIT);
+	if (error != 0 || sc->sc_nseg != 1) {
+		aprint_error_dev(self, "can't allocate DMA memory (%d)\n",
+		    error);
+		goto fail;
+	}
+	sc->sc_pa = sc->sc_seg.ds_addr;
+	sc->sc_va = MIPS_PHYS_TO_KSEG1(sc->sc_pa);
+	sc->sc_rxpd = (volatile uint32_t *)RTSW_KVA(sc, RTSW_RXPD_OFF);
+	sc->sc_rxmb = (volatile uint32_t *)RTSW_KVA(sc, RTSW_RXMB_OFF);
+	sc->sc_tx = (volatile uint32_t *)RTSW_KVA(sc, RTSW_TX0_OFF);
+
+	callout_init(&sc->sc_tick, 0);
+	callout_setfunc(&sc->sc_tick, rtsw_tick, sc);
+
+	strlcpy(ifp->if_xname, device_xname(self), IFNAMSIZ);
+	ifp->if_softc = sc;
+	ifp->if_flags = IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST;
+	ifp->if_ioctl = rtsw_ioctl;
+	ifp->if_start = rtsw_start;
+	ifp->if_init = rtsw_init;
+	ifp->if_stop = rtsw_stop;
+	IFQ_SET_MAXLEN(&ifp->if_snd, RTSW_NTX * 2);
+	IFQ_SET_READY(&ifp->if_snd);
+
+	sc->sc_ec.ec_ifmedia = &sc->sc_media;
+	ifmedia_init(&sc->sc_media, 0, rtsw_mediachange, rtsw_mediastatus);
+	ifmedia_add(&sc->sc_media, IFM_ETHER | IFM_AUTO, 0, NULL);
+	ifmedia_set(&sc->sc_media, IFM_ETHER | IFM_AUTO);
+
+	if_attach(ifp);
+	if_deferred_start_init(ifp, NULL);
+	ether_ifattach(ifp, sc->sc_enaddr);
+	return;
+
+fail:
+	bus_space_unmap(sc->sc_st, sc->sc_sh, RTSW_REGSIZE);
+}
+
+/*
+ * Stop the CPU port's DMA.  Clearing TXCMD and RXCMD also makes the switch
+ * forget its position in the rings ("reset all descriptors" in the vendor
+ * driver).
+ */
+static void
+rtsw_quiesce(struct rtsw_softc *sc)
+{
+
+	CSR_WRITE_4(sc, RTSW_CPUIIMR, 0);
+	CSR_WRITE_4(sc, RTSW_CPUICR, 0);
+	DELAY(100);
+	CSR_WRITE_4(sc, RTSW_CPUIISR, 0xffffffff);
+}
+
+/*
+ * Map an address the switch wrote back (a KSEG1 address, possibly with
+ * descriptor flags) to our KVA, refusing anything outside the DMA block.
+ */
+static void *
+rtsw_hw2kva(struct rtsw_softc *sc, uint32_t hw, size_t len)
+{
+	paddr_t pa = (paddr_t)(hw & RTSW_DESC_ADDR & 0x1fffffff);
+
+	if (pa < sc->sc_pa || pa + len > sc->sc_pa + RTSW_DMASIZE)
+		return NULL;
+	return (void *)MIPS_PHYS_TO_KSEG1(pa);
+}
+
+static int
+rtsw_init(struct ifnet *ifp)
+{
+	struct rtsw_softc *sc = ifp->if_softc;
+	struct rtsw_pkthdr *ph;
+	struct rtsw_mbuf *mb;
+	volatile uint32_t *ring;
+	uint32_t wrap;
+	int i, s;
+
+	s = splnet();
+	rtsw_stop(ifp, 0);
+
+	memset(RTSW_KVA(sc, 0), 0, RTSW_RXB_OFF);
+
+	/* Receive: every pkthdr and every cluster belongs to the switch. */
+	for (i = 0; i < RTSW_NRX; i++) {
+		ph = RTSW_PH(sc, HDR_RX(i));
+		mb = RTSW_MB(sc, HDR_RX(i));
+		ph->ph_mbuf = RTSW_MBADDR(sc, HDR_RX(i));
+		ph->ph_flags = PH_FLAGS_USED | PH_FLAGS_INCOMING;
+		mb->m_pkthdr = RTSW_PHADDR(sc, HDR_RX(i));
+		mb->m_flags = M_FLAGS_USED | M_FLAGS_EXT | M_FLAGS_PKTHDR |
+		    M_FLAGS_EOR;
+		/* 2 bytes in, so the IP header is 4-byte aligned */
+		mb->m_extbuf = mb->m_data =
+		    RTSW_DMAADDR(sc, RTSW_RXB_OFF + i * RTSW_BUFSZ + 2);
+		mb->m_extsize = RTSW_BUFSZ;
+
+		wrap = (i == RTSW_NRX - 1) ? RTSW_DESC_WRAP : 0;
+		sc->sc_rxpd[i] = RTSW_PHADDR(sc, HDR_RX(i)) | wrap |
+		    RTSW_DESC_SWCORE;
+		sc->sc_rxmb[i] = RTSW_MBADDR(sc, HDR_RX(i)) | wrap |
+		    RTSW_DESC_SWCORE;
+	}
+
+	/* Transmit: everything belongs to us. */
+	for (i = 0; i < RTSW_NTX + RTSW_NTX1; i++) {
+		int n = (i < RTSW_NTX) ? HDR_TX(i) : HDR_TX1(i - RTSW_NTX);
+
+		ph = RTSW_PH(sc, n);
+		mb = RTSW_MB(sc, n);
+		ph->ph_mbuf = RTSW_MBADDR(sc, n);
+		ph->ph_flags = PH_FLAGS_USED | PH_FLAGS_OUTGOING;
+		mb->m_pkthdr = RTSW_PHADDR(sc, n);
+		mb->m_flags = M_FLAGS_USED | M_FLAGS_EXT | M_FLAGS_PKTHDR |
+		    M_FLAGS_EOR;
+		if (i < RTSW_NTX) {
+			ring = sc->sc_tx;
+			wrap = (i == RTSW_NTX - 1) ? RTSW_DESC_WRAP : 0;
+			ring[i] = RTSW_PHADDR(sc, n) | wrap;
+		} else {
+			ring = (volatile uint32_t *)RTSW_KVA(sc, RTSW_TX1_OFF);
+			wrap = (i == RTSW_NTX + RTSW_NTX1 - 1) ?
+			    RTSW_DESC_WRAP : 0;
+			ring[i - RTSW_NTX] = RTSW_PHADDR(sc, n) | wrap;
+		}
+	}
+
+	/*
+	 * Receive rings 1..5 are not used, but the stock firmware may have
+	 * mapped queues to them.  Point them all at a one-entry ring that we
+	 * own, so the switch can never write anywhere through them.
+	 */
+	ring = (volatile uint32_t *)RTSW_KVA(sc, RTSW_IDLE_OFF);
+	ring[0] = RTSW_PHADDR(sc, HDR_IDLE) | RTSW_DESC_WRAP;
+	wbflush();
+
+	sc->sc_rxhead = sc->sc_rxmbhead = 0;
+	sc->sc_txhead = sc->sc_txtail = sc->sc_txcnt = 0;
+
+	CSR_WRITE_4(sc, RTSW_CPURPDCR(0), RTSW_DMAADDR(sc, RTSW_RXPD_OFF));
+	for (i = 1; i < RTSW_NRXRING; i++)
+		CSR_WRITE_4(sc, RTSW_CPURPDCR(i),
+		    RTSW_DMAADDR(sc, RTSW_IDLE_OFF));
+	CSR_WRITE_4(sc, RTSW_CPURMDCR0, RTSW_DMAADDR(sc, RTSW_RXMB_OFF));
+	CSR_WRITE_4(sc, RTSW_CPUTPDCR(0), RTSW_DMAADDR(sc, RTSW_TX0_OFF));
+	CSR_WRITE_4(sc, RTSW_CPUTPDCR(1), RTSW_DMAADDR(sc, RTSW_TX1_OFF));
+	for (i = 0; i < RTSW_NRXRING; i++)
+		CSR_WRITE_2(sc, RTSW_CPUQDM(i), 0);	/* every queue: ring 0 */
+	CSR_WRITE_4(sc, RTSW_CPUIISR, 0xffffffff);
+	CSR_WRITE_4(sc, RTSW_CPUICR, CPUICR_TXCMD | CPUICR_RXCMD |
+	    CPUICR_BURST32 | CPUICR_MBUF2048);
+
+	if (RTSW_DEBUG) {
+		printf("%s: DMA block pa %#lx size %#x\n",
+		    device_xname(sc->sc_dev), (u_long)sc->sc_pa,
+		    (unsigned)RTSW_DMASIZE);
+		rtsw_dump(sc, "init");
+		sc->sc_dbgticks = 0;
+		sc->sc_dbgprints = 0;
+	}
+
+	ifp->if_flags |= IFF_RUNNING;
+	callout_schedule(&sc->sc_tick, 1);
+	splx(s);
+
+	return 0;
+}
+
+static void
+rtsw_stop(struct ifnet *ifp, int disable)
+{
+	struct rtsw_softc *sc = ifp->if_softc;
+
+	callout_stop(&sc->sc_tick);
+	rtsw_quiesce(sc);
+	sc->sc_txcnt = 0;
+	ifp->if_flags &= ~IFF_RUNNING;
+}
+
+static void
+rtsw_start(struct ifnet *ifp)
+{
+	struct rtsw_softc *sc = ifp->if_softc;
+	struct rtsw_pkthdr *ph;
+	struct rtsw_mbuf *mb;
+	struct mbuf *m;
+	uint8_t *buf;
+	int i, len, queued = 0;
+
+	if ((ifp->if_flags & IFF_RUNNING) == 0)
+		return;
+
+	rtsw_txeof(sc);
+
+	/* one slot stays empty, as in the vendor driver */
+	while (sc->sc_txcnt < RTSW_NTX - 1) {
+		IFQ_DEQUEUE(&ifp->if_snd, m);
+		if (m == NULL)
+			break;
+
+		len = m->m_pkthdr.len;
+		if (len > RTSW_MAXFRAME) {
+			m_freem(m);
+			if_statinc(ifp, if_oerrors);
+			continue;
+		}
+
+		i = sc->sc_txtail;
+		buf = RTSW_KVA(sc, RTSW_TXB_OFF + i * RTSW_BUFSZ);
+		m_copydata(m, 0, len, buf);
+		if (len < RTSW_MINFRAME) {
+			memset(buf + len, 0, RTSW_MINFRAME - len);
+			len = RTSW_MINFRAME;
+		}
+		bpf_mtap(ifp, m, BPF_D_OUT);
+		m_freem(m);
+
+		/* the switch counts the CRC it appends */
+		ph = RTSW_PH(sc, HDR_TX(i));
+		mb = RTSW_MB(sc, HDR_TX(i));
+		ph->ph_len = len + ETHER_CRC_LEN;
+		ph->ph_info1 = 0;
+		ph->ph_info2 = 0;
+		ph->ph_flags = PH_FLAGS_USED | PH_FLAGS_OUTGOING;
+		ph->ph_portlist = RTSW_ALL_PORTS;
+		ph->ph_vlan = 0;
+		ph->ph_flags2 = 0;
+		mb->m_len = mb->m_extsize = len + ETHER_CRC_LEN;
+		mb->m_data = mb->m_extbuf =
+		    RTSW_DMAADDR(sc, RTSW_TXB_OFF + i * RTSW_BUFSZ);
+		wbflush();
+
+		/* the ownership flag goes last */
+		sc->sc_tx[i] |= RTSW_DESC_SWCORE;
+
+		sc->sc_txtail = (i + 1) % RTSW_NTX;
+		sc->sc_txcnt++;
+		queued++;
+	}
+
+	if (queued) {
+		wbflush();
+		CSR_WRITE_4(sc, RTSW_CPUICR,
+		    CSR_READ_4(sc, RTSW_CPUICR) | CPUICR_TXFD);
+	}
+}
+
+static void
+rtsw_txeof(struct rtsw_softc *sc)
+{
+	struct ifnet *ifp = &sc->sc_ec.ec_if;
+	int i;
+
+	while (sc->sc_txcnt > 0) {
+		i = sc->sc_txhead;
+		if (sc->sc_tx[i] & RTSW_DESC_SWCORE)
+			break;
+		if_statinc(ifp, if_opackets);
+		sc->sc_txhead = (i + 1) % RTSW_NTX;
+		sc->sc_txcnt--;
+	}
+}
+
+static void
+rtsw_rxeof(struct rtsw_softc *sc)
+{
+	struct ifnet *ifp = &sc->sc_ec.ec_if;
+	struct rtsw_pkthdr *ph;
+	struct rtsw_mbuf *mb;
+	struct mbuf *m;
+	const uint8_t *data;
+	uint32_t isr;
+	int i, len, n;
+
+	for (n = 0; n < RTSW_NRX; n++) {
+		i = sc->sc_rxhead;
+		if (sc->sc_rxpd[i] & RTSW_DESC_SWCORE)
+			break;
+
+		ph = rtsw_hw2kva(sc, sc->sc_rxpd[i],
+		    sizeof(struct rtsw_pkthdr));
+		mb = ph ? rtsw_hw2kva(sc, ph->ph_mbuf,
+		    sizeof(struct rtsw_mbuf)) : NULL;
+		data = mb ? rtsw_hw2kva(sc, mb->m_data, RTSW_MAXFRAME) : NULL;
+		len = ph ? (int)ph->ph_len - ETHER_CRC_LEN : 0;
+		if (data == NULL || len < ETHER_HDR_LEN ||
+		    len > RTSW_MAXFRAME) {
+			if (RTSW_DEBUG)
+				printf("%s: bad rx desc %d: %08x ph %p mb %p "
+				    "len %d\n", device_xname(sc->sc_dev), i,
+				    sc->sc_rxpd[i], (void *)ph, (void *)mb, len);
+			if_statinc(ifp, if_ierrors);
+			goto next;
+		}
+
+		MGETHDR(m, M_DONTWAIT, MT_DATA);
+		if (m == NULL) {
+			if_statinc(ifp, if_ierrors);
+			goto next;
+		}
+		if (len + ETHER_ALIGN > MHLEN) {
+			MCLGET(m, M_DONTWAIT);
+			if ((m->m_flags & M_EXT) == 0) {
+				m_freem(m);
+				if_statinc(ifp, if_ierrors);
+				goto next;
+			}
+		}
+		/* keep the IP header 4-byte aligned: no unaligned loads here */
+		m->m_data += ETHER_ALIGN;
+		memcpy(mtod(m, void *), data, len);
+		m->m_pkthdr.len = m->m_len = len;
+		m_set_rcvif(m, ifp);
+		if_percpuq_enqueue(ifp->if_percpuq, m);
+
+	next:
+		/* give the pkthdr and the next mbuf back to the switch */
+		sc->sc_rxpd[i] |= RTSW_DESC_SWCORE;
+		sc->sc_rxmb[sc->sc_rxmbhead] |= RTSW_DESC_SWCORE;
+		wbflush();
+		sc->sc_rxhead = (i + 1) % RTSW_NRX;
+		sc->sc_rxmbhead = (sc->sc_rxmbhead + 1) % RTSW_NRX;
+	}
+
+	/* clear "descriptors ran out" and friends so reception resumes */
+	isr = CSR_READ_4(sc, RTSW_CPUIISR);
+	if (isr != 0)
+		CSR_WRITE_4(sc, RTSW_CPUIISR, isr);
+}
+
+static void
+rtsw_tick(void *arg)
+{
+	struct rtsw_softc *sc = arg;
+	struct ifnet *ifp = &sc->sc_ec.ec_if;
+	int s;
+
+	s = splnet();
+	if (RTSW_DEBUG && sc->sc_dbgprints < RTSW_DBG_MAX &&
+	    ++sc->sc_dbgticks >= RTSW_DBG_PERIOD) {
+		sc->sc_dbgticks = 0;
+		sc->sc_dbgprints++;
+		rtsw_dump(sc, "tick");
+		printf("%s:   rxpd0=%08x rxmb0=%08x tx0=%08x txcnt=%d "
+		    "txhead=%d txtail=%d rxhead=%d\n",
+		    device_xname(sc->sc_dev), sc->sc_rxpd[0], sc->sc_rxmb[0],
+		    sc->sc_tx[0], sc->sc_txcnt, sc->sc_txhead, sc->sc_txtail,
+		    sc->sc_rxhead);
+	}
+	rtsw_rxeof(sc);
+	rtsw_txeof(sc);
+	if (!IFQ_IS_EMPTY(&ifp->if_snd))
+		rtsw_start(ifp);
+	splx(s);
+
+	if (ifp->if_flags & IFF_RUNNING)
+		callout_schedule(&sc->sc_tick, 1);
+}
+
+static int
+rtsw_ioctl(struct ifnet *ifp, u_long cmd, void *data)
+{
+	int s, error;
+
+	s = splnet();
+	error = ether_ioctl(ifp, cmd, data);
+	if (error == ENETRESET) {
+		/* nothing to filter in hardware: we take what the switch gives */
+		error = 0;
+	}
+	splx(s);
+
+	return error;
+}
+
+static int
+rtsw_mediachange(struct ifnet *ifp)
+{
+
+	return 0;
+}
+
+static void
+rtsw_mediastatus(struct ifnet *ifp, struct ifmediareq *ifmr)
+{
+
+	/* The port links are the switch's business; the CPU port is up. */
+	ifmr->ifm_status = IFM_AVALID | IFM_ACTIVE;
+	ifmr->ifm_active = IFM_ETHER | IFM_100_TX | IFM_FDX;
+}
+
+static void
+rtsw_dump(struct rtsw_softc *sc, const char *where)
+{
+
+	printf("%s: [%s] ICR=%08x IIMR=%08x IISR=%08x RMDCR=%08x\n",
+	    device_xname(sc->sc_dev), where,
+	    CSR_READ_4(sc, RTSW_CPUICR), CSR_READ_4(sc, RTSW_CPUIIMR),
+	    CSR_READ_4(sc, RTSW_CPUIISR), CSR_READ_4(sc, RTSW_CPURMDCR0));
+	printf("%s:   RPDCR0=%08x RPDCR1=%08x TPDCR0=%08x TPDCR1=%08x "
+	    "QDM=%08x\n", device_xname(sc->sc_dev),
+	    CSR_READ_4(sc, RTSW_CPURPDCR(0)), CSR_READ_4(sc, RTSW_CPURPDCR(1)),
+	    CSR_READ_4(sc, RTSW_CPUTPDCR(0)), CSR_READ_4(sc, RTSW_CPUTPDCR(1)),
+	    CSR_READ_4(sc, RTSW_CPUQDM(0)));
+}

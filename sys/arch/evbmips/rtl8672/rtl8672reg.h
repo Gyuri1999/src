@@ -22,8 +22,18 @@
 #define	RTL8672_UART_REGSHIFT	2
 #define	RTL8672_UART_BAUD	115200
 
-/* Fast Ethernet MAC (address from the vendor boot loader) */
+/*
+ * Fast Ethernet MAC for the internal PHY (address from the vendor boot
+ * loader).  Not clocked on the H108N: its registers read 0 and ignore
+ * writes even while the stock firmware's network is up.
+ */
 #define	RTL8672_NIC_BASE	0x18018000
+
+/*
+ * CPU interface ("swNic") of the integrated switch core: the H108N's
+ * LAN ports.  Same block as in the Realtek RTL865x/RTL8196 family.
+ */
+#define	RTL8672_SWNIC_BASE	0x18010000
 
 /* Interrupt controller */
 #define	RTL8672_GIMR		0x18003000	/* global interrupt mask */

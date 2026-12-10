@@ -33,7 +33,7 @@ struct mainbusdev {
 static const struct mainbusdev mainbusdevs[] = {
 	{ "cpu",	0,			-1			},
 	{ "com",	RTL8672_UART0_BASE,	RTL8672_IRQ_UART	},
-	{ "rtle",	RTL8672_NIC_BASE,	RTL8672_IRQ_ETH		},
+	{ "rtsw",	RTL8672_SWNIC_BASE,	RTL8672_IRQ_ETH		},
 	{ NULL,		0,			-1			}
 };
 

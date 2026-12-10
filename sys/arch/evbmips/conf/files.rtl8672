@@ -23,10 +23,15 @@ file	arch/evbmips/evbmips/cpu.c		cpu
 attach	com at mainbus with com_mainbus
 file	arch/evbmips/rtl8672/com_mainbus.c	com_mainbus
 
-# On-chip Fast Ethernet MAC
+# On-chip Fast Ethernet MAC for the internal PHY (unused on the H108N)
 device	rtle: ether, ifnet, arp
 attach	rtle at mainbus
 file	arch/evbmips/rtl8672/if_rtle.c		rtle
+
+# Integrated switch core, CPU interface (the H108N's LAN ports)
+device	rtsw: ether, ifnet, arp
+attach	rtsw at mainbus
+file	arch/evbmips/rtl8672/if_rtsw.c		rtsw
 
 # Memory disk
 file	dev/md_root.c				memory_disk_hooks
