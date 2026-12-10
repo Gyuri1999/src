@@ -52,7 +52,6 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <sys/ioctl.h>
 #include <sys/errno.h>
 #include <sys/bus.h>
-#include <sys/cprng.h>
 
 #include <net/if.h>
 #include <net/if_dl.h>
@@ -157,6 +156,9 @@ rtle_attach(device_t parent, device_t self, void *aux)
 	struct rtle_softc *sc = device_private(self);
 	struct mainbus_attach_args *ma = aux;
 	struct ifnet *ifp = &sc->sc_ec.ec_if;
+	static const uint8_t fallback[ETHER_ADDR_LEN] =
+	    { 0x02, 0x00, 0x86, 0x72, 0x00, 0x01 };
+	const char *note = "";
 	uint32_t id0, id1;
 	int error;
 
@@ -183,14 +185,18 @@ rtle_attach(device_t parent, device_t self, void *aux)
 	sc->sc_enaddr[4] = id1 >> 24;
 	sc->sc_enaddr[5] = id1 >> 16;
 	if ((id0 == 0 && (id1 >> 16) == 0) || (sc->sc_enaddr[0] & 0x01)) {
-		/* nothing usable: make up a locally administered address */
-		cprng_fast(sc->sc_enaddr, sizeof(sc->sc_enaddr));
-		sc->sc_enaddr[0] = (sc->sc_enaddr[0] & 0xfe) | 0x02;
+		/*
+		 * Nothing usable.  The PRNG is not running yet at autoconf
+		 * time (cprng_fast_init() comes after configure()), so use a
+		 * fixed locally administered address instead.
+		 */
+		memcpy(sc->sc_enaddr, fallback, sizeof(sc->sc_enaddr));
+		note = " (fallback)";
 	}
 
 	aprint_naive("\n");
-	aprint_normal(": RTL8672 Fast Ethernet, address %s\n",
-	    ether_sprintf(sc->sc_enaddr));
+	aprint_normal(": RTL8672 Fast Ethernet, address %s%s\n",
+	    ether_sprintf(sc->sc_enaddr), note);
 
 	/* Make sure nothing is being received into memory we don't own. */
 	rtle_reset(sc);
