@@ -33,7 +33,7 @@ PROG	sbin/route
 PROG	usr/bin/fptest
 PROG	sbin/umount
 
-LIBS	libhack.o -ledit -lutil -lcurses -lterminfo -lkvm -lcrypt -ll -lm -lprop
+LIBS	libhack.o -lipsec -ledit -lutil -lcurses -lterminfo -lkvm -lcrypt -ll -lm -lprop
 
 ARGVLN	sh -sh
 
