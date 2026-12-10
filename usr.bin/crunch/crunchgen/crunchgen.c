@@ -853,6 +853,7 @@ gen_output_makefile(void)
     linevars = emalloc(len + 1);
 
     ptr = linevars;
+    *ptr = '\0';		/* there may be no variables at all */
     for (v = mvars; v != NULL; v = v->next) {
 	    int rl = snprintf(ptr, v->len + 1, "%s=${%s:Q} ", v->name, v->name);
 	    ptr += rl;
