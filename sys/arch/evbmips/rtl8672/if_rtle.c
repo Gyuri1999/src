@@ -143,7 +143,12 @@ rtle_match(device_t parent, cfdata_t cf, void *aux)
 {
 	struct mainbus_attach_args *ma = aux;
 
-	return strcmp(ma->ma_name, cf->cf_name) == 0;
+	/*
+	 * The generic evbmips cpu attachment matches anything on the
+	 * mainbus with priority 1, so a plain match would lose to it and
+	 * attach a phantom cpu1 instead of us.
+	 */
+	return strcmp(ma->ma_name, cf->cf_name) == 0 ? 10 : 0;
 }
 
 static void
