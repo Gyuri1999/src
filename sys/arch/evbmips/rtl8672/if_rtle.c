@@ -106,9 +106,18 @@ struct rtle_softc {
 	int			sc_txtail;	/* next descriptor to fill */
 	int			sc_txcnt;	/* descriptors in flight */
 	int			sc_rxtail;	/* next descriptor to check */
+
+	int			sc_dbgticks;	/* bring-up diagnostics */
+	int			sc_dbgprints;
 };
 
+/* Bring-up diagnostics on the console; to be removed once the MAC works. */
+#define	RTLE_DEBUG	1
+#define	RTLE_DBG_PERIOD	200		/* ticks between periodic dumps */
+#define	RTLE_DBG_MAX	8		/* periodic dumps per init */
+
 #define	CSR_READ_1(sc, r)	bus_space_read_1((sc)->sc_st, (sc)->sc_sh, (r))
+#define	CSR_READ_2(sc, r)	bus_space_read_2((sc)->sc_st, (sc)->sc_sh, (r))
 #define	CSR_READ_4(sc, r)	bus_space_read_4((sc)->sc_st, (sc)->sc_sh, (r))
 #define	CSR_WRITE_1(sc, r, v)	bus_space_write_1((sc)->sc_st, (sc)->sc_sh, (r), (v))
 #define	CSR_WRITE_2(sc, r, v)	bus_space_write_2((sc)->sc_st, (sc)->sc_sh, (r), (v))
@@ -131,6 +140,7 @@ static void	rtle_txeof(struct rtle_softc *);
 static void	rtle_reset(struct rtle_softc *);
 static void	rtle_set_filter(struct rtle_softc *);
 static void	rtle_phy_fixup(struct rtle_softc *);
+static void	rtle_dump(struct rtle_softc *, const char *);
 static int	rtle_mediachange(struct ifnet *);
 static void	rtle_mediastatus(struct ifnet *, struct ifmediareq *);
 
@@ -172,6 +182,9 @@ rtle_attach(device_t parent, device_t self, void *aux)
 		return;
 	}
 
+	if (RTLE_DEBUG)
+		rtle_dump(sc, "attach");
+
 	/*
 	 * The vendor firmware programmed the station address before we
 	 * took over; read it before a reset gets a chance to clear it.
@@ -201,6 +214,8 @@ rtle_attach(device_t parent, device_t self, void *aux)
 	/* Make sure nothing is being received into memory we don't own. */
 	rtle_reset(sc);
 	rtle_phy_fixup(sc);
+	if (RTLE_DEBUG)
+		rtle_dump(sc, "after reset");
 
 	error = bus_dmamem_alloc(sc->sc_dmat, RTLE_DMASIZE, PAGE_SIZE, 0,
 	    &sc->sc_seg, 1, &sc->sc_nseg, BUS_DMA_NOWAIT);
@@ -335,6 +350,16 @@ rtle_init(struct ifnet *ifp)
 	CSR_WRITE_1(sc, RTLE_MSR,
 	    CSR_READ_1(sc, RTLE_MSR) & ~(MSR_TXFCE | MSR_RXFCE));
 	CSR_WRITE_4(sc, RTLE_IOCMD, IOCMD_CONFIG);
+
+	if (RTLE_DEBUG) {
+		printf("%s: DMA block pa %#lx, tx ring %#x, rx ring %#x\n",
+		    device_xname(sc->sc_dev), (u_long)sc->sc_pa,
+		    RTLE_DMAADDR(sc, RTLE_TXD_OFF),
+		    RTLE_DMAADDR(sc, RTLE_RXD_OFF));
+		rtle_dump(sc, "init");
+		sc->sc_dbgticks = 0;
+		sc->sc_dbgprints = 0;
+	}
 
 	ifp->if_flags |= IFF_RUNNING;
 	callout_schedule(&sc->sc_tick, 1);
@@ -502,6 +527,17 @@ rtle_tick(void *arg)
 	int s;
 
 	s = splnet();
+	/* before rtle_rxeof() clears ISR, so the dump shows what accumulated */
+	if (RTLE_DEBUG && sc->sc_dbgprints < RTLE_DBG_MAX &&
+	    ++sc->sc_dbgticks >= RTLE_DBG_PERIOD) {
+		sc->sc_dbgticks = 0;
+		sc->sc_dbgprints++;
+		rtle_dump(sc, "tick");
+		printf("%s: txd0=%08x rxd0=%08x txcnt=%d head=%d tail=%d "
+		    "rxtail=%d\n", device_xname(sc->sc_dev),
+		    sc->sc_txd[0].d_stslen, sc->sc_rxd[0].d_stslen,
+		    sc->sc_txcnt, sc->sc_txhead, sc->sc_txtail, sc->sc_rxtail);
+	}
 	rtle_rxeof(sc);
 	rtle_txeof(sc);
 	if (!IFQ_IS_EMPTY(&ifp->if_snd))
@@ -554,4 +590,25 @@ rtle_mediastatus(struct ifnet *ifp, struct ifmediareq *ifmr)
 		ifmr->ifm_active |= (msr & MSR_SP100) ? IFM_100_TX : IFM_10_T;
 	} else
 		ifmr->ifm_active |= IFM_NONE;
+}
+
+static void
+rtle_dump(struct rtle_softc *sc, const char *where)
+{
+
+	printf("%s: [%s] CR=%02x MSR=%02x IMR=%04x ISR=%04x IOCMD=%08x\n",
+	    device_xname(sc->sc_dev), where,
+	    CSR_READ_1(sc, RTLE_CR), CSR_READ_1(sc, RTLE_MSR),
+	    CSR_READ_2(sc, RTLE_IMR), CSR_READ_2(sc, RTLE_ISR),
+	    CSR_READ_4(sc, RTLE_IOCMD));
+	printf("%s:   RCR=%08x TCR=%08x TXFDP=%08x TXCDO=%04x "
+	    "RXFDP=%08x RXCDO=%04x\n", device_xname(sc->sc_dev),
+	    CSR_READ_4(sc, RTLE_RCR), CSR_READ_4(sc, RTLE_TCR),
+	    CSR_READ_4(sc, RTLE_TXFDP), CSR_READ_2(sc, RTLE_TXCDO),
+	    CSR_READ_4(sc, RTLE_RXFDP), CSR_READ_2(sc, RTLE_RXCDO));
+	printf("%s:   RXRING=%02x RXCPU=%02x IDR=%08x:%08x MIIAR=%08x\n",
+	    device_xname(sc->sc_dev),
+	    CSR_READ_1(sc, RTLE_RXRINGSZ), CSR_READ_1(sc, RTLE_RXCPUDESC),
+	    CSR_READ_4(sc, RTLE_IDR0), CSR_READ_4(sc, RTLE_IDR1),
+	    CSR_READ_4(sc, RTLE_MIIAR));
 }
