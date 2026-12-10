@@ -124,6 +124,7 @@ struct rtsw_softc {
 
 	int			sc_dbgticks;	/* bring-up diagnostics */
 	int			sc_dbgprints;
+	int			sc_dbgrx;
 };
 
 /* Bring-up diagnostics on the console; to be removed once it works. */
@@ -371,6 +372,7 @@ rtsw_init(struct ifnet *ifp)
 		rtsw_dump(sc, "init");
 		sc->sc_dbgticks = 0;
 		sc->sc_dbgprints = 0;
+		sc->sc_dbgrx = 0;
 	}
 
 	ifp->if_flags |= IFF_RUNNING;
@@ -520,10 +522,28 @@ rtsw_rxeof(struct rtsw_softc *sc)
 				goto next;
 			}
 		}
-		/* keep the IP header 4-byte aligned: no unaligned loads here */
+		/*
+		 * The switch put the frame 2 bytes into a word, which keeps
+		 * the IP header 4-byte aligned.  Copy from the word boundary
+		 * into a word-aligned mbuf, so source and destination are
+		 * both aligned, then skip the 2 bytes.
+		 */
+		memcpy(mtod(m, void *), data - ETHER_ALIGN, len + ETHER_ALIGN);
 		m->m_data += ETHER_ALIGN;
-		memcpy(mtod(m, void *), data, len);
 		m->m_pkthdr.len = m->m_len = len;
+		if (RTSW_DEBUG && sc->sc_dbgrx < 6) {
+			const uint8_t *d = mtod(m, const uint8_t *);
+			sc->sc_dbgrx++;
+			printf("%s: rx len %d src %p: %02x%02x%02x%02x%02x%02x "
+			    "%02x%02x%02x%02x%02x%02x %02x%02x | mbuf %p: "
+			    "%02x%02x%02x%02x%02x%02x %02x%02x\n",
+			    device_xname(sc->sc_dev), len, (const void *)data,
+			    data[0], data[1], data[2], data[3], data[4],
+			    data[5], data[6], data[7], data[8], data[9],
+			    data[10], data[11], data[12], data[13],
+			    (const void *)d, d[0], d[1], d[2], d[3], d[4],
+			    d[5], d[12], d[13]);
+		}
 		m_set_rcvif(m, ifp);
 		if_percpuq_enqueue(ifp->if_percpuq, m);
 
