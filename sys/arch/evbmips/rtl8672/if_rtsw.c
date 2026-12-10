@@ -497,7 +497,13 @@ rtsw_rxeof(struct rtsw_softc *sc)
 		    sizeof(struct rtsw_pkthdr));
 		mb = ph ? rtsw_hw2kva(sc, ph->ph_mbuf,
 		    sizeof(struct rtsw_mbuf)) : NULL;
-		data = mb ? rtsw_hw2kva(sc, mb->mb_data, RTSW_MAXFRAME) : NULL;
+		/*
+		 * The frame always starts 2 bytes into a word (the cluster
+		 * was set up that way), but the switch writes the data
+		 * pointer back rounded down to the word.  Use the word.
+		 */
+		data = mb ? rtsw_hw2kva(sc, mb->mb_data & ~3U,
+		    RTSW_MAXFRAME + ETHER_ALIGN) : NULL;
 		len = ph ? (int)ph->ph_len - ETHER_CRC_LEN : 0;
 		if (data == NULL || len < ETHER_HDR_LEN ||
 		    len > RTSW_MAXFRAME) {
@@ -523,12 +529,11 @@ rtsw_rxeof(struct rtsw_softc *sc)
 			}
 		}
 		/*
-		 * The switch put the frame 2 bytes into a word, which keeps
-		 * the IP header 4-byte aligned.  Copy from the word boundary
-		 * into a word-aligned mbuf, so source and destination are
-		 * both aligned, then skip the 2 bytes.
+		 * Copy from the word boundary into a word-aligned mbuf, so
+		 * source and destination are both aligned, then skip the 2
+		 * bytes: the IP header ends up 4-byte aligned.
 		 */
-		memcpy(mtod(m, void *), data - ETHER_ALIGN, len + ETHER_ALIGN);
+		memcpy(mtod(m, void *), data, len + ETHER_ALIGN);
 		m->m_data += ETHER_ALIGN;
 		m->m_pkthdr.len = m->m_len = len;
 		if (RTSW_DEBUG && sc->sc_dbgrx < 6) {
