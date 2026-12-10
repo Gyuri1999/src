@@ -84,15 +84,15 @@ struct rtsw_pkthdr {
 
 /* Mbuf header: describes one cluster. */
 struct rtsw_mbuf {
-	volatile uint32_t	m_next;
-	volatile uint32_t	m_pkthdr;
-	volatile uint16_t	m_len;
-	volatile uint16_t	m_flags;
-	volatile uint32_t	m_data;		/* where the data starts */
-	volatile uint32_t	m_extbuf;	/* start of the cluster */
-	volatile uint16_t	m_extsize;
-	uint16_t		m_reserved;
-	uint32_t		m_sw[2];
+	volatile uint32_t	mb_next;
+	volatile uint32_t	mb_pkthdr;
+	volatile uint16_t	mb_len;
+	volatile uint16_t	mb_flags;
+	volatile uint32_t	mb_data;		/* where the data starts */
+	volatile uint32_t	mb_extbuf;	/* start of the cluster */
+	volatile uint16_t	mb_extsize;
+	uint16_t		mb_reserved;
+	uint32_t		mb_sw[2];
 };
 
 #define	M_FLAGS_USED		0x80

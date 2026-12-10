@@ -301,13 +301,13 @@ rtsw_init(struct ifnet *ifp)
 		mb = RTSW_MB(sc, HDR_RX(i));
 		ph->ph_mbuf = RTSW_MBADDR(sc, HDR_RX(i));
 		ph->ph_flags = PH_FLAGS_USED | PH_FLAGS_INCOMING;
-		mb->m_pkthdr = RTSW_PHADDR(sc, HDR_RX(i));
-		mb->m_flags = M_FLAGS_USED | M_FLAGS_EXT | M_FLAGS_PKTHDR |
+		mb->mb_pkthdr = RTSW_PHADDR(sc, HDR_RX(i));
+		mb->mb_flags = M_FLAGS_USED | M_FLAGS_EXT | M_FLAGS_PKTHDR |
 		    M_FLAGS_EOR;
 		/* 2 bytes in, so the IP header is 4-byte aligned */
-		mb->m_extbuf = mb->m_data =
+		mb->mb_extbuf = mb->mb_data =
 		    RTSW_DMAADDR(sc, RTSW_RXB_OFF + i * RTSW_BUFSZ + 2);
-		mb->m_extsize = RTSW_BUFSZ;
+		mb->mb_extsize = RTSW_BUFSZ;
 
 		wrap = (i == RTSW_NRX - 1) ? RTSW_DESC_WRAP : 0;
 		sc->sc_rxpd[i] = RTSW_PHADDR(sc, HDR_RX(i)) | wrap |
@@ -324,8 +324,8 @@ rtsw_init(struct ifnet *ifp)
 		mb = RTSW_MB(sc, n);
 		ph->ph_mbuf = RTSW_MBADDR(sc, n);
 		ph->ph_flags = PH_FLAGS_USED | PH_FLAGS_OUTGOING;
-		mb->m_pkthdr = RTSW_PHADDR(sc, n);
-		mb->m_flags = M_FLAGS_USED | M_FLAGS_EXT | M_FLAGS_PKTHDR |
+		mb->mb_pkthdr = RTSW_PHADDR(sc, n);
+		mb->mb_flags = M_FLAGS_USED | M_FLAGS_EXT | M_FLAGS_PKTHDR |
 		    M_FLAGS_EOR;
 		if (i < RTSW_NTX) {
 			ring = sc->sc_tx;
@@ -439,8 +439,8 @@ rtsw_start(struct ifnet *ifp)
 		ph->ph_portlist = RTSW_ALL_PORTS;
 		ph->ph_vlan = 0;
 		ph->ph_flags2 = 0;
-		mb->m_len = mb->m_extsize = len + ETHER_CRC_LEN;
-		mb->m_data = mb->m_extbuf =
+		mb->mb_len = mb->mb_extsize = len + ETHER_CRC_LEN;
+		mb->mb_data = mb->mb_extbuf =
 		    RTSW_DMAADDR(sc, RTSW_TXB_OFF + i * RTSW_BUFSZ);
 		wbflush();
 
@@ -495,7 +495,7 @@ rtsw_rxeof(struct rtsw_softc *sc)
 		    sizeof(struct rtsw_pkthdr));
 		mb = ph ? rtsw_hw2kva(sc, ph->ph_mbuf,
 		    sizeof(struct rtsw_mbuf)) : NULL;
-		data = mb ? rtsw_hw2kva(sc, mb->m_data, RTSW_MAXFRAME) : NULL;
+		data = mb ? rtsw_hw2kva(sc, mb->mb_data, RTSW_MAXFRAME) : NULL;
 		len = ph ? (int)ph->ph_len - ETHER_CRC_LEN : 0;
 		if (data == NULL || len < ETHER_HDR_LEN ||
 		    len > RTSW_MAXFRAME) {
