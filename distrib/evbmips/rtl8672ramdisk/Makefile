@@ -8,7 +8,7 @@
 .include "${NETBSDSRCDIR}/distrib/common/Makefile.distrib"
 
 IMAGE=		ramdisk.fs
-IMAGESIZE=	4096k
+IMAGESIZE=	8192k
 MAKEFS_FLAGS+=	-f 15
 IMAGEENDIAN=	be
 
@@ -17,14 +17,34 @@ DBG=		-Os
 
 CRUNCHBIN=	ramdiskbin
 LISTS=		${.CURDIR}/list
-MTREECONF=	${DISTRIBDIR}/common/mtree.common
-IMAGEDEPENDS=	${CRUNCHBIN} \
-		dot.profile \
+MTREECONF=	${.CURDIR}/mtree.conf
+IMAGEDEPENDS=	${CRUNCHBIN} mtree.conf \
+		dot.profile sshd_config \
 		${NETBSDSRCDIR}/etc/group ${NETBSDSRCDIR}/etc/master.passwd
 
 MAKEDEVTARGETS=	std md0 ipty
 
 HACKSRC=	${DISTRIBDIR}/utils/libhack
+
+# OpenSSH, built crunched (CRUNCHEDPROG) without PAM and friends
+USE_PAM := no
+USE_YP := no
+USE_SKEY := no
+USE_KERBEROS := no
+USE_LDAP := no
+.export USE_PAM
+.export USE_YP
+.export USE_SKEY
+.export USE_KERBEROS
+.export USE_LDAP
+
+# libssh is private: libssh.a is not installed, take it from its objdir
+.if !defined(LIBDO.ssh)
+LIBDO.ssh!=	cd ${NETBSDSRCDIR}/crypto/external/bsd/openssh/lib && \
+		${PRINTOBJDIR}
+.MAKEOVERRIDES+=LIBDO.ssh
+.endif
+CRUNCHGEN_FLAGS+=-L ${LIBDO.ssh}
 
 .include	"${HACKSRC}/Makefile.inc"
 ${CRUNCHBIN}:	libhack.o

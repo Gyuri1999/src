@@ -1,6 +1,6 @@
 #	$NetBSD$
 
-SRCDIRS	bin sbin usr.bin usr.sbin
+SRCDIRS	bin sbin usr.bin usr.sbin crypto/external/bsd/openssh/bin crypto/external/bsd/openssh/libexec
 
 PROG	bin/cat
 PROG	bin/chmod
@@ -32,11 +32,23 @@ PROG	sbin/ping
 PROG	sbin/route
 PROG	usr/bin/fptest
 PROG	sbin/umount
+PROG	bin/sleep
+PROG	usr/bin/tftp
 
-LIBS	libhack.o -lipsec -ledit -lutil -lcurses -lterminfo -lkvm -lcrypt -ll -lm -lprop
+# OpenSSH server.  Since 9.8 sshd hands each connection to sshd-session,
+# which runs sshd-auth; all three are looked up in /usr/libexec.
+PROG	usr/sbin/sshd
+PROG	usr/libexec/sshd-session
+PROG	usr/libexec/sshd-auth
+PROG	usr/bin/ssh-keygen
+# libwrap refers to these; only one copy may stay global
+SPECIAL	sshd-session	keepsymbols allow_severity deny_severity
+
+LIBS	libhack.o -lipsec -ledit -lutil -lcurses -lterminfo -lkvm -lcrypt -ll -lm -lprop -lssh -lcrypto -lwrap -lz -lpthread
 
 ARGVLN	sh -sh
 
 COPY	${NETBSDSRCDIR}/etc/group		etc/group
 COPY	${NETBSDSRCDIR}/etc/master.passwd	etc/master.passwd
 COPY	${CURDIR}/dot.profile			.profile
+COPY	${CURDIR}/sshd_config			etc/ssh/sshd_config

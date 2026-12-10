@@ -21,6 +21,30 @@ if [ "X${DONEPROFILE}" = "X" ]; then
 	mount -u /dev/md0a /
 	mount -t kernfs /kern /kern
 
+	# LAN: the switch's CPU port
+	IPADDR=192.168.1.250
+	NETMASK=255.255.255.0
+	ifconfig rtsw0 inet ${IPADDR} netmask ${NETMASK} up
+
+	# SSH, public keys only.  The host key is made here, on the device,
+	# so it is never part of a published build.  root's authorized_keys
+	# comes from the tftp server that served the loader, if it has one.
+	KEYHOST=192.168.1.2
+	KEYPORT=6969
+	if [ ! -f /etc/ssh/ssh_host_ed25519_key ]; then
+		echo 'making the SSH host key...'
+		ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
+	fi
+	printf 'binary\nget authorized_keys /root/.ssh/authorized_keys\nquit\n' |
+	    tftp ${KEYHOST} ${KEYPORT} >/dev/null 2>&1
+	if [ -s /root/.ssh/authorized_keys ]; then
+		chmod 600 /root/.ssh/authorized_keys
+		/usr/sbin/sshd && echo "sshd: ssh root@${IPADDR}"
+	else
+		rm -f /root/.ssh/authorized_keys
+		echo "sshd not started: no authorized_keys on ${KEYHOST}:${KEYPORT}"
+	fi
+
 	echo ''
 	echo 'NetBSD on the ZTE ZXHN H108N (Realtek RTL8672, Lexra RLX5281)'
 	echo ''

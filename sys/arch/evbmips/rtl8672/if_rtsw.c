@@ -128,7 +128,7 @@ struct rtsw_softc {
 };
 
 /* Bring-up diagnostics on the console; to be removed once it works. */
-#define	RTSW_DEBUG	1
+#define	RTSW_DEBUG	0
 #define	RTSW_DBG_PERIOD	300		/* ticks between periodic dumps */
 #define	RTSW_DBG_MAX	6		/* periodic dumps per init */
 

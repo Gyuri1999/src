@@ -1,0 +1,13 @@
+#	$NetBSD$
+#
+# sshd for the RTL8672 memory disk: public keys only.  The host key is
+# made on the device at boot (see .profile), never at build time.
+
+HostKey /etc/ssh/ssh_host_ed25519_key
+PermitRootLogin prohibit-password
+PubkeyAuthentication yes
+AuthorizedKeysFile .ssh/authorized_keys
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+UseDNS no
+Subsystem sftp internal-sftp
