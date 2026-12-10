@@ -34,6 +34,7 @@ config		netbsd		root on ? type ?
 mainbus0 	at root
 cpu* 		at mainbus?
 com*		at mainbus?
+rtle*		at mainbus?		# on-chip Fast Ethernet (polled)
 
 pseudo-device	loop		# network loopback
 pseudo-device	pty		# pseudo-terminals

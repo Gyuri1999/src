@@ -23,5 +23,10 @@ file	arch/evbmips/evbmips/cpu.c		cpu
 attach	com at mainbus with com_mainbus
 file	arch/evbmips/rtl8672/com_mainbus.c	com_mainbus
 
+# On-chip Fast Ethernet MAC
+device	rtle: ether, ifnet, arp
+attach	rtle at mainbus
+file	arch/evbmips/rtl8672/if_rtle.c		rtle
+
 # Memory disk
 file	dev/md_root.c				memory_disk_hooks

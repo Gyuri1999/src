@@ -22,6 +22,9 @@
 #define	RTL8672_UART_REGSHIFT	2
 #define	RTL8672_UART_BAUD	115200
 
+/* Fast Ethernet MAC (address from the vendor boot loader) */
+#define	RTL8672_NIC_BASE	0x18018000
+
 /* Interrupt controller */
 #define	RTL8672_GIMR		0x18003000	/* global interrupt mask */
 #define	RTL8672_GISR		0x18003004	/* global interrupt status */
