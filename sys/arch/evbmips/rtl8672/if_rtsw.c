@@ -261,9 +261,10 @@ rtsw_quiesce(struct rtsw_softc *sc)
 {
 
 	CSR_WRITE_4(sc, RTSW_CPUIIMR, 0);
-	CSR_WRITE_4(sc, RTSW_CPUICR, 0);
+	/* only the enables, as the vendor driver does */
+	CSR_WRITE_4(sc, RTSW_CPUICR, CSR_READ_4(sc, RTSW_CPUICR) &
+	    ~(CPUICR_TXCMD | CPUICR_RXCMD));
 	DELAY(100);
-	CSR_WRITE_4(sc, RTSW_CPUIISR, 0xffffffff);
 }
 
 /*
@@ -360,7 +361,6 @@ rtsw_init(struct ifnet *ifp)
 	CSR_WRITE_4(sc, RTSW_CPUTPDCR(1), RTSW_DMAADDR(sc, RTSW_TX1_OFF));
 	for (i = 0; i < RTSW_NRXRING; i++)
 		CSR_WRITE_2(sc, RTSW_CPUQDM(i), 0);	/* every queue: ring 0 */
-	CSR_WRITE_4(sc, RTSW_CPUIISR, 0xffffffff);
 	CSR_WRITE_4(sc, RTSW_CPUICR, CPUICR_TXCMD | CPUICR_RXCMD |
 	    CPUICR_BURST32 | CPUICR_MBUF2048);
 
