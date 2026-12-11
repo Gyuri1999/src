@@ -44,12 +44,15 @@ LIBDO.ssh!=	cd ${NETBSDSRCDIR}/crypto/external/bsd/openssh/lib && \
 		${PRINTOBJDIR}
 .MAKEOVERRIDES+=LIBDO.ssh
 .endif
-CRUNCHGEN_FLAGS+=-L ${LIBDO.ssh}
 
 .include	"${HACKSRC}/Makefile.inc"
 ${CRUNCHBIN}:	libhack.o
 
 .include "${DISTRIBDIR}/common/Makefile.crunch"
+# After Makefile.crunch: it sets its defaults (-V LDSTATIC=-static,
+# -V NOPIE=, ...) with ?=, so adding to CRUNCHGEN_FLAGS earlier drops
+# them and links a dynamic PIE that the memory disk cannot run.
+CRUNCHGEN_FLAGS+=-L ${LIBDO.ssh}
 .include "${DISTRIBDIR}/common/Makefile.makedev"
 .include "${DISTRIBDIR}/common/Makefile.image"
 
