@@ -331,7 +331,7 @@ rtflash_attach(device_t parent, device_t self, void *aux)
 	for (i = 0; i < 4; i++)
 		r[i] = regs[i];
 	aprint_naive("\n");
-	aprint_normal(": SPI flash controller, read only\n");
+	aprint_normal(": SPI flash controller\n");
 	aprint_normal_dev(self, "regs %08x %08x %08x %08x\n",
 	    r[0], r[1], r[2], r[3]);
 

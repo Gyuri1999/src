@@ -35,7 +35,7 @@ mainbus0 	at root
 cpu* 		at mainbus?
 com*		at mainbus?
 rtsw*		at mainbus?		# switch core, LAN ports (polled)
-rtflash0	at mainbus?		# SPI NOR flash (read only)
+rtflash0	at mainbus?		# SPI NOR flash (writes: scratch only)
 flash*		at flashbus?		# /dev/flash0..4 read only, flash5 scratch
 
 pseudo-device	loop		# network loopback
