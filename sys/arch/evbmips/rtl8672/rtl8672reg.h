@@ -35,6 +35,9 @@
  */
 #define	RTL8672_SWNIC_BASE	0x18010000
 
+/* SPI flash controller (control, status, data registers) */
+#define	RTL8672_SPIFLASH_BASE	0x18001200
+
 /* Interrupt controller */
 #define	RTL8672_GIMR		0x18003000	/* global interrupt mask */
 #define	RTL8672_GISR		0x18003004	/* global interrupt status */

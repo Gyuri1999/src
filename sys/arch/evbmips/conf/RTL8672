@@ -35,6 +35,8 @@ mainbus0 	at root
 cpu* 		at mainbus?
 com*		at mainbus?
 rtsw*		at mainbus?		# switch core, LAN ports (polled)
+rtflash0	at mainbus?		# SPI NOR flash (read only)
+flash*		at flashbus?		# its partitions: /dev/flash0..4
 
 pseudo-device	loop		# network loopback
 pseudo-device	pty		# pseudo-terminals

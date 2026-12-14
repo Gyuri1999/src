@@ -33,5 +33,10 @@ device	rtsw: ether, ifnet, arp
 attach	rtsw at mainbus
 file	arch/evbmips/rtl8672/if_rtsw.c		rtsw
 
+# SPI NOR flash, read only for now
+device	rtflash: flashbus
+attach	rtflash at mainbus
+file	arch/evbmips/rtl8672/rtflash.c		rtflash
+
 # Memory disk
 file	dev/md_root.c				memory_disk_hooks
