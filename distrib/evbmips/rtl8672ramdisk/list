@@ -34,6 +34,7 @@ PROG	usr/bin/fptest
 PROG	sbin/umount
 PROG	bin/sleep
 PROG	usr/bin/tftp
+PROG	usr/sbin/flashctl
 
 # OpenSSH server.  Since 9.8 sshd hands each connection to sshd-session,
 # which runs sshd-auth; all three are looked up in /usr/libexec.

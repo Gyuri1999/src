@@ -22,7 +22,7 @@ IMAGEDEPENDS=	${CRUNCHBIN} mtree.conf \
 		dot.profile sshd_config \
 		${NETBSDSRCDIR}/etc/group ${NETBSDSRCDIR}/etc/master.passwd
 
-MAKEDEVTARGETS=	std md0 ipty flash0 flash1 flash2 flash3 flash4
+MAKEDEVTARGETS=	std md0 ipty flash0 flash1 flash2 flash3 flash4 flash5
 
 HACKSRC=	${DISTRIBDIR}/utils/libhack
 
