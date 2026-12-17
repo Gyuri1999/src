@@ -176,6 +176,76 @@ rtsw_match(device_t parent, cfdata_t cf, void *aux)
 	return strcmp(ma->ma_name, cf->cf_name) == 0 ? 10 : 0;
 }
 
+/*
+ * PHY and port control in the switch core (0xbb804000).  When the boot
+ * loader starts an image from flash it first powers down the PHYs of
+ * ports 1-4 (BMCR power-down) and sets bit 25 / clears bit 0 of their
+ * port control registers (PCRP1-4); the stock kernel undoes that.  The
+ * RAM boot path (tftpm) never touches them, so they were fine there.
+ * Values read at the loader console: PCRPn = (n << 26) | 0x007f003f,
+ * BMCR = 0x1000 (autonegotiation on).
+ */
+#define	RTSW_SWCORE		MIPS_PHYS_TO_KSEG1(0x1b804000)
+#define	RTSW_MDIO_CMD		0x004	/* 1<<31 write, phy<<24, reg<<16, data */
+#define	RTSW_MDIO_STAT		0x008	/* 1<<31 busy, data in 15:0 */
+#define	RTSW_PCRP(n)		(0x104 + 4 * (n))
+#define	 PCRP_LOADER_OFF	 (1U << 25)
+#define	 PCRP_LOADER_ON		 (1U << 0)
+#define	SWCORE_REG(o)		(*(volatile uint32_t *)(RTSW_SWCORE + (o)))
+
+static int
+rtsw_mdio_wait(void)
+{
+	int i;
+
+	for (i = 0; i < 100000; i++)
+		if ((SWCORE_REG(RTSW_MDIO_STAT) & (1U << 31)) == 0)
+			return 0;
+	return -1;
+}
+
+static int
+rtsw_phy_read(int phy, int reg)
+{
+	SWCORE_REG(RTSW_MDIO_CMD) = (phy << 24) | (reg << 16);
+	delay(10);
+	if (rtsw_mdio_wait() != 0)
+		return -1;
+	return SWCORE_REG(RTSW_MDIO_STAT) & 0xffff;
+}
+
+static void
+rtsw_phy_write(int phy, int reg, int val)
+{
+	SWCORE_REG(RTSW_MDIO_CMD) = (1U << 31) | (phy << 24) | (reg << 16) |
+	    (val & 0xffff);
+	(void)rtsw_mdio_wait();
+}
+
+static void
+rtsw_ports_on(struct rtsw_softc *sc)
+{
+	int port, bmcr;
+
+	for (port = 1; port <= 4; port++) {
+		uint32_t v = SWCORE_REG(RTSW_PCRP(port));
+		SWCORE_REG(RTSW_PCRP(port)) =
+		    (v & ~PCRP_LOADER_OFF) | PCRP_LOADER_ON;
+		bmcr = rtsw_phy_read(port, 0);
+		if (bmcr < 0) {
+			aprint_error_dev(sc->sc_dev, "phy %d: MDIO timeout\n",
+			    port);
+			continue;
+		}
+		if (bmcr & 0x0800)	/* BMCR_PDOWN */
+			rtsw_phy_write(port, 0,
+			    (bmcr & ~0x0800) | 0x1000 | 0x0200); /* AN, restart */
+		if (RTSW_DEBUG || (bmcr & 0x0800) || (v & PCRP_LOADER_OFF))
+			aprint_normal_dev(sc->sc_dev,
+			    "port %d: pcr %08x bmcr %04x -> on\n", port, v, bmcr);
+	}
+}
+
 static void
 rtsw_attach(device_t parent, device_t self, void *aux)
 {
@@ -211,6 +281,7 @@ rtsw_attach(device_t parent, device_t self, void *aux)
 
 	/* The boot loader stopped it already; make sure. */
 	rtsw_quiesce(sc);
+	rtsw_ports_on(sc);
 
 	error = bus_dmamem_alloc(sc->sc_dmat, RTSW_DMASIZE, PAGE_SIZE, 0,
 	    &sc->sc_seg, 1, &sc->sc_nseg, BUS_DMA_NOWAIT);
