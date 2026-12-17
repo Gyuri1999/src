@@ -37,6 +37,16 @@ PROG	bin/pax
 PROG	usr/bin/tftp
 PROG	usr/sbin/flashctl
 
+# Everyday tools for ssh sessions
+PROG	bin/hostname
+PROG	bin/kill
+PROG	usr/bin/grep	usr/bin/egrep usr/bin/fgrep
+PROG	usr/bin/head
+PROG	usr/bin/tail
+PROG	usr/bin/wc
+PROG	usr/bin/uname
+PROG	usr/bin/netstat
+
 # OpenSSH server.  Since 9.8 sshd hands each connection to sshd-session,
 # which runs sshd-auth; all three are looked up in /usr/libexec.
 PROG	usr/sbin/sshd
@@ -53,5 +63,6 @@ ARGVLN	sh -sh
 COPY	${NETBSDSRCDIR}/etc/group		etc/group
 COPY	${NETBSDSRCDIR}/etc/master.passwd	etc/master.passwd
 COPY	${CURDIR}/dot.profile			.profile
+COPY	${CURDIR}/root.profile			root/.profile
 COPY	${CURDIR}/sshd_config			etc/ssh/sshd_config
 COPY	${CURDIR}/saveconf			sbin/saveconf 555

@@ -18,7 +18,7 @@ DBG=		-Os
 CRUNCHBIN=	ramdiskbin
 LISTS=		${.CURDIR}/list
 MTREECONF=	${.CURDIR}/mtree.conf
-IMAGEDEPENDS=	${CRUNCHBIN} mtree.conf \
+IMAGEDEPENDS=	${CRUNCHBIN} mtree.conf root.profile \
 		dot.profile sshd_config saveconf \
 		${NETBSDSRCDIR}/etc/group ${NETBSDSRCDIR}/etc/master.passwd
 
