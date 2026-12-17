@@ -34,6 +34,10 @@ attach	rtsw at mainbus
 file	arch/evbmips/rtl8672/if_rtsw.c		rtsw
 
 # SPI NOR flash, read only for now
+device	rtlpcie
+attach	rtlpcie at mainbus
+file	arch/evbmips/rtl8672/rtlpcie.c		rtlpcie
+
 device	rtflash: flashbus
 attach	rtflash at mainbus
 file	arch/evbmips/rtl8672/rtflash.c		rtflash
