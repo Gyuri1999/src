@@ -60,7 +60,7 @@ PROG	usr/bin/ssh-keygen
 # libwrap refers to these; only one copy may stay global
 SPECIAL	sshd-session	keepsymbols allow_severity deny_severity
 
-LIBS	libhack.o -lipsec -ledit -lutil -lcurses -lterminfo -lkvm -lcrypt -ll -lm -lprop -lssh -lcrypto -lwrap -lz -lpthread
+LIBS	libhack.o -lbz2 -lipsec -ledit -lutil -lcurses -lterminfo -lkvm -lcrypt -ll -lm -lprop -lssh -lcrypto -lwrap -lz -lpthread
 
 ARGVLN	sh -sh
 
