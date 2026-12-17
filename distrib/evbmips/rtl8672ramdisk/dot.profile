@@ -35,9 +35,15 @@ if [ "X${DONEPROFILE}" = "X" ]; then
 	NETMASK=255.255.255.0
 	GATEWAY=
 	HOSTNAME=h108n
+	# A second, fixed address on a network of its own: a computer that
+	# also sits on 192.168.1.0/24 through Wi-Fi reaches this one
+	# without routing tricks (give it 192.168.2.2/24 on the cable).
+	IPADDR2=192.168.2.250
 	[ -f /etc/h108n.conf ] && . /etc/h108n.conf
 	hostname ${HOSTNAME:-h108n}
 	ifconfig rtsw0 inet ${IPADDR} netmask ${NETMASK} up
+	[ -n "${IPADDR2}" ] &&
+	    ifconfig rtsw0 inet ${IPADDR2} netmask 255.255.255.0 alias
 	[ -n "${GATEWAY}" ] && route -q add default ${GATEWAY}
 
 	# SSH, public keys only.  The host key is made here, on the device,
@@ -68,7 +74,7 @@ if [ "X${DONEPROFILE}" = "X" ]; then
 	fi
 
 	# Web interface on port 80; it asks for a password on first use.
-	webui && echo "web: http://${IPADDR}/"
+	webui && echo "web: http://${IPADDR}/ and http://${IPADDR2}/"
 
 	echo ''
 	echo 'NetBSD on the ZTE ZXHN H108N (Realtek RTL8672, Lexra RLX5281)'

@@ -119,6 +119,8 @@ struct rtsw_softc {
 	int			sc_rxhead;	/* next rx pkthdr to check */
 	int			sc_rxmbhead;	/* next rx mbuf to give back */
 	int			sc_txhead;	/* oldest descriptor in flight */
+	int		sc_txstall;	/* ticks without tx progress */
+	int		sc_txresets;
 	int			sc_txtail;	/* next descriptor to fill */
 	int			sc_txcnt;	/* descriptors in flight */
 
@@ -423,6 +425,7 @@ rtsw_init(struct ifnet *ifp)
 
 	sc->sc_rxhead = sc->sc_rxmbhead = 0;
 	sc->sc_txhead = sc->sc_txtail = sc->sc_txcnt = 0;
+	sc->sc_txstall = 0;
 
 	CSR_WRITE_4(sc, RTSW_CPURPDCR(0), RTSW_DMAADDR(sc, RTSW_RXPD_OFF));
 	for (i = 1; i < RTSW_NRXRING; i++)
@@ -658,7 +661,35 @@ rtsw_tick(void *arg)
 		    sc->sc_rxhead);
 	}
 	rtsw_rxeof(sc);
-	rtsw_txeof(sc);
+	{
+		int head = sc->sc_txhead, cnt = sc->sc_txcnt;
+
+		rtsw_txeof(sc);
+		if (cnt > 0 && sc->sc_txhead == head)
+			sc->sc_txstall++;
+		else
+			sc->sc_txstall = 0;
+	}
+	/*
+	 * The switch sometimes stops taking transmit descriptors (seen
+	 * from the first packet of a boot, and after a while under load).
+	 * After a second without progress, say what the CPU port looked
+	 * like and set it up again.
+	 */
+	if (sc->sc_txstall >= hz) {
+		if (sc->sc_txresets++ < 10)
+			printf("%s: transmit stalled: icr %08x isr %08x "
+			    "tx[%d] %08x txcnt %d; resetting\n",
+			    device_xname(sc->sc_dev),
+			    CSR_READ_4(sc, RTSW_CPUICR),
+			    CSR_READ_4(sc, RTSW_CPUIISR), sc->sc_txhead,
+			    sc->sc_tx[sc->sc_txhead], sc->sc_txcnt);
+		sc->sc_txstall = 0;
+		if_statinc(ifp, if_oerrors);
+		splx(s);
+		rtsw_init(ifp);		/* reschedules the tick */
+		return;
+	}
 	if (!IFQ_IS_EMPTY(&ifp->if_snd))
 		rtsw_start(ifp);
 	splx(s);

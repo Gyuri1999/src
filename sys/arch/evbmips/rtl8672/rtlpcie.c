@@ -208,8 +208,13 @@ rtlpcie_attach(device_t parent, device_t self, void *aux)
 	/* BARs and enables, as the stock kernel sets them */
 	R(PCIE_EP_CFG + 0x10) = PCIE_EP_IO | 1;		/* BAR0: I/O */
 	R(PCIE_EP_CFG + 0x18) = PCIE_EP_MEM | 4;	/* BAR2: 64-bit mem */
-	R(PCIE_EP_CFG + 0x04) = 0x00180007;		/* command */
-	R(PCIE_RC_CFG + 0x04) = 0x00100007;
+	/*
+	 * Memory and I/O decoding only.  The stock kernel also enables bus
+	 * mastering (0x7); that waits for a Wi-Fi driver that sets up the
+	 * chip's DMA, so the card cannot write to memory before then.
+	 */
+	R(PCIE_EP_CFG + 0x04) = 0x00180003;		/* command */
+	R(PCIE_RC_CFG + 0x04) = 0x00100003;
 
 	for (i = 0; i < 100; i++) {
 		link = R(PCIE_LINK);
