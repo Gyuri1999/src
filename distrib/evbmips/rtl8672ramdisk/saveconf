@@ -1,0 +1,48 @@
+#!/bin/sh
+#	$NetBSD$
+#
+# saveconf -- keep the SSH host key and root's authorized_keys across
+# boots, as a ustar archive in the flash scratch partition (/dev/flash5,
+# the last 64 KB of the chip).  .profile restores it at boot.
+#
+#   saveconf          save the files below
+#   saveconf -c       clear the saved copy
+
+PART=/dev/flash5
+RAW=/dev/rflash5
+TMP=/tmp/saveconf.tar
+FILES="etc/ssh/ssh_host_ed25519_key etc/ssh/ssh_host_ed25519_key.pub
+    root/.ssh/authorized_keys"
+
+if [ "$1" = "-c" ]; then
+	flashctl $PART erase 0 0x10000 >/dev/null && echo 'saveconf: cleared'
+	exit
+fi
+
+cd / || exit 1
+list=
+for f in $FILES; do
+	[ -f "$f" ] && list="$list $f"
+done
+if [ -z "$list" ]; then
+	echo 'saveconf: nothing to save' >&2
+	exit 1
+fi
+
+rm -f $TMP
+pax -w -x ustar -f $TMP $list || exit 1
+set -- $(ls -l $TMP)
+if [ "$5" -gt 65536 ]; then
+	echo "saveconf: archive too large ($5 bytes)" >&2
+	rm -f $TMP
+	exit 1
+fi
+if ! flashctl $PART erase 0 0x10000 >/dev/null ||
+    ! dd if=$TMP of=$RAW bs=512 2>/dev/null ||
+    ! pax -f $RAW >/dev/null 2>&1; then
+	echo 'saveconf: writing the flash failed' >&2
+	rm -f $TMP
+	exit 1
+fi
+rm -f $TMP
+echo "saveconf: saved$list"

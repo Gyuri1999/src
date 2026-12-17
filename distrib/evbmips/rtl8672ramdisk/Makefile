@@ -19,7 +19,7 @@ CRUNCHBIN=	ramdiskbin
 LISTS=		${.CURDIR}/list
 MTREECONF=	${.CURDIR}/mtree.conf
 IMAGEDEPENDS=	${CRUNCHBIN} mtree.conf \
-		dot.profile sshd_config \
+		dot.profile sshd_config saveconf \
 		${NETBSDSRCDIR}/etc/group ${NETBSDSRCDIR}/etc/master.passwd
 
 MAKEDEVTARGETS=	std md0 ipty flash0 flash1 flash2 flash3 flash4 flash5

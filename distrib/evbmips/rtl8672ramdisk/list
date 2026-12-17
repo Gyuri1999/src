@@ -33,6 +33,7 @@ PROG	sbin/route
 PROG	usr/bin/fptest
 PROG	sbin/umount
 PROG	bin/sleep
+PROG	bin/pax
 PROG	usr/bin/tftp
 PROG	usr/sbin/flashctl
 
@@ -53,3 +54,4 @@ COPY	${NETBSDSRCDIR}/etc/group		etc/group
 COPY	${NETBSDSRCDIR}/etc/master.passwd	etc/master.passwd
 COPY	${CURDIR}/dot.profile			.profile
 COPY	${CURDIR}/sshd_config			etc/ssh/sshd_config
+COPY	${CURDIR}/saveconf			sbin/saveconf 555

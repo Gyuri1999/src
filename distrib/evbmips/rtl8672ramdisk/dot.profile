@@ -26,23 +26,39 @@ if [ "X${DONEPROFILE}" = "X" ]; then
 	NETMASK=255.255.255.0
 	ifconfig rtsw0 inet ${IPADDR} netmask ${NETMASK} up
 
+	# Settings kept in the flash scratch partition by /sbin/saveconf:
+	# the SSH host key and root's authorized_keys.  A blank partition
+	# simply has no archive.
+	SAVE=
+	if (cd / && pax -r -pe -f /dev/rflash5 2>/dev/null); then
+		echo 'settings restored from flash'
+	fi
+
 	# SSH, public keys only.  The host key is made here, on the device,
 	# so it is never part of a published build.  root's authorized_keys
-	# comes from the tftp server that served the loader, if it has one.
+	# may also come from the tftp server that served the loader.
 	KEYHOST=192.168.1.2
 	KEYPORT=6969
 	if [ ! -f /etc/ssh/ssh_host_ed25519_key ]; then
 		echo 'making the SSH host key...'
 		ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
+		SAVE=yes
 	fi
-	printf 'binary\nget authorized_keys /root/.ssh/authorized_keys\nquit\n' |
+	rm -f /tmp/authorized_keys
+	printf 'binary\nget authorized_keys /tmp/authorized_keys\nquit\n' |
 	    tftp ${KEYHOST} ${KEYPORT} >/dev/null 2>&1
+	if [ -s /tmp/authorized_keys ] && { [ ! -f /root/.ssh/authorized_keys ] ||
+	    [ "$(cat /tmp/authorized_keys)" != "$(cat /root/.ssh/authorized_keys)" ]; }; then
+		mv /tmp/authorized_keys /root/.ssh/authorized_keys
+		SAVE=yes
+	fi
+	rm -f /tmp/authorized_keys
+	[ -n "$SAVE" ] && saveconf
 	if [ -s /root/.ssh/authorized_keys ]; then
 		chmod 600 /root/.ssh/authorized_keys
 		/usr/sbin/sshd && echo "sshd: ssh root@${IPADDR}"
 	else
-		rm -f /root/.ssh/authorized_keys
-		echo "sshd not started: no authorized_keys on ${KEYHOST}:${KEYPORT}"
+		echo "sshd not started: no authorized_keys (flash or ${KEYHOST}:${KEYPORT})"
 	fi
 
 	echo ''
