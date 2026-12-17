@@ -38,6 +38,10 @@ device	rtlpcie: pcibus
 attach	rtlpcie at mainbus
 file	arch/evbmips/rtl8672/rtlpcie.c		rtlpcie
 
+# files.pci attaches drivers from these
+include "dev/scsipi/files.scsipi"
+include "dev/ata/files.ata"
+include "dev/i2o/files.i2o"
 include "dev/pci/files.pci"
 
 # SPI NOR flash
