@@ -1,0 +1,32 @@
+/* H108N web interface */
+:root { --fg: #1d232b; --mute: #5b6673; --line: #d5dbe2; --bg: #f5f7f9;
+  --acc: #1f5fa8; --ok: #1d7a3a; --err: #b3261e; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.45 system-ui, sans-serif; color: var(--fg);
+  background: var(--bg); }
+header { background: #20262e; color: #fff; padding: .7em 1em;
+  display: flex; flex-wrap: wrap; gap: .4em 1.2em; align-items: baseline; }
+header nav { display: flex; gap: 1em; flex-wrap: wrap; }
+header a { color: #cfe0f5; text-decoration: none; }
+header a:hover { color: #fff; }
+main { max-width: 56em; margin: 0 auto; padding: 1em; }
+h1 { font-size: 1.4em; margin: .4em 0 .8em; }
+h2 { font-size: 1.05em; margin: 1.6em 0 .4em; color: var(--mute); }
+table { border-collapse: collapse; background: #fff; width: 100%;
+  border: 1px solid var(--line); }
+th, td { text-align: left; padding: .35em .7em; border-bottom: 1px solid var(--line); }
+th { width: 12em; color: var(--mute); font-weight: 500; }
+pre { background: #fff; border: 1px solid var(--line); padding: .7em;
+  overflow-x: auto; font-size: 13px; }
+form { background: #fff; border: 1px solid var(--line); padding: 1em;
+  margin: 0 0 1em; display: grid; gap: .8em; max-width: 34em; }
+label { display: grid; gap: .25em; color: var(--mute); }
+input, textarea { font: inherit; color: var(--fg); padding: .45em .55em;
+  border: 1px solid var(--line); border-radius: 4px; width: 100%; }
+textarea { font-family: ui-monospace, monospace; font-size: 13px; }
+button { justify-self: start; font: inherit; padding: .45em 1.1em;
+  border: 0; border-radius: 4px; background: var(--acc); color: #fff; cursor: pointer; }
+button.danger { background: var(--err); }
+form p { margin: 0; }
+.ok { color: var(--ok); } .err { color: var(--err); }
+.note { color: var(--mute); font-size: .9em; }

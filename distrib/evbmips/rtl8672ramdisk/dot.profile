@@ -21,18 +21,24 @@ if [ "X${DONEPROFILE}" = "X" ]; then
 	mount -u /dev/md0a /
 	mount -t kernfs /kern /kern
 
-	# LAN: the switch's CPU port
-	IPADDR=192.168.1.250
-	NETMASK=255.255.255.0
-	ifconfig rtsw0 inet ${IPADDR} netmask ${NETMASK} up
-
 	# Settings kept in the flash scratch partition by /sbin/saveconf:
-	# the SSH host key and root's authorized_keys.  A blank partition
-	# simply has no archive.
+	# the SSH host key, root's authorized_keys, /etc/h108n.conf (network)
+	# and the web password.  A blank partition simply has no archive.
 	SAVE=
 	if (cd / && pax -r -pe -f /dev/rflash5 2>/dev/null); then
 		echo 'settings restored from flash'
 	fi
+
+	# LAN: the switch's CPU port.  /etc/h108n.conf is written by the
+	# web interface; only plain values are accepted there.
+	IPADDR=192.168.1.250
+	NETMASK=255.255.255.0
+	GATEWAY=
+	HOSTNAME=h108n
+	[ -f /etc/h108n.conf ] && . /etc/h108n.conf
+	hostname ${HOSTNAME:-h108n}
+	ifconfig rtsw0 inet ${IPADDR} netmask ${NETMASK} up
+	[ -n "${GATEWAY}" ] && route -q add default ${GATEWAY}
 
 	# SSH, public keys only.  The host key is made here, on the device,
 	# so it is never part of a published build.  root's authorized_keys
@@ -60,6 +66,9 @@ if [ "X${DONEPROFILE}" = "X" ]; then
 	else
 		echo "sshd not started: no authorized_keys (flash or ${KEYHOST}:${KEYPORT})"
 	fi
+
+	# Web interface on port 80; it asks for a password on first use.
+	webui && echo "web: http://${IPADDR}/"
 
 	echo ''
 	echo 'NetBSD on the ZTE ZXHN H108N (Realtek RTL8672, Lexra RLX5281)'

@@ -1,0 +1,201 @@
+#!/bin/sh
+#	$NetBSD$
+#
+# Pages of the H108N web interface, run by webui(8) for each request
+# after the login check.  In: REQUEST_METHOD, PAGE, FORM_* (decoded).
+# Out: the HTML body.  Every value that came from outside or from a
+# command goes through "webui -e" before it is printed.
+
+CONF=/etc/h108n.conf
+[ -f $CONF ] && . $CONF
+: ${IPADDR:=192.168.1.250} ${NETMASK:=255.255.255.0}
+
+esc() { printf '%s' "$1" | webui -e; }
+
+head_() {
+	cat <<EOF
+<!DOCTYPE html><html><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width">
+<title>H108N: $1</title><link rel=stylesheet href=/style.css></head><body>
+<header><b>H108N</b> NetBSD <nav>
+<a href=/status>Status</a> <a href=/network>Network</a>
+<a href=/ssh>SSH keys</a> <a href=/system>System</a></nav></header><main>
+<h1>$1</h1>
+EOF
+}
+foot() { echo '</main></body></html>'; }
+msg() { echo "<p class=ok>$1</p>"; }
+errmsg() { echo "<p class=err>$1</p>"; }
+
+# a.b.c.d with each part 0..255
+is_ip() {
+	case "$1" in
+	*[!0-9.]*|*..*|.*|*.) return 1 ;;
+	esac
+	old_ifs=$IFS; IFS=.; set -- $1; IFS=$old_ifs
+	[ $# -eq 4 ] || return 1
+	for o; do
+		[ ${#o} -le 3 ] && [ "$o" -le 255 ] || return 1
+	done
+}
+
+is_name() {
+	case "$1" in
+	''|*[!A-Za-z0-9-]*|-*) return 1 ;;
+	esac
+	[ ${#1} -le 63 ]
+}
+
+write_conf() {
+	{
+		echo "IPADDR=$IPADDR"
+		echo "NETMASK=$NETMASK"
+		echo "GATEWAY=$GATEWAY"
+		echo "HOSTNAME=$HOSTNAME"
+	} > $CONF.tmp && mv $CONF.tmp $CONF
+}
+
+save() {
+	if out=$(saveconf 2>&1); then
+		msg "$(esc "$out")"
+	else
+		errmsg "$(esc "$out")"
+	fi
+}
+
+page_status() {
+	head_ Status
+	boot=$(sysctl -n kern.boottime)
+	echo '<table>'
+	echo "<tr><th>Host name<td>$(esc "$(hostname)")"
+	echo "<tr><th>System<td>$(esc "$(uname -srm)")"
+	echo "<tr><th>Running since<td>$(esc "$boot")"
+	echo "<tr><th>Time now<td>$(esc "$(date)")"
+	echo "<tr><th>Memory<td>$(esc "$(sysctl -n hw.physmem)") bytes"
+	echo "<tr><th>LAN address<td>$(esc "$IPADDR / $NETMASK")"
+	echo '</table>'
+	echo '<h2>Interfaces</h2><pre>'
+	ifconfig -a | webui -e
+	echo '</pre><h2>Routes</h2><pre>'
+	netstat -rn -f inet | webui -e
+	echo '</pre><h2>Disk</h2><pre>'
+	df -h | webui -e
+	echo '</pre><h2>Processes</h2><pre>'
+	ps ax | webui -e
+	echo '</pre><h2>Kernel messages (last 40 lines)</h2><pre>'
+	dmesg | tail -n 40 | webui -e
+	echo '</pre>'
+	foot
+}
+
+page_network() {
+	head_ Network
+	if [ "$REQUEST_METHOD" = POST ]; then
+		ok=yes
+		is_ip "$FORM_ipaddr" || { errmsg 'Bad address.'; ok=; }
+		is_ip "$FORM_netmask" || { errmsg 'Bad netmask.'; ok=; }
+		[ -z "$FORM_gateway" ] || is_ip "$FORM_gateway" ||
+		    { errmsg 'Bad gateway.'; ok=; }
+		[ -z "$FORM_hostname" ] || is_name "$FORM_hostname" ||
+		    { errmsg 'Bad host name (letters, digits, -).'; ok=; }
+		if [ -n "$ok" ]; then
+			IPADDR=$FORM_ipaddr NETMASK=$FORM_netmask
+			GATEWAY=$FORM_gateway HOSTNAME=$FORM_hostname
+			write_conf
+			save
+			[ -n "$HOSTNAME" ] && hostname "$HOSTNAME"
+			msg "Saved. The new address takes effect in a few
+			    seconds: <a href=\"http://$IPADDR/network\">http://$IPADDR/</a>"
+			# change the address after this page has been sent
+			( sleep 2
+			  ifconfig rtsw0 inet "$IPADDR" netmask "$NETMASK"
+			  route -q delete default >/dev/null 2>&1
+			  [ -n "$GATEWAY" ] && route -q add default "$GATEWAY"
+			) </dev/null >/dev/null 2>&1 &
+		fi
+	fi
+	cat <<EOF
+<form method=post action=/network>
+<label>LAN address <input name=ipaddr value="$(esc "$IPADDR")" required></label>
+<label>Netmask <input name=netmask value="$(esc "$NETMASK")" required></label>
+<label>Default gateway <input name=gateway value="$(esc "$GATEWAY")"
+ placeholder="none"></label>
+<label>Host name <input name=hostname value="$(esc "$HOSTNAME")"
+ placeholder="h108n"></label>
+<button>Save and apply</button></form>
+<p class=note>Kept in flash. If you lose the router, the serial console
+still works, and <code>saveconf -c</code> there forgets all settings.</p>
+EOF
+	foot
+}
+
+page_ssh() {
+	head_ 'SSH keys'
+	K=/root/.ssh/authorized_keys
+	if [ "$REQUEST_METHOD" = POST ]; then
+		printf '%s\n' "$FORM_keys" | tr -d '\r' > $K.tmp
+		bad=
+		while read -r t rest; do
+			case "$t" in
+			''|'#'*) ;;
+			ssh-ed25519|ssh-rsa|ecdsa-sha2-*|sk-*) ;;
+			*) bad=yes ;;
+			esac
+		done < $K.tmp
+		if [ -n "$bad" ]; then
+			rm -f $K.tmp
+			errmsg 'Only public keys, one per line (ssh-ed25519 ...).'
+		elif [ ! -s $K.tmp ] || ! grep -q '^[a-z]' $K.tmp; then
+			rm -f $K.tmp
+			errmsg 'Refusing to remove every key: SSH would lock you out.'
+		else
+			chmod 600 $K.tmp && mv $K.tmp $K
+			save
+		fi
+	fi
+	echo '<form method=post action=/ssh>'
+	echo '<label>Keys allowed to log in as root (authorized_keys)'
+	echo '<textarea name=keys rows=8 spellcheck=false>'
+	[ -f $K ] && webui -e < $K
+	echo '</textarea></label><button>Save</button></form>'
+	echo '<h2>Host key fingerprint</h2><pre>'
+	ssh-keygen -l -f /etc/ssh/ssh_host_ed25519_key.pub 2>&1 | webui -e
+	echo '</pre>'
+	foot
+}
+
+page_system() {
+	head_ System
+	if [ "$REQUEST_METHOD" = POST ]; then
+		case "$FORM_action" in
+		save)
+			save ;;
+		password)
+			errmsg 'Change the password from SSH: rm /etc/webui.passwd
+			    and open this page again.' ;;
+		reboot)
+			msg 'Rebooting. The router is back in about 30 seconds.'
+			( sleep 2; reboot ) </dev/null >/dev/null 2>&1 & ;;
+		*)
+			errmsg 'Unknown action.' ;;
+		esac
+	fi
+	cat <<EOF
+<form method=post action=/system><input type=hidden name=action value=save>
+<p>Save the settings (SSH keys, host key, network, web password) to
+flash now. Pages that change settings already do this.</p>
+<button>Save settings</button></form>
+<form method=post action=/system><input type=hidden name=action value=reboot>
+<p>Restart the router.</p>
+<button class=danger onclick="return confirm('Reboot now?')">Reboot</button></form>
+EOF
+	foot
+}
+
+case "$PAGE" in
+status)		page_status ;;
+network)	page_network ;;
+ssh)		page_ssh ;;
+system)		page_system ;;
+*)		head_ 'Not found'; errmsg 'No such page.'; foot ;;
+esac

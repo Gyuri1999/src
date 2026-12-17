@@ -1,7 +1,8 @@
 #!/bin/sh
 #	$NetBSD$
 #
-# saveconf -- keep the SSH host key and root's authorized_keys across
+# saveconf -- keep the SSH host key, root's authorized_keys, the network
+# settings (/etc/h108n.conf) and the web password across
 # boots, as a ustar archive in the flash scratch partition (/dev/flash5,
 # the last 64 KB of the chip).  .profile restores it at boot.
 #
@@ -12,7 +13,7 @@ PART=/dev/flash5
 RAW=/dev/rflash5
 TMP=/tmp/saveconf.tar
 FILES="etc/ssh/ssh_host_ed25519_key etc/ssh/ssh_host_ed25519_key.pub
-    root/.ssh/authorized_keys"
+    root/.ssh/authorized_keys etc/h108n.conf etc/webui.passwd"
 
 if [ "$1" = "-c" ]; then
 	flashctl $PART erase 0 0x10000 >/dev/null && echo 'saveconf: cleared'

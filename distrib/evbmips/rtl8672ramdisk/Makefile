@@ -8,7 +8,7 @@
 .include "${NETBSDSRCDIR}/distrib/common/Makefile.distrib"
 
 IMAGE=		ramdisk.fs
-IMAGESIZE=	8192k
+IMAGESIZE=	9216k
 MAKEFS_FLAGS+=	-f 15
 IMAGEENDIAN=	be
 
@@ -19,7 +19,7 @@ CRUNCHBIN=	ramdiskbin
 LISTS=		${.CURDIR}/list
 MTREECONF=	${.CURDIR}/mtree.conf
 IMAGEDEPENDS=	${CRUNCHBIN} mtree.conf root.profile \
-		dot.profile sshd_config saveconf \
+		dot.profile sshd_config saveconf webui/ui webui/style.css \
 		${NETBSDSRCDIR}/etc/group ${NETBSDSRCDIR}/etc/master.passwd
 
 MAKEDEVTARGETS=	std md0 ipty flash0 flash1 flash2 flash3 flash4 flash5
