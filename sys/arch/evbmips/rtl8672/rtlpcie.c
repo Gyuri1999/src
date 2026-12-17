@@ -4,9 +4,24 @@
  * PCIe root complex of the RTL8672 (one lane, one device: on the ZTE
  * ZXHN H108N the RTL8192E Wi-Fi chip).
  *
- * First stage: bring the link up the way the stock Linux does, then
- * report the link state and the device found.  Attaching a pci(4) bus
- * comes next.
+ * The link is brought up the way the stock Linux does it, then a pci(4)
+ * bus is attached with the one device on it: bus 1, device 0, function 0,
+ * as the hardware numbers it.  No other configuration address is ever
+ * touched (a cycle to a missing device may hang the bus).
+ *
+ * Byte order.  The stock kernel reads the device's 32-bit configuration
+ * and memory registers with plain loads and compares them with the
+ * numeric values (lw of offset 0 == 0x818b10ec), and it uses plain byte
+ * and halfword loads and stores at the registers' own offsets (lbu 0x522,
+ * lhu 0x520) without swapping (its ACCESS_SWAP flag is clear on this
+ * board).  So the bridge keeps the value of every access of every size:
+ * the window can be used like little-endian memory on a little-endian
+ * CPU, with no swapping and no address munging.  The ordinary RTL8672
+ * bus space does exactly that.  DMA is ordinary little-endian memory as
+ * seen by the device: descriptors must be stored with htole32().
+ *
+ * Interrupt: the stock kernel's Wi-Fi device table gives IRQ 14, which
+ * is source 14 of the RTL8672 interrupt controller (IRR1 routes it).
  *
  * The sequence follows the stock kernel (its PCIE_reset_procedure):
  *   - hold the card in reset (GPIO 11 low, output)
@@ -30,11 +45,19 @@
 #include <sys/cdefs.h>
 __KERNEL_RCSID(0, "$NetBSD$");
 
+#include "pci.h"
+
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/device.h>
+#include <sys/intr.h>
 
 #include <mips/cpuregs.h>
+
+#if NPCI > 0
+#include <dev/pci/pcireg.h>
+#include <dev/pci/pcivar.h>
+#endif
 
 #include <evbmips/rtl8672/autoconf.h>
 #include <evbmips/rtl8672/rtl8672reg.h>
@@ -48,6 +71,9 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	PCIE_EP_IO		0x18c00000
 #define	PCIE_EP_MEM		0x19000000
 #define	 LTSSM_L0		0x11
+#define	PCIE_EP_CFG_SIZE	0x1000
+#define	PCIE_EP_BUS		1
+#define	PCIE_IRQ		14	/* interrupt controller source */
 
 #define	SYS_CHIPID		0x18000224	/* revision in 31:16 */
 #define	SYS_STRAP		0x18000308	/* bit 23: 40 MHz clock */
@@ -109,6 +135,10 @@ static const struct phyparm phy_v10[] = {	/* 0x????0561 */
 
 struct rtlpcie_softc {
 	device_t sc_dev;
+	bool sc_link;			/* link reached L0 */
+#if NPCI > 0
+	struct mips_pci_chipset sc_pc;
+#endif
 };
 
 static int	rtlpcie_match(device_t, cfdata_t, void *);
@@ -167,6 +197,158 @@ phy_table(uint32_t chipid, uint32_t strap, const char **name)
 	return NULL;
 }
 
+#if NPCI > 0
+/*
+ * pci(4) glue.  One bus, one device; tags are (bus << 16) | (dev << 11) |
+ * (func << 8) as usual.
+ */
+static void
+rtlpcie_attach_hook(device_t parent, device_t self,
+    struct pcibus_attach_args *pba)
+{
+}
+
+static int
+rtlpcie_bus_maxdevs(void *v, int bus)
+{
+
+	return bus == PCIE_EP_BUS ? 1 : 0;
+}
+
+static pcitag_t
+rtlpcie_make_tag(void *v, int bus, int dev, int func)
+{
+
+	return (bus << 16) | (dev << 11) | (func << 8);
+}
+
+static void
+rtlpcie_decompose_tag(void *v, pcitag_t tag, int *bp, int *dp, int *fp)
+{
+
+	if (bp != NULL)
+		*bp = (tag >> 16) & 0xff;
+	if (dp != NULL)
+		*dp = (tag >> 11) & 0x1f;
+	if (fp != NULL)
+		*fp = (tag >> 8) & 0x7;
+}
+
+/* Address of a configuration register of our one device, or 0. */
+static paddr_t
+rtlpcie_conf_addr(struct rtlpcie_softc *sc, pcitag_t tag, int reg)
+{
+
+	if (!sc->sc_link || tag != rtlpcie_make_tag(sc, PCIE_EP_BUS, 0, 0) ||
+	    reg < 0 || reg >= PCIE_EP_CFG_SIZE || (reg & 3) != 0)
+		return 0;
+	return PCIE_EP_CFG + reg;
+}
+
+static pcireg_t
+rtlpcie_conf_read(void *v, pcitag_t tag, int reg)
+{
+	paddr_t pa = rtlpcie_conf_addr(v, tag, reg);
+
+	return pa != 0 ? R(pa) : 0xffffffff;
+}
+
+static void
+rtlpcie_conf_write(void *v, pcitag_t tag, int reg, pcireg_t val)
+{
+	paddr_t pa = rtlpcie_conf_addr(v, tag, reg);
+
+	if (pa != 0)
+		R(pa) = val;
+}
+
+static int
+rtlpcie_intr_map(const struct pci_attach_args *pa, pci_intr_handle_t *ihp)
+{
+
+	*ihp = PCIE_IRQ;
+	return 0;
+}
+
+static const char *
+rtlpcie_intr_string(void *v, pci_intr_handle_t ih, char *buf, size_t len)
+{
+
+	snprintf(buf, len, "irq %lu", (u_long)ih);
+	return buf;
+}
+
+static const struct evcnt *
+rtlpcie_intr_evcnt(void *v, pci_intr_handle_t ih)
+{
+
+	return NULL;
+}
+
+/* Every device interrupt of this port runs at IPL_VM; ipl is ignored. */
+static void *
+rtlpcie_intr_establish(void *v, pci_intr_handle_t ih, int ipl,
+    int (*func)(void *), void *arg)
+{
+
+	return evbmips_intr_establish((int)ih, func, arg);
+}
+
+static void
+rtlpcie_intr_disestablish(void *v, void *cookie)
+{
+
+	evbmips_intr_disestablish(cookie);
+}
+
+static void
+rtlpcie_conf_interrupt(void *v, int bus, int dev, int pin, int swiz,
+    int *iline)
+{
+}
+
+static void
+rtlpcie_attach_pci(struct rtlpcie_softc *sc, struct mainbus_attach_args *ma)
+{
+	struct mips_pci_chipset *pc = &sc->sc_pc;
+	struct pcibus_attach_args pba;
+
+	pc->pc_conf_v = sc;
+	pc->pc_attach_hook = rtlpcie_attach_hook;
+	pc->pc_bus_maxdevs = rtlpcie_bus_maxdevs;
+	pc->pc_make_tag = rtlpcie_make_tag;
+	pc->pc_decompose_tag = rtlpcie_decompose_tag;
+	pc->pc_conf_read = rtlpcie_conf_read;
+	pc->pc_conf_write = rtlpcie_conf_write;
+	pc->pc_intr_v = sc;
+	pc->pc_intr_map = rtlpcie_intr_map;
+	pc->pc_intr_string = rtlpcie_intr_string;
+	pc->pc_intr_evcnt = rtlpcie_intr_evcnt;
+	pc->pc_intr_setattr = NULL;
+	pc->pc_intr_establish = rtlpcie_intr_establish;
+	pc->pc_intr_disestablish = rtlpcie_intr_disestablish;
+	pc->pc_conf_interrupt = rtlpcie_conf_interrupt;
+
+	memset(&pba, 0, sizeof(pba));
+	/*
+	 * Bus addresses are CPU physical addresses: the memory BAR holds
+	 * 0x19000000 and the chip's DMA sees RAM at its physical address.
+	 * The I/O BAR is left unused.
+	 */
+	pba.pba_iot = ma->ma_iot;
+	pba.pba_memt = ma->ma_iot;
+	pba.pba_dmat = ma->ma_dmat;
+	pba.pba_dmat64 = NULL;
+	pba.pba_pc = pc;
+	pba.pba_flags = PCI_FLAGS_MEM_OKAY;
+	pba.pba_bus = PCIE_EP_BUS;
+	pba.pba_bridgetag = NULL;
+
+	config_found(sc->sc_dev, &pba, pcibusprint,
+	    CFARGS(.iattr = "pcibus"));
+}
+#endif /* NPCI > 0 */
+
 static void
 rtlpcie_attach(device_t parent, device_t self, void *aux)
 {
@@ -208,6 +390,7 @@ rtlpcie_attach(device_t parent, device_t self, void *aux)
 	/* BARs and enables, as the stock kernel sets them */
 	R(PCIE_EP_CFG + 0x10) = PCIE_EP_IO | 1;		/* BAR0: I/O */
 	R(PCIE_EP_CFG + 0x18) = PCIE_EP_MEM | 4;	/* BAR2: 64-bit mem */
+	R(PCIE_EP_CFG + 0x1c) = 0;			/* ... upper half */
 	/*
 	 * Memory and I/O decoding only.  The stock kernel also enables bus
 	 * mastering (0x7); that waits for a Wi-Fi driver that sets up the
@@ -232,4 +415,9 @@ rtlpcie_attach(device_t parent, device_t self, void *aux)
 	aprint_normal_dev(self, "BAR0 %08x BAR2 %08x command %08x\n",
 	    R(PCIE_EP_CFG + 0x10), R(PCIE_EP_CFG + 0x18),
 	    R(PCIE_EP_CFG + 0x04));
+	sc->sc_link = true;
+
+#if NPCI > 0
+	rtlpcie_attach_pci(sc, aux);
+#endif
 }

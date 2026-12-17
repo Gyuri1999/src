@@ -814,6 +814,11 @@ device	rtwn: ifnet, arp, wlan, firmload
 attach	rtwn at pci
 file	dev/pci/if_rtwn.c		rtwn
 
+# Realtek RTL8192EE 802.11n (firmware built into the driver)
+device	rtwe: ifnet, arp, wlan
+attach	rtwe at pci
+file	dev/pci/if_rtwe.c		rtwe
+
 # Ralink RT2500/RT2600 PCI/Mini-PCI
 attach	ral at pci with ral_pci
 file	dev/pci/if_ral_pci.c		ral_pci
