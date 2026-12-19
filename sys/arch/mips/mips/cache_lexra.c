@@ -80,15 +80,21 @@ void
 lexra_pdcache_wb_range(register_t va, vsize_t size)
 {
 
-	lexra_cctl_pulse(LEXRA_CCTL_DWBINVAL);
+	lexra_cctl_pulse(LEXRA_CCTL_DWB);
 }
 
 void
 lexra_icache_sync_all(void)
 {
 
-	/* New instructions may still be sitting in the D-cache. */
-	lexra_cctl_pulse(LEXRA_CCTL_DWBINVAL);
+	/*
+	 * New instructions may still be sitting in the D-cache: write them
+	 * back, but do not invalidate.  With write-back-and-invalidate here,
+	 * a process that had just stored to its stack read the old values
+	 * back after its first fault on a new text page (see above); with
+	 * write-back only it did not.
+	 */
+	lexra_cctl_pulse(LEXRA_CCTL_DWB);
 	lexra_cctl_pulse(LEXRA_CCTL_IINVAL);
 }
 
