@@ -223,6 +223,7 @@ struct rtwe_softc {
 	int8_t			ofdm_tx_pwr_diff[2];
 	int8_t			bw20_tx_pwr_diff[2];
 	uint8_t			crystalcap;
+	const struct rtwe_boardcal *sc_boardcal;	/* no efuse calibration */
 	uint32_t		rf_chnlbw[2];
 
 	struct evcnt		sc_ev_intr;
@@ -452,6 +453,38 @@ rtwe_efuse_read(struct rtwe_softc *sc)
 	}
 }
 
+/*
+ * Calibration for boards whose efuse holds none: the vendor firmware
+ * keeps it in the router's own configuration and hands it to the
+ * driver.  Values of the ZTE ZXHN H108N, per channel 1-14.  The diff
+ * bytes hold two signed nibbles, path A in the high one.
+ */
+static const struct rtwe_boardcal {
+	uint8_t	cck[2][14];
+	uint8_t	ht40[2][14];
+	uint8_t	diff_ht20[14];
+	uint8_t	diff_ofdm[14];
+	uint8_t	xtal;
+} rtwe_h108n_cal = {
+	.cck = {
+		{ 0x24, 0x24, 0x24, 0x26, 0x26, 0x26, 0x26,
+		  0x26, 0x26, 0x26, 0x26, 0x26, 0x26, 0x26 },
+		{ 0x25, 0x25, 0x25, 0x25, 0x25, 0x25, 0x25,
+		  0x23, 0x23, 0x23, 0x23, 0x23, 0x23, 0x23 },
+	},
+	.ht40 = {
+		{ 0x28, 0x28, 0x28, 0x28, 0x28, 0x28, 0x28,
+		  0x28, 0x28, 0x28, 0x28, 0x28, 0x28, 0x28 },
+		{ 0x27, 0x27, 0x27, 0x28, 0x28, 0x28, 0x28,
+		  0x25, 0x25, 0x25, 0x25, 0x25, 0x25, 0x25 },
+	},
+	.diff_ht20 = { 0xfe, 0xfe, 0xfe, 0xdf, 0xdf, 0xdf, 0xdf,
+		       0xdf, 0xdf, 0xdf, 0xdf, 0xdf, 0xdf, 0xdf },
+	.diff_ofdm = { 0x10, 0x10, 0x10, 0xe0, 0xe0, 0xe0, 0xe0,
+		       0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0 },
+	.xtal = 0x22,
+};
+
 static int8_t
 rtwe_sign4(uint8_t v)
 {
@@ -505,6 +538,16 @@ rtwe_read_rom(struct rtwe_softc *sc)
 	}
 	sc->crystalcap = rom[R92E_ROM_XTAL] == 0xff ?
 	    R92E_XTAL_DEF : rom[R92E_ROM_XTAL];
+	if (rom[R92E_ROM_TXPWR] == 0xff && rom[R92E_ROM_XTAL] == 0xff) {
+		/*
+		 * No calibration in the efuse: on the RTL8672 boards (ZTE
+		 * H108N) it lives in the router's configuration.
+		 */
+		sc->sc_boardcal = &rtwe_h108n_cal;
+		sc->crystalcap = rtwe_h108n_cal.xtal;
+		aprint_normal_dev(sc->sc_dev,
+		    "no efuse calibration, using the H108N values\n");
+	}
 
 	IEEE80211_ADDR_COPY(ic->ic_myaddr, &rom[R92E_ROM_MACADDR]);
 	if (ETHER_IS_MULTICAST(ic->ic_myaddr) ||
@@ -1115,6 +1158,12 @@ rtwe_write_txpower(struct rtwe_softc *sc, int chain,
 	    SM(R92C_TXAGC_MCS14, power[26]) | SM(R92C_TXAGC_MCS15, power[27]));
 }
 
+static int
+rtwe_cal_nibble(uint8_t v, int chain)
+{
+	return rtwe_sign4(chain == 0 ? v >> 4 : v);
+}
+
 static void
 rtwe_set_txpower(struct rtwe_softc *sc, u_int chan)
 {
@@ -1128,14 +1177,24 @@ rtwe_set_txpower(struct rtwe_softc *sc, u_int chan)
 	else			group = 4;
 
 	for (chain = 0; chain < sc->ntxchains; chain++) {
+		const struct rtwe_boardcal *bc = sc->sc_boardcal;
+		int cck, ht40, dofdm, dht20;
+
+		if (bc != NULL && chan >= 1 && chan <= 14) {
+			cck = bc->cck[chain][chan - 1];
+			ht40 = bc->ht40[chain][chan - 1];
+			dofdm = rtwe_cal_nibble(bc->diff_ofdm[chan - 1], chain);
+			dht20 = rtwe_cal_nibble(bc->diff_ht20[chan - 1], chain);
+		} else {
+			cck = sc->cck_tx_pwr[chain][group];
+			ht40 = sc->ht40_tx_pwr[chain][group];
+			dofdm = sc->ofdm_tx_pwr_diff[chain];
+			dht20 = sc->bw20_tx_pwr_diff[chain];
+		}
 		for (ridx = 0; ridx < 4; ridx++)
-			power[ridx] = sc->cck_tx_pwr[chain][group];
+			power[ridx] = cck;
 		for (ridx = 4; ridx < RTWE_RIDX_COUNT; ridx++) {
-			pwr = sc->ht40_tx_pwr[chain][group];
-			if (ridx < 12)
-				pwr += sc->ofdm_tx_pwr_diff[chain];
-			else
-				pwr += sc->bw20_tx_pwr_diff[chain];
+			pwr = ht40 + (ridx < 12 ? dofdm : dht20);
 			power[ridx] = MAX(0, MIN(pwr, R92C_MAX_TX_PWR));
 		}
 		for (ridx = 0; ridx < 4; ridx++)
