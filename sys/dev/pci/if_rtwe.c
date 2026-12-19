@@ -205,6 +205,8 @@ struct rtwe_softc {
 	struct rtwe_tx_ring	tx_ring[RTWE_NTXQ];
 	int			qfullmsk;
 	uint32_t		sc_imr;		/* HIMR value while running */
+	int			sc_diag_left;	/* channels to report */
+	u_int			sc_diag_chan;
 	struct mbuf		*sc_bcn;	/* the beacon (AP mode) */
 	struct ieee80211_beacon_offsets sc_bo;
 	int			sc_tx_timer;
@@ -1106,6 +1108,69 @@ rtwe_set_txpower(struct rtwe_softc *sc, u_int chan)
 	}
 }
 
+/*
+ * Bring-up diagnostics (first device tests): receive counters of the
+ * PHY per scanned channel and the state of the radio after init.
+ */
+static uint32_t
+rtwe_rxerr(struct rtwe_softc *sc, int type)
+{
+	rtwe_write_4(sc, R92C_RXERR_RPT, (uint32_t)type << 28);
+	return rtwe_read_4(sc, R92C_RXERR_RPT) & 0xfffff;
+}
+
+static void
+rtwe_rxerr_reset(struct rtwe_softc *sc)
+{
+	int t;
+
+	for (t = 0; t < 8; t++)
+		rtwe_write_4(sc, R92C_RXERR_RPT, ((uint32_t)t << 28) | 0x08000000);
+}
+
+static void
+rtwe_diag_chan(struct rtwe_softc *sc)
+{
+	if (sc->sc_diag_left <= 0 || sc->sc_diag_chan == 0)
+		return;
+	sc->sc_diag_left--;
+	printf("%s: ch %u ppdu ofdm %u cck %u, ok ofdm %u cck %u, "
+	    "fa ofdm %u cck %u, rxbd hw %u\n", device_xname(sc->sc_dev),
+	    sc->sc_diag_chan, rtwe_rxerr(sc, 0), rtwe_rxerr(sc, 4),
+	    rtwe_rxerr(sc, 2), rtwe_rxerr(sc, 6), rtwe_rxerr(sc, 1),
+	    rtwe_rxerr(sc, 5),
+	    (rtwe_read_4(sc, R92E_RXQ_RXBD_IDX) >> 16) & 0x7ff);
+}
+
+static void
+rtwe_diag_dump(struct rtwe_softc *sc)
+{
+	static const uint16_t regs[] = {
+		0x000, 0x004, 0x010, 0x040, 0x044, 0x048, 0x04c, 0x060,
+		0x064, 0x068, 0x0f0, 0x100, 0x608, 0x800, 0x804, 0x820,
+		0x824, 0x828, 0x82c, 0x860, 0x864, 0x870, 0x874, 0x88c,
+		0x8b0, 0xa00, 0xc04, 0xc50, 0xc58, 0xd04, 0xe70, 0xee8,
+	};
+	size_t i;
+	int c;
+
+	printf("%s: regs", device_xname(sc->sc_dev));
+	for (i = 0; i < __arraycount(regs); i++)
+		printf("%s%03x=%08x", i % 4 ? " " : "\n  ", regs[i],
+		    rtwe_read_4(sc, regs[i]));
+	printf("\n");
+	for (c = 0; c < sc->nrxchains; c++)
+		printf("%s: rf%c 00=%05x 18=%05x 56=%05x 65=%05x b1=%05x\n",
+		    device_xname(sc->sc_dev), 'a' + c,
+		    rtwe_rf_read(sc, c, 0x00), rtwe_rf_read(sc, c, 0x18),
+		    rtwe_rf_read(sc, c, 0x56), rtwe_rf_read(sc, c, 0x65),
+		    rtwe_rf_read(sc, c, 0xb1));
+	printf("%s: efuse b8:", device_xname(sc->sc_dev));
+	for (i = 0xb8; i < 0xd8; i++)
+		printf(" %02x", sc->rom[i]);
+	printf("\n");
+}
+
 static void
 rtwe_set_chan(struct rtwe_softc *sc, struct ieee80211_channel *c)
 {
@@ -1116,6 +1181,7 @@ rtwe_set_chan(struct rtwe_softc *sc, struct ieee80211_channel *c)
 	chan = ieee80211_chan2ieee(ic, c);
 	if (chan == 0 || chan == IEEE80211_CHAN_ANY)
 		return;
+	rtwe_diag_chan(sc);
 
 	for (i = 0; i < sc->nrxchains; i++)
 		rtwe_rf_write(sc, i, R92C_RF_CHNLBW,
@@ -1130,6 +1196,10 @@ rtwe_set_chan(struct rtwe_softc *sc, struct ieee80211_channel *c)
 	rtwe_setbits_4(sc, R92E_OFDM0_TXPSEUDONOISEWGT, 0xc0000000, 0);
 
 	rtwe_set_txpower(sc, chan);
+	if (sc->sc_diag_left > 0) {
+		rtwe_rxerr_reset(sc);
+		sc->sc_diag_chan = chan;
+	}
 }
 
 /*
@@ -2027,7 +2097,10 @@ rtwe_init(struct ifnet *ifp)
 	rtwe_write_4(sc, 0x4fc, 0);
 
 	rtwe_lc_calib(sc);
+	sc->sc_diag_chan = 0;
+	sc->sc_diag_left = 28;		/* two scan passes */
 	rtwe_set_chan(sc, ic->ic_curchan);
+	rtwe_diag_dump(sc);
 
 	/* Let Tx through, clear and enable interrupts. */
 	rtwe_write_1(sc, R92C_TXPAUSE, 0);
