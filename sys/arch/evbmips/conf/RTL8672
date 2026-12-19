@@ -14,7 +14,6 @@ options 	NOFPU		# No FPU
 options 	FPEMUL		# emulate FPU insn
 
 options 	HZ=100
-options 	MIPS_SYSTRACE	# diagnostic: sysctl machdep.systrace_ppid
 options 	MSGBUFSIZE=16384
 
 # Debugging

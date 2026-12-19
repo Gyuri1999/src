@@ -67,8 +67,8 @@ page_status() {
 	head_ Status
 	boot=$(sysctl -n kern.boottime)
 	echo '<table>'
-	echo "<tr><th>Host name<td>$(esc "$(hostname)")"
-	echo "<tr><th>System<td>$(esc "$(uname -srm)")"
+	echo "<tr><th>Host name<td>$(esc "$(sysctl -n kern.hostname)")"
+	echo "<tr><th>System<td>$(esc "$(sysctl -n kern.ostype kern.osrelease hw.machine)")"
 	echo "<tr><th>Running since<td>$(esc "$boot")"
 	echo "<tr><th>Time now<td>$(esc "$(date)")"
 	echo "<tr><th>Memory<td>$(esc "$(sysctl -n hw.physmem)") bytes"
@@ -77,13 +77,13 @@ page_status() {
 	echo '<h2>Interfaces</h2><pre>'
 	ifconfig -a | webui -e
 	echo '</pre><h2>Routes</h2><pre>'
-	netstat -rn -f inet | webui -e
+	route -n show -inet | webui -e
 	echo '</pre><h2>Disk</h2><pre>'
 	df -h | webui -e
 	echo '</pre><h2>Processes</h2><pre>'
 	ps ax | webui -e
-	echo '</pre><h2>Kernel messages (last 40 lines)</h2><pre>'
-	dmesg | tail -n 40 | webui -e
+	echo '</pre><h2>Kernel messages</h2><pre>'
+	dmesg | webui -e
 	echo '</pre>'
 	foot
 }
@@ -103,7 +103,7 @@ page_network() {
 			GATEWAY=$FORM_gateway HOSTNAME=$FORM_hostname
 			write_conf
 			save
-			[ -n "$HOSTNAME" ] && hostname "$HOSTNAME"
+			[ -n "$HOSTNAME" ] && sysctl -qw kern.hostname="$HOSTNAME"
 			msg "Saved. The new address takes effect in a few
 			    seconds: <a href=\"http://$IPADDR/network\">http://$IPADDR/</a>"
 			# change the address after this page has been sent
@@ -133,19 +133,22 @@ page_ssh() {
 	head_ 'SSH keys'
 	K=/root/.ssh/authorized_keys
 	if [ "$REQUEST_METHOD" = POST ]; then
-		printf '%s\n' "$FORM_keys" | tr -d '\r' > $K.tmp
-		bad=
+		cr=$(printf '\r')
+		printf '%s\n' "$FORM_keys" | while IFS= read -r line; do
+			printf '%s\n' "${line%$cr}"
+		done > $K.tmp
+		bad= any=
 		while read -r t rest; do
 			case "$t" in
 			''|'#'*) ;;
-			ssh-ed25519|ssh-rsa|ecdsa-sha2-*|sk-*) ;;
+			ssh-ed25519|ssh-rsa|ecdsa-sha2-*|sk-*) any=yes ;;
 			*) bad=yes ;;
 			esac
 		done < $K.tmp
 		if [ -n "$bad" ]; then
 			rm -f $K.tmp
 			errmsg 'Only public keys, one per line (ssh-ed25519 ...).'
-		elif [ ! -s $K.tmp ] || ! grep -q '^[a-z]' $K.tmp; then
+		elif [ -z "$any" ]; then
 			rm -f $K.tmp
 			errmsg 'Refusing to remove every key: SSH would lock you out.'
 		else

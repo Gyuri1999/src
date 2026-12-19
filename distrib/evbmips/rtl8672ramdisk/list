@@ -37,17 +37,6 @@ PROG	bin/pax
 PROG	usr/bin/tftp
 PROG	usr/sbin/flashctl
 
-# Everyday tools for ssh sessions
-PROG	bin/hostname
-PROG	bin/kill
-PROG	usr/bin/grep	usr/bin/egrep usr/bin/fgrep
-PROG	usr/bin/head
-PROG	usr/bin/tail
-PROG	usr/bin/wc
-PROG	usr/bin/uname
-PROG	usr/bin/netstat
-PROG	usr/bin/tr
-
 # Web interface (webui/): the server, its page script and style
 PROG	usr/sbin/webui
 
@@ -60,7 +49,7 @@ PROG	usr/bin/ssh-keygen
 # libwrap refers to these; only one copy may stay global
 SPECIAL	sshd-session	keepsymbols allow_severity deny_severity
 
-LIBS	libhack.o -lbz2 -lipsec -ledit -lutil -lcurses -lterminfo -lkvm -lcrypt -ll -lm -lprop -lssh -lcrypto -lwrap -lz -lpthread
+LIBS	libhack.o -lipsec -ledit -lutil -lcurses -lterminfo -lkvm -lcrypt -ll -lm -lprop -lssh -lcrypto -lwrap -lz -lpthread
 
 ARGVLN	sh -sh
 

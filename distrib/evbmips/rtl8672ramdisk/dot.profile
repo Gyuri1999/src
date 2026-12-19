@@ -40,7 +40,7 @@ if [ "X${DONEPROFILE}" = "X" ]; then
 	# without routing tricks (give it 192.168.2.2/24 on the cable).
 	IPADDR2=192.168.2.250
 	[ -f /etc/h108n.conf ] && . /etc/h108n.conf
-	hostname ${HOSTNAME:-h108n}
+	sysctl -qw kern.hostname=${HOSTNAME:-h108n}
 	ifconfig rtsw0 inet ${IPADDR} netmask ${NETMASK} up
 	[ -n "${IPADDR2}" ] &&
 	    ifconfig rtsw0 inet ${IPADDR2} netmask 255.255.255.0 alias
