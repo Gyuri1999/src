@@ -2250,15 +2250,20 @@ rtwe_init(struct ifnet *ifp)
 	rtwe_write_1(sc, R92E_AFE_CTRL2, 0x83);
 	rtwe_write_2(sc, R92E_PCIE_CTRL, 0x8000);
 
-	error = rtwe_load_firmware(sc);
-	if (error != 0)
-		goto fail;
-	SET(sc->sc_flags, RTWE_FLAG_FW_LOADED);
-
+	/*
+	 * Vendor order: MAC table, BB/AGC tables and crystal, RF tables,
+	 * and only then the firmware.
+	 */
 	rtwe_mac_init(sc);
 	rtwe_rxfilter_init(sc);		/* the MAC table touched RCR */
 	rtwe_bb_init(sc);
 	rtwe_rf_init(sc);
+
+	error = rtwe_load_firmware(sc);
+	if (error != 0)
+		goto fail;
+	SET(sc->sc_flags, RTWE_FLAG_FW_LOADED);
+	DELAY(2000);
 	rtwe_hw_config(sc);
 	rtwe_set_nettype(sc, rtwe_get_nettype(sc));
 
