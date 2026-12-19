@@ -62,25 +62,12 @@ lexra_cctl_pulse(uint32_t bit)
 	mips_cp0_status_write(sr);
 }
 
-/*
- * Never invalidate the D-cache.  On the device every form of D-cache
- * invalidation lost dirty data: the combined write-back-and-invalidate
- * (bit 9), and write-back (bit 8) followed at once by invalidate (bit 0),
- * whose write-back evidently has not finished when the invalidate
- * starts.  User processes then read stale stack values (a return
- * address from an earlier call) right after the kernel flushed.  With
- * write-back alone there were no such crashes.
- *
- * Nothing here needs the invalidate: the drivers that do DMA use
- * uncached (KSEG1) buffers.  A driver that lets a device write into
- * cached memory must not rely on bus_dmamap_sync() to drop stale lines
- * on this core.
- */
+/* Write back and invalidate the D-cache: the stock kernel uses 0x200. */
 static void
 lexra_dcache_wbinv(void)
 {
 
-	lexra_cctl_pulse(LEXRA_CCTL_DWB);
+	lexra_cctl_pulse(LEXRA_CCTL_DWBINVAL);
 }
 
 void
@@ -108,14 +95,8 @@ void
 lexra_icache_sync_all(void)
 {
 
-	/*
-	 * New instructions may still be sitting in the D-cache: write them
-	 * back, but do not invalidate.  With write-back-and-invalidate here,
-	 * a process that had just stored to its stack read the old values
-	 * back after its first fault on a new text page (see above); with
-	 * write-back only it did not.
-	 */
-	lexra_cctl_pulse(LEXRA_CCTL_DWB);
+	/* New instructions may still be sitting in the D-cache. */
+	lexra_cctl_pulse(LEXRA_CCTL_DWBINVAL);
 	lexra_cctl_pulse(LEXRA_CCTL_IINVAL);
 }
 

@@ -116,6 +116,27 @@ mach_init(u_long arg0, u_long arg1, u_long arg2, u_long arg3)
 	void *kernend;
 	extern char edata[], end[];	/* XXX */
 
+	/*
+	 * Turn off the core's local scratchpads before anything else, as the
+	 * stock kernel's first instructions do: CCTL (CP0 $20) IMEM0OFF
+	 * (0x20) and DMEM0OFF (0x800), each on a 0->1 edge.  The boot loader
+	 * may leave them on, and an enabled scratchpad window answers loads,
+	 * stores or fetches in its range instead of DRAM: user processes read
+	 * back stale stack values (a return address from an earlier call)
+	 * at the same addresses on every boot.
+	 */
+	__asm volatile(
+		".set push\n\t.set noreorder\n\t"
+		"mtc0	$0, $20\n\tnop\n\tnop\n\t"
+		"li	$8, 0x20\n\t"
+		"mtc0	$8, $20\n\tnop\n\tnop\n\t"
+		"mtc0	$0, $20\n\tnop\n\tnop\n\t"
+		"li	$8, 0x800\n\t"
+		"mtc0	$8, $20\n\tnop\n\tnop\n\t"
+		"mtc0	$0, $20\n\tnop\n\tnop\n\t"
+		".set pop"
+		: : : "$8", "memory");
+
 	/* The vendor system leaves the watchdog running. */
 	RTL8672_REG(RTL8672_WDTCNR) = RTL8672_WDT_STOP;
 
