@@ -122,6 +122,8 @@
 #define R92E_IMR_BKDOK		0x00000020
 #define R92E_IMR_MGNTDOK	0x00000040
 #define R92E_IMR_HIGHDOK	0x00000080
+#define R92E_IMR_BCNDOK0	0x00010000	/* beacon sent */
+#define R92E_IMR_BCNDMAINT0	0x00100000	/* beacon about to be fetched */
 #define R92E_IMR_C2HCMD		0x00000400
 #define R92E_IMR_PSTIMEOUT	0x20000000
 /* Bits in HIMRE/HISRE. */
@@ -149,6 +151,7 @@ struct r92e_tx_bd {
 #define R92E_TXBD_PSB_S		16
 #define R92E_TXBD_PSB_M		0x7fff0000
 #define R92E_TXBD_PAGE		128
+#define R92E_TXBD_OWN		0x80000000	/* seg 0 word 0, beacon BD */
 
 /* Receive buffer descriptor. */
 struct r92e_rx_bd {
@@ -199,6 +202,7 @@ struct r92e_tx_desc {
 #define R92E_TXDW1_QSEL_MGNT	0x12
 #define R92E_TXDW1_RATEID_M	0x001f0000
 #define R92E_TXDW1_RATEID_S	16
+#define R92E_TXDW1_RATEID_BCN	7
 #define R92E_TXDW1_CIPHER_M	0x00c00000
 #define R92E_TXDW1_CIPHER_S	22
 
@@ -219,6 +223,8 @@ struct r92e_tx_desc {
 
 #define R92E_TXDW7_BUFSIZE_M	0x0000ffff
 #define R92E_TXDW7_BUFSIZE_S	0
+
+#define R92E_TXDW8_HWSEQ_EN	0x00008000
 
 #define R92E_TXDW9_SEQ_M	0x00fff000
 #define R92E_TXDW9_SEQ_S	12

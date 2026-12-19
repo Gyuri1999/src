@@ -30,8 +30,10 @@
  * descriptors with host and hardware ring indices (see if_rtwereg.h)
  * instead of the 8192CE's OWN-bit descriptor rings.
  *
- * Station mode first.  Rates are chosen by the driver (no firmware rate
- * adaptation yet), no hardware crypto, no 802.11n.
+ * Station, monitor and hostap mode.  In hostap mode the chip sends the
+ * beacon from its beacon queue at every TBTT; net80211 does the rest
+ * (association, power-save queues).  Rates are chosen by the driver (no
+ * firmware rate adaptation yet), no hardware crypto, no 802.11n.
  */
 
 #include <sys/cdefs.h>
@@ -106,10 +108,15 @@ extern const uint8_t rtwe_fw_start[], rtwe_fw_end[];
  *	0	Rx BD ring
  *	1024	per Tx queue: RTWE_TX_COUNT BDs (64 bytes), then as many
  *		Tx descriptors (RTWE_TXD_STRIDE apart)
+ *	5120	beacon BD, 5184 its Tx descriptor, 5376 the beacon
  *	8192	Rx buffers, then Tx buffers (RTWE_BUFSZ each)
  */
 #define RTWE_TXQ_SIZE		(RTWE_TX_COUNT * (64 + RTWE_TXD_STRIDE))
 #define RTWE_TXQ_OFF(q)		(1024 + (q) * RTWE_TXQ_SIZE)
+#define RTWE_BCN_BD_OFF		5120
+#define RTWE_BCN_TXD_OFF	5184
+#define RTWE_BCN_BUF_OFF	5376
+#define RTWE_BCN_MAXLEN		(8192 - RTWE_BCN_BUF_OFF)
 #define RTWE_RXBUF_OFF(i)	(8192 + (i) * RTWE_BUFSZ)
 #define RTWE_TXBUF_OFF(q, i)	RTWE_RXBUF_OFF(RTWE_RX_COUNT + \
 				    (q) * RTWE_TX_COUNT + (i))
@@ -197,6 +204,9 @@ struct rtwe_softc {
 	struct rtwe_rx_ring	rx_ring;
 	struct rtwe_tx_ring	tx_ring[RTWE_NTXQ];
 	int			qfullmsk;
+	uint32_t		sc_imr;		/* HIMR value while running */
+	struct mbuf		*sc_bcn;	/* the beacon (AP mode) */
+	struct ieee80211_beacon_offsets sc_bo;
 	int			sc_tx_timer;
 
 	u_int			sc_flags;
@@ -218,6 +228,7 @@ struct rtwe_softc {
 	struct evcnt		sc_ev_rx;
 	struct evcnt		sc_ev_rxerr;
 	struct evcnt		sc_ev_tx;
+	struct evcnt		sc_ev_bcn;
 	int			sc_rxdump;	/* first frames to dump */
 
 	struct bpf_if		*sc_drvbpf;
@@ -513,7 +524,7 @@ rtwe_dma_alloc(struct rtwe_softc *sc)
 
 	CTASSERT(sizeof(struct r92e_tx_bd) == 64);
 	CTASSERT(sizeof(struct r92e_tx_desc) <= RTWE_TXD_STRIDE);
-	CTASSERT(RTWE_TXQ_OFF(RTWE_NTXQ) <= RTWE_RXBUF_OFF(0));
+	CTASSERT(RTWE_TXQ_OFF(RTWE_NTXQ) <= RTWE_BCN_BD_OFF);
 
 	error = bus_dmamem_alloc(sc->sc_dmat, RTWE_DMA_SIZE, PAGE_SIZE, 0,
 	    &sc->sc_dmaseg, 1, &nsegs, BUS_DMA_NOWAIT);
@@ -701,7 +712,7 @@ rtwe_dma_init(struct rtwe_softc *sc)
 	 * used; the other queues get the management ring's address so that
 	 * no queue points at random memory (they are never kicked).
 	 */
-	rtwe_write_4(sc, R92E_BCNQ_DESA, mgq);
+	rtwe_write_4(sc, R92E_BCNQ_DESA, RTWE_PA(sc, RTWE_BCN_BD_OFF));
 	rtwe_write_4(sc, R92E_MGQ_DESA, mgq);
 	rtwe_write_4(sc, R92E_VOQ_DESA, mgq);
 	rtwe_write_4(sc, R92E_VIQ_DESA, mgq);
@@ -1178,6 +1189,111 @@ rtwe_next_scan(void *arg)
 	splx(s);
 }
 
+/*
+ * Beacons (AP mode).  The beacon sits in the beacon queue's single BD,
+ * marked with the OWN bit; the chip fetches it before every TBTT and
+ * raises BCNDMAINT0 first, when the TIM is brought up to date.
+ */
+static void
+rtwe_bcn_load(struct rtwe_softc *sc)
+{
+	struct ieee80211com *ic = &sc->sc_ic;
+	struct r92e_tx_desc *txd = RTWE_VA(sc, RTWE_BCN_TXD_OFF);
+	struct r92e_tx_bd *bd = RTWE_VA(sc, RTWE_BCN_BD_OFF);
+	struct mbuf *m = sc->sc_bcn;
+	int len;
+
+	if (m == NULL)
+		return;
+	(void)ieee80211_beacon_update(ic, ic->ic_bss, &sc->sc_bo, m, 0);
+	len = m->m_pkthdr.len;
+	if (len > RTWE_BCN_MAXLEN)
+		return;
+	m_copydata(m, 0, len, RTWE_VA(sc, RTWE_BCN_BUF_OFF));
+
+	memset(txd, 0, sizeof(*txd));
+	txd->txdw0 = htole32(SM(R92E_TXDW0_PKTLEN, len) |
+	    SM(R92E_TXDW0_OFFSET, sizeof(*txd)) |
+	    R92E_TXDW0_FSG | R92E_TXDW0_LSG | R92E_TXDW0_BMCAST);
+	txd->txdw1 = htole32(SM(R92E_TXDW1_MACID, 0) |
+	    SM(R92E_TXDW1_QSEL, R92E_TXDW1_QSEL_BEACON) |
+	    SM(R92E_TXDW1_RATEID, R92E_TXDW1_RATEID_BCN));
+	txd->txdw3 = htole32(R92E_TXDW3_USERATE | R92E_TXDW3_DISDATAFB);
+	txd->txdw4 = htole32(SM(R92E_TXDW4_DATARATE, 0));	/* 1 Mb/s */
+	txd->txdw7 = htole32(SM(R92E_TXDW7_BUFSIZE, len));
+	txd->txdw8 = htole32(R92E_TXDW8_HWSEQ_EN);
+
+	memset(bd, 0, sizeof(*bd));
+	bd->seg[1].len = htole32(len);
+	bd->seg[1].addr = htole32(RTWE_PA(sc, RTWE_BCN_BUF_OFF));
+	bd->seg[0].addr = htole32(RTWE_PA(sc, RTWE_BCN_TXD_OFF));
+	/* Length and OWN last: the chip may look at the BD any time. */
+	bd->seg[0].len = htole32(sizeof(*txd) |
+	    (howmany(len + sizeof(*txd), 2 * R92E_TXBD_PAGE) <<
+	    R92E_TXBD_PSB_S) | R92E_TXBD_OWN);
+}
+
+static void
+rtwe_bcn_start(struct rtwe_softc *sc)
+{
+	struct ieee80211com *ic = &sc->sc_ic;
+	struct ieee80211_node *ni = ic->ic_bss;
+
+	if (sc->sc_bcn != NULL)
+		m_freem(sc->sc_bcn);
+	sc->sc_bcn = ieee80211_beacon_alloc(ic, ni, &sc->sc_bo);
+	if (sc->sc_bcn == NULL) {
+		aprint_error_dev(sc->sc_dev, "could not allocate beacon\n");
+		return;
+	}
+
+	/* Beacon timing. */
+	rtwe_write_1(sc, R92C_BCN_CTRL, rtwe_read_1(sc, R92C_BCN_CTRL) &
+	    ~R92C_BCN_CTRL_EN_BCN);
+	rtwe_write_2(sc, R92E_ATIMWND, 2);
+	rtwe_write_2(sc, R92C_BCN_INTERVAL, ni->ni_intval);
+	rtwe_write_2(sc, R92C_BCNTCFG, 0x000f);
+	rtwe_write_1(sc, R92C_DRVERLYINT, R92C_DRVERLYINT_INIT_TIME);
+	rtwe_write_1(sc, R92C_BCNDMATIM, R92C_BCNDMATIM_INIT_TIME);
+	rtwe_write_1(sc, R92C_RXTSF_OFFSET_CCK, 0x18);
+	rtwe_write_1(sc, R92C_RXTSF_OFFSET_OFDM, 0x18);
+	rtwe_write_1(sc, 0x606, 0x30);
+
+	/* Let the beacon queue run (vendor "resume Tx beacon"). */
+	rtwe_setbits_1(sc, R92C_FWHW_TXQ_CTRL + 2, 0, 0x40);
+	rtwe_write_1(sc, R92C_TBTT_PROHIBIT + 1, 0xff);
+	rtwe_setbits_1(sc, R92C_TBTT_PROHIBIT + 2, 0, 0x01);
+
+	/* TSF from zero. */
+	rtwe_setbits_4(sc, R92C_TCR, 0x01, 0);
+	rtwe_setbits_4(sc, R92C_TCR, 0, 0x01);
+
+	rtwe_bcn_load(sc);
+	rtwe_setbits_1(sc, R92C_BCN_CTRL, R92C_BCN_CTRL_DIS_TSF_UDT0,
+	    R92C_BCN_CTRL_EN_MBSSID | R92C_BCN_CTRL_EN_BCN);
+
+	sc->sc_imr |= R92E_IMR_BCNDMAINT0 | R92E_IMR_BCNDOK0;
+	rtwe_write_4(sc, R92E_HIMR, sc->sc_imr);
+}
+
+static void
+rtwe_bcn_stop(struct rtwe_softc *sc)
+{
+	struct r92e_tx_bd *bd = RTWE_VA(sc, RTWE_BCN_BD_OFF);
+
+	sc->sc_imr &= ~(R92E_IMR_BCNDMAINT0 | R92E_IMR_BCNDOK0);
+	rtwe_write_4(sc, R92E_HIMR, sc->sc_imr);
+	rtwe_setbits_1(sc, R92C_BCN_CTRL, R92C_BCN_CTRL_EN_BCN, 0);
+	rtwe_setbits_1(sc, R92C_FWHW_TXQ_CTRL + 2, 0x40, 0);
+	rtwe_write_1(sc, R92C_TBTT_PROHIBIT + 1, 0x64);
+	rtwe_setbits_1(sc, R92C_TBTT_PROHIBIT + 2, 0x01, 0);
+	bd->seg[0].len = 0;
+	if (sc->sc_bcn != NULL) {
+		m_freem(sc->sc_bcn);
+		sc->sc_bcn = NULL;
+	}
+}
+
 static int
 rtwe_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
 {
@@ -1190,6 +1306,8 @@ rtwe_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
 	callout_stop(&sc->sc_scan_to);
 
 	if (ostate == IEEE80211_S_RUN && nstate != IEEE80211_S_RUN) {
+		rtwe_bcn_stop(sc);
+		rtwe_write_2(sc, R92C_RXFLTMAP1, 0);
 		rtwe_set_nettype(sc, R92C_CR_NETTYPE_NOLINK);
 		rtwe_write_2(sc, R92C_RXFLTMAP2, 0);
 		rtwe_write_1(sc, R92C_DUAL_TSF_RST, 0x03);
@@ -1250,7 +1368,24 @@ rtwe_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
 			    R92C_RCR_CBSSID_DATA | R92C_RCR_CBSSID_BCN);
 			rtwe_tsf_sync_enable(sc);
 		}
-		break;
+		if (ic->ic_opmode == IEEE80211_M_HOSTAP) {
+			/* Frames from any BSSID; PS-Poll too. */
+			rtwe_setbits_4(sc, R92C_RCR,
+			    R92C_RCR_CBSSID_DATA | R92C_RCR_CBSSID_BCN, 0);
+			rtwe_write_2(sc, R92C_RXFLTMAP1, 0x0400);
+		}
+		splx(s);
+		/* net80211 must be in RUN to build the beacon. */
+		{
+			int error = sc->sc_newstate(ic, nstate, arg);
+
+			if (error == 0 && ic->ic_opmode == IEEE80211_M_HOSTAP) {
+				s = splnet();
+				rtwe_bcn_start(sc);
+				splx(s);
+			}
+			return error;
+		}
 	}
 
 	splx(s);
@@ -1748,7 +1883,7 @@ rtwe_intr(void *arg)
 
 	if (!ISSET(sc->sc_flags, RTWE_FLAG_FW_LOADED))
 		return 0;
-	if ((rtwe_read_4(sc, R92E_HISR) & RTWE_INT_ENABLE) == 0 &&
+	if ((rtwe_read_4(sc, R92E_HISR) & sc->sc_imr) == 0 &&
 	    (rtwe_read_4(sc, R92E_HISRE) & RTWE_INTE_ENABLE) == 0)
 		return 0;
 	rtwe_write_4(sc, R92E_HIMR, 0);
@@ -1766,7 +1901,7 @@ rtwe_poll(void *arg)
 
 	if ((ifp->if_flags & IFF_RUNNING) == 0)
 		return;
-	if ((rtwe_read_4(sc, R92E_HISR) & RTWE_INT_ENABLE) != 0) {
+	if ((rtwe_read_4(sc, R92E_HISR) & sc->sc_imr) != 0) {
 		sc->sc_ev_poll.ev_count++;
 		softint_schedule(sc->sc_soft_ih);
 	}
@@ -1797,13 +1932,17 @@ rtwe_softintr(void *arg)
 		rtwe_tx_done(sc, RTWE_QID_MGNT);
 	if (status & R92E_IMR_BEDOK)
 		rtwe_tx_done(sc, RTWE_QID_BE);
+	if (status & R92E_IMR_BCNDOK0)
+		sc->sc_ev_bcn.ev_count++;
+	if ((status & R92E_IMR_BCNDMAINT0) && sc->sc_bcn != NULL)
+		rtwe_bcn_load(sc);
 	if (sc->qfullmsk == 0 && (ifp->if_flags & IFF_RUNNING)) {
 		ifp->if_flags &= ~IFF_OACTIVE;
 		rtwe_start(ifp);
 	}
 
 	if (ifp->if_flags & IFF_RUNNING) {
-		rtwe_write_4(sc, R92E_HIMR, RTWE_INT_ENABLE);
+		rtwe_write_4(sc, R92E_HIMR, sc->sc_imr);
 		rtwe_write_4(sc, R92E_HIMRE, RTWE_INTE_ENABLE);
 	}
 	splx(s);
@@ -1896,7 +2035,8 @@ rtwe_init(struct ifnet *ifp)
 	rtwe_write_1(sc, R92E_PCIE_CTRL + 1, 0);		/* DMA go */
 	rtwe_write_4(sc, R92E_HISR, 0xffffffff);
 	rtwe_write_4(sc, R92E_HISRE, 0xffffffff);
-	rtwe_write_4(sc, R92E_HIMR, RTWE_INT_ENABLE);
+	sc->sc_imr = RTWE_INT_ENABLE;
+	rtwe_write_4(sc, R92E_HIMR, sc->sc_imr);
 	rtwe_write_4(sc, R92E_HIMRE, RTWE_INTE_ENABLE);
 
 	sc->sc_rxdump = 4;
@@ -2084,6 +2224,7 @@ rtwe_attach(device_t parent, device_t self, void *aux)
 	ic->ic_state = IEEE80211_S_INIT;
 	ic->ic_caps =
 	    IEEE80211_C_MONITOR |
+	    IEEE80211_C_HOSTAP |
 	    IEEE80211_C_SHPREAMBLE |
 	    IEEE80211_C_SHSLOT |
 	    IEEE80211_C_WPA;
@@ -2136,6 +2277,8 @@ rtwe_attach(device_t parent, device_t self, void *aux)
 	    device_xname(self), "rx");
 	evcnt_attach_dynamic(&sc->sc_ev_rxerr, EVCNT_TYPE_MISC, NULL,
 	    device_xname(self), "rx errors");
+	evcnt_attach_dynamic(&sc->sc_ev_bcn, EVCNT_TYPE_MISC, NULL,
+	    device_xname(self), "beacons");
 	evcnt_attach_dynamic(&sc->sc_ev_tx, EVCNT_TYPE_MISC, NULL,
 	    device_xname(self), "tx");
 
