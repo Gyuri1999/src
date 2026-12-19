@@ -14,7 +14,7 @@ options 	NOFPU		# No FPU
 options 	FPEMUL		# emulate FPU insn
 
 options 	HZ=100
-options 	MIPS1_LEXRA_PAGESTART	# re-run a load lost at a page-start TLB miss
+options 	RTL8672_MEMTEST	# diagnostic: test free RAM at boot
 options 	MSGBUFSIZE=16384
 
 # Debugging

@@ -187,6 +187,41 @@ mach_init(u_long arg0, u_long arg1, u_long arg2, u_long arg3)
 	/* There is no way of passing arguments yet. */
 	boothowto = RB_AUTOBOOT;
 
+#ifdef RTL8672_MEMTEST
+	/*
+	 * Diagnostic: test the free RAM (kernel end .. 32 MB) before handing
+	 * it to UVM.  Two passes through KSEG1 (uncached) and one through
+	 * KSEG0: each word gets its own address, then the complement.
+	 */
+	{
+		const paddr_t lo = round_page(MIPS_KSEG0_TO_PHYS(kernend));
+		const paddr_t hi = RTL8672_RAM_SIZE - 64 * 1024; /* msgbuf */
+		u_int bad = 0, pass;
+
+		printf("memtest: %#lx-%#lx\n", (u_long)lo, (u_long)hi);
+		for (pass = 0; pass < 3; pass++) {
+			const uintptr_t seg = pass == 2 ?
+			    MIPS_PHYS_TO_KSEG0(0) : MIPS_PHYS_TO_KSEG1(0);
+			const uint32_t x = (pass & 1) ? 0xffffffffU : 0;
+			paddr_t pa;
+
+			for (pa = lo; pa < hi; pa += 4)
+				*(volatile uint32_t *)(seg + pa) = (uint32_t)pa ^ x;
+			if (pass == 2)
+				mips_dcache_wbinv_all();
+			for (pa = lo; pa < hi; pa += 4) {
+				const uint32_t v =
+				    *(volatile uint32_t *)(seg + pa);
+				if (v != ((uint32_t)pa ^ x) && bad++ < 32)
+					printf("memtest: pass %u pa %#lx read "
+					    "%08x want %08x\n", pass,
+					    (u_long)pa, v, (uint32_t)pa ^ x);
+			}
+		}
+		printf("memtest: %u bad words\n", bad);
+	}
+#endif
+
 	physmem = btoc(RTL8672_RAM_SIZE);
 	mem_clusters[0].start = PAGE_SIZE;
 	mem_clusters[0].size = RTL8672_RAM_SIZE - PAGE_SIZE;

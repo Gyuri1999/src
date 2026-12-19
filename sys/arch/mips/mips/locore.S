@@ -317,11 +317,11 @@ NESTED(cpu_switchto, CALLFRAME_SIZ, ra)
 	beqz	v1, 1f				#   skip call if empty
 	 nop
 	jal	_C_LABEL(ras_lookup)		# ras_lookup(p, pc)
-	 PTR_L	a1, (USPACE - TF_SIZ - CALLFRAME_SIZ + TF_REG_EPC)(s5)
+	 PTR_L	a1, (USPACE - TF_SIZ + TF_REG_EPC)(s5)
 	PTR_ADDU v1, v0, 1
 	beqz	v1, 1f				# branch if v0 + 1 == 0
 	 nop
-	PTR_S	v0, (USPACE - TF_SIZ - CALLFRAME_SIZ + TF_REG_EPC)(s5)
+	PTR_S	v0, (USPACE - TF_SIZ + TF_REG_EPC)(s5)
 1:
 	/* New context is now active */
 	move	v0, s6				# Save return value (old lwp)
