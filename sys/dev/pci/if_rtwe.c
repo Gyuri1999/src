@@ -2170,6 +2170,261 @@ rtwe_busmaster(struct rtwe_softc *sc, bool on)
 }
 
 /*
+ * IQ calibration of both paths (Tx and Rx), as the 8192E vendor and
+ * Linux drivers run it at init: the chip measures its own IQ imbalance
+ * with test tones in loopback; the results go into the OFDM
+ * imbalance registers.
+ */
+struct rtwe_iqk_res {
+	uint16_t	tx_x, tx_y, rx_x, rx_y;
+	bool		tx_ok, rx_ok;
+};
+
+static const uint16_t rtwe_iqk_adda[] = {
+	0x85c, 0xe6c, 0xe70, 0xe74, 0xe78, 0xe7c, 0xe80, 0xe84,
+	0xe88, 0xe8c, 0xed0, 0xed4, 0xed8, 0xedc, 0xee0, 0xeec
+};
+static const uint16_t rtwe_iqk_bb[] = {
+	0xc04, 0xc08, 0x874, 0xb68, 0xb6c, 0x870, 0x860, 0x864, 0x800
+};
+
+#define RTWE_IQK_FIELD(v)	(((v) >> 16) & 0x3ff)
+
+static void
+rtwe_iqk_shot(struct rtwe_softc *sc, uint32_t trigger)
+{
+	rtwe_bb_write(sc, 0xe48, trigger);
+	rtwe_bb_write(sc, 0xe48, 0xf8000000);
+	DELAY(10000);
+}
+
+static void
+rtwe_iqk_tones(struct rtwe_softc *sc, int p, bool rxtone, uint32_t pi_tx,
+    uint32_t pi_rx)
+{
+	/* The tone of the path under test is 0x18..., the others 0x38... */
+	rtwe_bb_write(sc, 0xe30, (p == 0 && !rxtone) ? 0x18008c1c : 0x38008c1c);
+	rtwe_bb_write(sc, 0xe34, (p == 0 && rxtone) ? 0x18008c1c : 0x38008c1c);
+	rtwe_bb_write(sc, 0xe50, (p == 1 && !rxtone) ? 0x18008c1c : 0x38008c1c);
+	rtwe_bb_write(sc, 0xe54, (p == 1 && rxtone) ? 0x18008c1c : 0x38008c1c);
+	rtwe_bb_write(sc, p == 0 ? 0xe38 : 0xe58, pi_tx);
+	rtwe_bb_write(sc, p == 0 ? 0xe3c : 0xe5c, pi_rx);
+}
+
+static void
+rtwe_iqk_rxmode(struct rtwe_softc *sc, int p, uint32_t g2)
+{
+	rtwe_bb_write(sc, 0xe28, 0);
+	rtwe_rf_write(sc, p, 0xef, 0x800a0);
+	rtwe_rf_write(sc, p, 0x30, 0x30000);
+	rtwe_rf_write(sc, p, 0x31, 0x0000f);
+	rtwe_rf_write(sc, p, 0x32, g2);
+	rtwe_rf_write(sc, p, 0xdf, 0x980);	/* PA/PAD by 0x56 */
+	rtwe_rf_write(sc, p, 0x56, 0x51000);
+	rtwe_bb_write(sc, 0xe28, 0x80800000);
+}
+
+static bool
+rtwe_iqk_tx(struct rtwe_softc *sc, int p, struct rtwe_iqk_res *r)
+{
+	uint32_t eac, before, after;
+
+	rtwe_bb_write(sc, 0xe28, 0);
+	rtwe_rf_write(sc, p, 0xdf, 0x180);
+	rtwe_bb_write(sc, 0xe28, 0x80800000);
+	rtwe_iqk_tones(sc, p, false, p == 0 ? 0x82140303 : 0x821403e2,
+	    0x68160000);
+	rtwe_bb_write(sc, 0xe4c, 0x00462911);
+	rtwe_iqk_shot(sc, p == 0 ? 0xf9000000 : 0xfa000000);
+
+	eac = rtwe_bb_read(sc, 0xeac);
+	before = rtwe_bb_read(sc, p == 0 ? 0xe94 : 0xeb4);
+	after = rtwe_bb_read(sc, p == 0 ? 0xe9c : 0xebc);
+	if ((eac & (p == 0 ? (1U << 28) : (1U << 31))) != 0 ||
+	    RTWE_IQK_FIELD(before) == 0x142 || RTWE_IQK_FIELD(after) == 0x42)
+		return false;
+	r->tx_x = RTWE_IQK_FIELD(before);
+	r->tx_y = RTWE_IQK_FIELD(after);
+	return true;
+}
+
+static bool
+rtwe_iqk_rx(struct rtwe_softc *sc, int p, struct rtwe_iqk_res *r)
+{
+	uint32_t eac, before, after;
+
+	/* Tx IQK in the Rx mode table, to get the Tx IMR setting. */
+	rtwe_iqk_rxmode(sc, p, 0xf117b);
+	rtwe_bb_write(sc, 0xe40, 0x01007c00);
+	rtwe_bb_write(sc, 0xe44, 0x01004800);
+	rtwe_iqk_tones(sc, p, false, 0x82160c1f, 0x68160c1f);
+	rtwe_bb_write(sc, 0xe4c, 0x0046a911);
+	rtwe_iqk_shot(sc, 0xfa000000);
+
+	eac = rtwe_bb_read(sc, 0xeac);
+	before = rtwe_bb_read(sc, p == 0 ? 0xe94 : 0xeb4);
+	after = rtwe_bb_read(sc, p == 0 ? 0xe9c : 0xebc);
+	if ((eac & (p == 0 ? (1U << 28) : (1U << 31))) != 0 ||
+	    RTWE_IQK_FIELD(before) == 0x142 || RTWE_IQK_FIELD(after) == 0x42) {
+		rtwe_bb_write(sc, 0xe28, 0);
+		rtwe_rf_write(sc, p, 0xdf, 0x180);
+		return false;
+	}
+	rtwe_bb_write(sc, 0xe40, 0x80007c00 | (before & 0x3ff0000) |
+	    RTWE_IQK_FIELD(after));
+
+	/* Rx IQK. */
+	rtwe_iqk_rxmode(sc, p, 0xf7ffa);
+	rtwe_bb_write(sc, 0xe44, 0x01004800);
+	rtwe_iqk_tones(sc, p, true, 0x82160c1f, 0x28160c1f);
+	rtwe_bb_write(sc, 0xe4c, 0x0046a891);
+	rtwe_iqk_shot(sc, 0xfa000000);
+
+	eac = rtwe_bb_read(sc, 0xeac);
+	before = rtwe_bb_read(sc, p == 0 ? 0xea4 : 0xec4);
+	after = rtwe_bb_read(sc, p == 0 ? 0xeac : 0xecc);
+	rtwe_bb_write(sc, 0xe28, 0);
+	rtwe_rf_write(sc, p, 0xdf, 0x180);
+	if ((eac & (p == 0 ? (1U << 27) : (1U << 30))) != 0 ||
+	    RTWE_IQK_FIELD(before) == 0x132 || RTWE_IQK_FIELD(after) == 0x36)
+		return false;
+	r->rx_x = RTWE_IQK_FIELD(before);
+	r->rx_y = RTWE_IQK_FIELD(after);
+	return true;
+}
+
+static int32_t
+rtwe_sign10(uint32_t v)
+{
+	return (v & 0x200) ? (int32_t)(v | 0xfffffc00) : (int32_t)v;
+}
+
+/* Apply one path's result to the OFDM IQ imbalance registers. */
+static void
+rtwe_iqk_fill(struct rtwe_softc *sc, int p, const struct rtwe_iqk_res *r)
+{
+	const uint32_t txreg = p == 0 ? 0xc80 : 0xc88;
+	const uint32_t afe = p == 0 ? 0xc94 : 0xc9c;
+	const uint32_t rxreg = p == 0 ? 0xc14 : 0xc1c;
+	uint32_t old, reg;
+	int32_t x, y, a, c;
+
+	if (!r->tx_ok)
+		return;
+	old = (rtwe_bb_read(sc, txreg) >> 22) & 0x3ff;
+	x = rtwe_sign10(r->tx_x);
+	y = rtwe_sign10(r->tx_y);
+	a = (x * (int32_t)old) >> 8;
+	c = (y * (int32_t)old) >> 8;
+
+	reg = rtwe_bb_read(sc, txreg);
+	reg = (reg & ~0x003f03ff) | (a & 0x3ff) | ((c & 0x3f) << 16);
+	rtwe_bb_write(sc, txreg, reg);
+	reg = rtwe_bb_read(sc, afe);
+	reg = (reg & ~0xf0000000) | ((uint32_t)((c & 0x3c0) >> 6) << 28);
+	rtwe_bb_write(sc, afe, reg);
+	reg = rtwe_bb_read(sc, 0xc4c);
+	reg &= ~(p == 0 ? 0xa0000000 : 0x0a000000);
+	if (((x * (int32_t)old) >> 7) & 1)
+		reg |= p == 0 ? 0x80000000 : 0x08000000;
+	if (((y * (int32_t)old) >> 7) & 1)
+		reg |= p == 0 ? 0x20000000 : 0x02000000;
+	rtwe_bb_write(sc, 0xc4c, reg);
+
+	if (!r->rx_ok)
+		return;
+	reg = rtwe_bb_read(sc, rxreg);
+	reg = (reg & ~0xffff) | (r->rx_x & 0x3ff) |
+	    ((uint32_t)(r->rx_y & 0x3f) << 10);
+	rtwe_bb_write(sc, rxreg, reg);
+	if (p == 0) {
+		reg = rtwe_bb_read(sc, 0xca0);
+		reg = (reg & ~0xf0000000) |
+		    ((uint32_t)((r->rx_y >> 6) & 0xf) << 28);
+		rtwe_bb_write(sc, 0xca0, reg);
+	}
+}
+
+static void
+rtwe_iqk(struct rtwe_softc *sc)
+{
+	struct rtwe_iqk_res res[2];
+	uint32_t adda[__arraycount(rtwe_iqk_adda)];
+	uint32_t bb[__arraycount(rtwe_iqk_bb)];
+	uint32_t mac040;
+	uint8_t mac522, mac550, mac551, c50, c58;
+	size_t i;
+	int p, t;
+
+	memset(res, 0, sizeof(res));
+	for (i = 0; i < __arraycount(rtwe_iqk_adda); i++)
+		adda[i] = rtwe_bb_read(sc, rtwe_iqk_adda[i]);
+	for (i = 0; i < __arraycount(rtwe_iqk_bb); i++)
+		bb[i] = rtwe_bb_read(sc, rtwe_iqk_bb[i]);
+	mac522 = rtwe_read_1(sc, 0x522);
+	mac550 = rtwe_read_1(sc, 0x550);
+	mac551 = rtwe_read_1(sc, 0x551);
+	mac040 = rtwe_read_4(sc, 0x040);
+	c50 = rtwe_read_1(sc, 0xc50);
+	c58 = rtwe_read_1(sc, 0xc58);
+
+	for (p = 0; p < 2; p++) {
+		if (p == 1) {
+			/* Path A to standby. */
+			rtwe_bb_write(sc, 0xe28, 0);
+			rtwe_rf_write(sc, 0, 0x00, 0x10000);
+			rtwe_bb_write(sc, 0xe28, 0x80800000);
+		}
+		for (i = 0; i < __arraycount(rtwe_iqk_adda); i++)
+			rtwe_bb_write(sc, rtwe_iqk_adda[i], 0x0fc01616);
+		if (p == 0) {
+			rtwe_setbits_4(sc, 0x800, 0x01000000, 0);
+			rtwe_bb_write(sc, 0xc04, 0x03a05600);
+			rtwe_bb_write(sc, 0xc08, 0x000800e4);
+			rtwe_bb_write(sc, 0x874, 0x22208200);
+			rtwe_setbits_4(sc, 0x870, 0, 0x04000400);
+			rtwe_setbits_4(sc, 0x860, 0, 0x00000400);
+			rtwe_setbits_4(sc, 0x864, 0, 0x00000400);
+			rtwe_write_1(sc, 0x522, 0xff);
+		}
+		rtwe_bb_write(sc, 0xe28, 0x80800000);
+		rtwe_bb_write(sc, 0xe40, 0x01007c00);
+		rtwe_bb_write(sc, 0xe44, 0x01004800);
+
+		for (t = 0; t < 2 && !res[p].tx_ok; t++)
+			res[p].tx_ok = rtwe_iqk_tx(sc, p, &res[p]);
+		for (t = 0; t < 2 && !res[p].rx_ok; t++)
+			res[p].rx_ok = rtwe_iqk_rx(sc, p, &res[p]);
+	}
+	rtwe_bb_write(sc, 0xe28, 0);
+
+	/* Restore. */
+	for (i = 0; i < __arraycount(rtwe_iqk_adda); i++)
+		rtwe_bb_write(sc, rtwe_iqk_adda[i], adda[i]);
+	rtwe_write_1(sc, 0x522, mac522);
+	rtwe_write_1(sc, 0x550, mac550);
+	rtwe_write_1(sc, 0x551, mac551);
+	rtwe_write_4(sc, 0x040, mac040);
+	for (i = 0; i < __arraycount(rtwe_iqk_bb); i++)
+		rtwe_bb_write(sc, rtwe_iqk_bb[i], bb[i]);
+	rtwe_write_1(sc, 0xc50, 0x50);
+	rtwe_write_1(sc, 0xc50, c50);
+	rtwe_write_1(sc, 0xc58, 0x50);
+	rtwe_write_1(sc, 0xc58, c58);
+	rtwe_bb_write(sc, 0xe30, 0x01008c00);
+	rtwe_bb_write(sc, 0xe34, 0x01008c00);
+
+	for (p = 0; p < 2; p++)
+		rtwe_iqk_fill(sc, p, &res[p]);
+	printf("%s: iqk A tx %s %03x/%03x rx %s %03x/%03x, "
+	    "B tx %s %03x/%03x rx %s %03x/%03x\n", device_xname(sc->sc_dev),
+	    res[0].tx_ok ? "ok" : "FAIL", res[0].tx_x, res[0].tx_y,
+	    res[0].rx_ok ? "ok" : "FAIL", res[0].rx_x, res[0].rx_y,
+	    res[1].tx_ok ? "ok" : "FAIL", res[1].tx_x, res[1].tx_y,
+	    res[1].rx_ok ? "ok" : "FAIL", res[1].rx_x, res[1].rx_y);
+}
+
+/*
  * Two-path transmission (boards with tx2path set in their calibration):
  * vendor register values, the first part before the calibrations, the
  * second at the very end of the initialisation.
@@ -2280,6 +2535,9 @@ rtwe_init(struct ifnet *ifp)
 
 	if (sc->sc_boardcal != NULL && sc->sc_boardcal->tx2path)
 		rtwe_tx2path_bb(sc);
+	/* "ifconfig rtwe0 link1" skips the IQ calibration (bring-up test). */
+	if ((ifp->if_flags & IFF_LINK1) == 0)
+		rtwe_iqk(sc);
 	rtwe_lc_calib(sc);
 	sc->sc_diag_chan = 0;
 	sc->sc_diag_left = 28;		/* two scan passes */
