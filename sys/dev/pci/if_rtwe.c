@@ -2259,9 +2259,14 @@ rtwe_init(struct ifnet *ifp)
 	rtwe_bb_init(sc);
 	rtwe_rf_init(sc);
 
-	error = rtwe_load_firmware(sc);
-	if (error != 0)
-		goto fail;
+	/* Bring-up test: "ifconfig rtwe0 link0" runs without the firmware. */
+	if (ifp->if_flags & IFF_LINK0) {
+		aprint_normal_dev(sc->sc_dev, "link0: firmware not loaded\n");
+	} else {
+		error = rtwe_load_firmware(sc);
+		if (error != 0)
+			goto fail;
+	}
 	SET(sc->sc_flags, RTWE_FLAG_FW_LOADED);
 	DELAY(2000);
 	rtwe_hw_config(sc);
