@@ -470,6 +470,7 @@ static const struct rtwe_boardcal {
 	uint8_t	diff_ofdm[14];
 	uint8_t	xtal;
 	uint8_t	tx2path;
+	uint8_t	afe_ctrl2;	/* AFE_CTRL2 byte 0, crystal dependent */
 } rtwe_h108n_cal = {
 	.cck = {
 		{ 0x24, 0x24, 0x24, 0x26, 0x26, 0x26, 0x26,
@@ -489,6 +490,7 @@ static const struct rtwe_boardcal {
 		       0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0 },
 	.xtal = 0x22,
 	.tx2path = 1,
+	.afe_ctrl2 = 0x05,	/* the board's own value; 0x83 leaves Rx deaf */
 };
 
 static int8_t
@@ -2356,11 +2358,14 @@ rtwe_iqk(struct rtwe_softc *sc)
 	uint32_t adda[__arraycount(rtwe_iqk_adda)];
 	uint32_t bb[__arraycount(rtwe_iqk_bb)];
 	uint32_t mac040;
+	uint32_t rf00[2];
 	uint8_t mac522, mac550, mac551, c50, c58;
 	size_t i;
 	int p, t;
 
 	memset(res, 0, sizeof(res));
+	for (p = 0; p < 2; p++)
+		rf00[p] = rtwe_rf_read(sc, p, 0x00);
 	for (i = 0; i < __arraycount(rtwe_iqk_adda); i++)
 		adda[i] = rtwe_bb_read(sc, rtwe_iqk_adda[i]);
 	for (i = 0; i < __arraycount(rtwe_iqk_bb); i++)
@@ -2417,6 +2422,9 @@ rtwe_iqk(struct rtwe_softc *sc)
 	rtwe_write_1(sc, 0xc58, c58);
 	rtwe_bb_write(sc, 0xe30, 0x01008c00);
 	rtwe_bb_write(sc, 0xe34, 0x01008c00);
+	/* Path A was put in standby for path B's run: back to Rx. */
+	for (p = 0; p < 2; p++)
+		rtwe_rf_write(sc, p, 0x00, rf00[p]);
 
 	for (p = 0; p < 2; p++)
 		rtwe_iqk_fill(sc, p, &res[p]);
@@ -2506,7 +2514,14 @@ rtwe_init(struct ifnet *ifp)
 	rtwe_write_1(sc, 0x577, 0x03);
 	rtwe_write_1(sc, R92E_AFE_CTRL4, 0x2a);
 	rtwe_write_1(sc, R92E_AFE_CTRL4 + 1, 0x00);
-	rtwe_write_1(sc, R92E_AFE_CTRL2, 0x83);
+	/*
+	 * AFE clock setting: 0x83 is the reference design's 40 MHz value;
+	 * boards with their own calibration carry their own (the H108N
+	 * receives nothing with 0x83).  The RF tables and the LC
+	 * calibration that follow must come after this write.
+	 */
+	rtwe_write_1(sc, R92E_AFE_CTRL2, sc->sc_boardcal != NULL ?
+	    sc->sc_boardcal->afe_ctrl2 : 0x83);
 	rtwe_write_2(sc, R92E_PCIE_CTRL, 0x8000);
 
 	/*
