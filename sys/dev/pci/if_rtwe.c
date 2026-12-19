@@ -959,9 +959,11 @@ rtwe_bb_init(struct rtwe_softc *sc)
 		rtwe_bb_write(sc, R92C_OFDM0_AGCRSSITABLE, prog->agcvals[i]);
 		DELAY(1);
 	}
-	rtwe_bb_write(sc, R92C_OFDM0_AGCCORE1(0), 0x69553422);
+	/* Initial gain toggle, with the 8192E's own 0xc50 layout. */
+	reg = rtwe_bb_read(sc, R92C_OFDM0_AGCCORE1(0));
+	rtwe_bb_write(sc, R92C_OFDM0_AGCCORE1(0), (reg & ~0x7f) | 0x22);
 	DELAY(1);
-	rtwe_bb_write(sc, R92C_OFDM0_AGCCORE1(0), 0x69553420);
+	rtwe_bb_write(sc, R92C_OFDM0_AGCCORE1(0), (reg & ~0x7f) | 0x20);
 	DELAY(1);
 
 	/*
