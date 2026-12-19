@@ -43,3 +43,4 @@ flash*		at flashbus?		# /dev/flash0..4 read only, flash5 scratch
 
 pseudo-device	loop		# network loopback
 pseudo-device	pty		# pseudo-terminals
+pseudo-device	bridge		# Wi-Fi access point bridged to the LAN
