@@ -196,6 +196,44 @@ trap(uint32_t status, uint32_t cause, vaddr_t vaddr, vaddr_t pc,
 		type |= T_USER;
 	}
 
+#ifdef MIPS_FAULT_EPC_CHECK
+	/*
+	 * Diagnostic: for a data TLB fault from user mode, the instruction
+	 * at EPC (EPC+4 with Cause.BD) must be a load or store whose
+	 * address is the fault address.  If the core reported the next
+	 * instruction instead, the return would skip the access.
+	 */
+	{
+		static u_int fec_n, fec_bad;
+		const int t = type & ~T_USER;
+
+		if ((type & T_USER) && (t == T_TLB_LD_MISS ||
+		    t == T_TLB_ST_MISS || t == T_TLB_MOD) &&
+		    trunc_page(vaddr) != trunc_page(pc)) {
+			const vaddr_t ipc = pc + ((cause & MIPS_CR_BR_DELAY) ? 4 : 0);
+			uint32_t w;
+
+			fec_n++;
+			if (ufetch_32((const uint32_t *)ipc, &w) == 0) {
+				const u_int op = w >> 26, base = (w >> 21) & 31;
+				const vaddr_t ea = (base ? (vaddr_t)tf->tf_regs[base] : 0)
+				    + (int16_t)(w & 0xffff);
+				const bool ls = (op >= 0x20 && op <= 0x2e);
+
+				if ((!ls || trunc_page(ea) != trunc_page(vaddr)) &&
+				    fec_bad++ < 16)
+					printf("faultcheck: type %d pc %#lx cause %08x "
+					    "insn %08x ea %#lx badvaddr %#lx (%u/%u)\n",
+					    t, (u_long)pc, cause, w, (u_long)ea,
+					    (u_long)vaddr, fec_bad, fec_n);
+			}
+			if ((fec_n & 0xfff) == 1)
+				printf("faultcheck: %u data faults, %u odd\n",
+				    fec_n, fec_bad);
+		}
+	}
+#endif
+
 #ifdef KDTRACE_HOOKS
 	/*
 	 * A trap can occur while DTrace executes a probe. Before
