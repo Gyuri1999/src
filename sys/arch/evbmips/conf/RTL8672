@@ -14,7 +14,7 @@ options 	NOFPU		# No FPU
 options 	FPEMUL		# emulate FPU insn
 
 options 	HZ=100
-options 	MIPS_FAULT_EPC_CHECK	# diagnostic: EPC of user data faults
+options 	MIPS1_LEXRA_PAGESTART	# re-run a load lost at a page-start TLB miss
 options 	MSGBUFSIZE=16384
 
 # Debugging

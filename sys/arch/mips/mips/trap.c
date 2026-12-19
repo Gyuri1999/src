@@ -196,6 +196,43 @@ trap(uint32_t status, uint32_t cause, vaddr_t vaddr, vaddr_t pc,
 		type |= T_USER;
 	}
 
+#ifdef MIPS1_LEXRA_PAGESTART
+	/*
+	 * Lexra RLX5281: when the sequential fetch of the first word of a
+	 * page misses in the TLB, the result of a load in the last word of
+	 * the previous page can be lost (the register keeps its old value).
+	 * User programs then crashed deterministically wherever such a load
+	 * sat at a page end on a path that runs before the page is mapped.
+	 * Re-run that load: back EPC up by one instruction when it is a
+	 * load that reached here sequentially (no branch before it) and
+	 * does not overwrite its own base register.
+	 */
+	if ((type & T_USER) && (type & ~T_USER) == T_TLB_LD_MISS &&
+	    vaddr == pc && (pc & PAGE_MASK) == 0 &&
+	    (cause & MIPS_CR_BR_DELAY) == 0) {
+		static u_int ps_n, ps_rerun;
+		uint32_t prev, prev2;
+
+		ps_n++;
+		if (ufetch_32((const uint32_t *)(pc - 4), &prev) == 0 &&
+		    ufetch_32((const uint32_t *)(pc - 8), &prev2) == 0) {
+			const u_int op = prev >> 26, op2 = prev2 >> 26;
+			const u_int base = (prev >> 21) & 31, rt = (prev >> 16) & 31;
+			const bool load = op == 0x20 || op == 0x21 || op == 0x23 ||
+			    op == 0x24 || op == 0x25;
+			const bool br2 = (op2 == 0 && ((prev2 & 0x3f) == 8 ||
+			    (prev2 & 0x3f) == 9)) || (op2 >= 1 && op2 <= 7);
+
+			if (load && !br2 && rt != 0 && rt != base) {
+				tf->tf_regs[_R_PC] = pc - 4;
+				if (ps_rerun++ < 16)
+					printf("pagestart: re-ran load %08x at %#lx "
+					    "(%u of %u page-start misses)\n", prev,
+					    (u_long)(pc - 4), ps_rerun, ps_n);
+			}
+		}
+	}
+#endif
 #ifdef MIPS_FAULT_EPC_CHECK
 	/*
 	 * Diagnostic: for a data TLB fault from user mode, the instruction

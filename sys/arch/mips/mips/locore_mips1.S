@@ -117,12 +117,21 @@ VECTOR(MIPSX(utlb_miss), unknown)
 1:
 	_MFC0	k1, MIPS_COP_0_EXC_PC		#16: get return address
 	nop					#17: load delay
-	j	k1				#18: return from
-	 rfe					#19:    exception
+#ifdef MIPS1_LEXRA_PAGESTART
+	/*
+	 * Lexra: a miss on the first word of a page goes through trap(),
+	 * which may have to re-run the load just before it (see trap.c).
+	 */
+	andi	k0, k1, 0xfff			#18: page offset
+	beqz	k0, MIPSX(invalidpte)		#19
+	 nop					#1a
+#endif
+	j	k1				#1b: return from
+	 rfe					#1c:    exception
 MIPSX(nopagetable):
 MIPSX(invalidpte):
-	j	MIPSX(slowfault)		#1a: handle the rest
-	 nop					#1b: branch delay
+	j	MIPSX(slowfault)		#1d: handle the rest
+	 nop					#1e: branch delay
 	.set	at
 VECTOR_END(MIPSX(utlb_miss))
 
