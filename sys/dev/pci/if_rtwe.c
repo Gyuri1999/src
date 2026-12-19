@@ -51,6 +51,7 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <sys/device.h>
 #include <sys/endian.h>
 #include <sys/evcnt.h>
+#include <sys/sysctl.h>
 
 #include <sys/bus.h>
 #include <sys/intr.h>
@@ -205,6 +206,9 @@ struct rtwe_softc {
 	struct rtwe_tx_ring	tx_ring[RTWE_NTXQ];
 	int			qfullmsk;
 	uint32_t		sc_imr;		/* HIMR value while running */
+	struct sysctllog	*sc_sysctllog;
+	int			sc_dbg_addr;	/* hw.rtweN.addr */
+	int			sc_dbg_rfsel;	/* hw.rtweN.rfsel: path << 8 | reg */
 	int			sc_diag_left;	/* channels to report */
 	u_int			sc_diag_chan;
 	struct mbuf		*sc_bcn;	/* the beacon (AP mode) */
@@ -2645,6 +2649,80 @@ rtwe_match(device_t parent, cfdata_t match, void *aux)
 	    PCI_PRODUCT(pa->pa_id) == PCI_PRODUCT_REALTEK_RTL8192EE;
 }
 
+/*
+ * Register access for bring-up through sysctl, so that register sets
+ * can be written from a shell script while the interface is up:
+ *	sysctl -w hw.rtwe0.addr=0x800 hw.rtwe0.val=0x83040000
+ *	sysctl -w hw.rtwe0.rfsel=0x11a hw.rtwe0.rfval=0x48000   (path B, 0x1a)
+ * Reading .val or .rfval reads the selected register.
+ */
+static int
+rtwe_sysctl_val(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct rtwe_softc *sc = node.sysctl_data;
+	int v, error;
+
+	if (!ISSET(sc->sc_flags, RTWE_FLAG_FW_LOADED))
+		return ENXIO;
+	if (sc->sc_dbg_addr < 0 || sc->sc_dbg_addr > 0xffc ||
+	    (sc->sc_dbg_addr & 3) != 0)
+		return EINVAL;
+	v = (int)rtwe_read_4(sc, sc->sc_dbg_addr);
+	node.sysctl_data = &v;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error != 0 || newp == NULL)
+		return error;
+	rtwe_write_4(sc, sc->sc_dbg_addr, (uint32_t)v);
+	return 0;
+}
+
+static int
+rtwe_sysctl_rfval(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct rtwe_softc *sc = node.sysctl_data;
+	int v, error, path, reg;
+
+	if (!ISSET(sc->sc_flags, RTWE_FLAG_FW_LOADED))
+		return ENXIO;
+	path = (sc->sc_dbg_rfsel >> 8) & 0xff;
+	reg = sc->sc_dbg_rfsel & 0xff;
+	if (path >= sc->nrxchains)
+		return EINVAL;
+	v = (int)rtwe_rf_read(sc, path, reg);
+	node.sysctl_data = &v;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error != 0 || newp == NULL)
+		return error;
+	rtwe_rf_write(sc, path, reg, (uint32_t)v & 0xfffff);
+	return 0;
+}
+
+static void
+rtwe_sysctl_attach(struct rtwe_softc *sc)
+{
+	const struct sysctlnode *rnode;
+
+	if (sysctl_createv(&sc->sc_sysctllog, 0, NULL, &rnode, 0,
+	    CTLTYPE_NODE, device_xname(sc->sc_dev),
+	    SYSCTL_DESCR("rtwe register access"), NULL, 0, NULL, 0,
+	    CTL_HW, CTL_CREATE, CTL_EOL) != 0)
+		return;
+	sysctl_createv(&sc->sc_sysctllog, 0, &rnode, NULL, CTLFLAG_READWRITE,
+	    CTLTYPE_INT, "addr", SYSCTL_DESCR("register address"), NULL, 0,
+	    &sc->sc_dbg_addr, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &rnode, NULL, CTLFLAG_READWRITE,
+	    CTLTYPE_INT, "val", SYSCTL_DESCR("register value"),
+	    rtwe_sysctl_val, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &rnode, NULL, CTLFLAG_READWRITE,
+	    CTLTYPE_INT, "rfsel", SYSCTL_DESCR("RF path << 8 | register"),
+	    NULL, 0, &sc->sc_dbg_rfsel, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &rnode, NULL, CTLFLAG_READWRITE,
+	    CTLTYPE_INT, "rfval", SYSCTL_DESCR("RF register value"),
+	    rtwe_sysctl_rfval, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+}
+
 static void
 rtwe_attach(device_t parent, device_t self, void *aux)
 {
@@ -2811,5 +2889,6 @@ rtwe_attach(device_t parent, device_t self, void *aux)
 	    device_xname(self), "tx");
 
 	ieee80211_announce(ic);
+	rtwe_sysctl_attach(sc);
 	SET(sc->sc_flags, RTWE_FLAG_ATTACHED);
 }
