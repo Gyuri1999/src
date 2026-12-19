@@ -63,43 +63,24 @@ lexra_cctl_pulse(uint32_t bit)
 }
 
 /*
- * Write the D-cache back, then invalidate it, as two operations.  The
- * combined write-back-and-invalidate (bit 9) loses dirty lines on this
- * core: with it, user processes read stale stack values right after the
- * kernel flushed the cache (a return address from an earlier call, a
- * spilled register); with write-back (bit 8) alone they did not.
+ * Never invalidate the D-cache.  On the device every form of D-cache
+ * invalidation lost dirty data: the combined write-back-and-invalidate
+ * (bit 9), and write-back (bit 8) followed at once by invalidate (bit 0),
+ * whose write-back evidently has not finished when the invalidate
+ * starts.  User processes then read stale stack values (a return
+ * address from an earlier call) right after the kernel flushed.  With
+ * write-back alone there were no such crashes.
+ *
+ * Nothing here needs the invalidate: the drivers that do DMA use
+ * uncached (KSEG1) buffers.  A driver that lets a device write into
+ * cached memory must not rely on bus_dmamap_sync() to drop stale lines
+ * on this core.
  */
 static void
 lexra_dcache_wbinv(void)
 {
-	const uint32_t sr = mips_cp0_status_read();
-	uint32_t cctl;
 
-	mips_cp0_status_write(sr & ~MIPS_SR_INT_IE);
-	cctl = lexra_cctl_read() & ~(LEXRA_CCTL_DWB | LEXRA_CCTL_DINVAL);
-	/*
-	 * Both operations back to back, with no store in between: a line
-	 * dirtied after the write-back would be dropped by the invalidate.
-	 */
-	__asm volatile(
-		".set push\n\t.set noreorder\n\t"
-		"mtc0	%0, $20\n\t"		/* DWB = 0 */
-		"nop\n\tnop\n\t"
-		"mtc0	%1, $20\n\t"		/* DWB 0->1: write back */
-		"nop\n\tnop\n\t"
-		"mtc0	%0, $20\n\t"		/* DINVAL = 0 */
-		"nop\n\tnop\n\t"
-		"mtc0	%2, $20\n\t"		/* DINVAL 0->1: invalidate */
-		"nop\n\tnop\n\t"
-		"mtc0	%0, $20\n\t"
-		"nop\n\tnop\n\t"
-		".set pop"
-		: : "r"(cctl), "r"(cctl | LEXRA_CCTL_DWB),
-		    "r"(cctl | LEXRA_CCTL_DINVAL)
-		: "memory");
-	(void)*(volatile uint32_t *)MIPS_PHYS_TO_KSEG1(0);
-	(void)*(volatile uint32_t *)MIPS_PHYS_TO_KSEG1(0);
-	mips_cp0_status_write(sr);
+	lexra_cctl_pulse(LEXRA_CCTL_DWB);
 }
 
 void
