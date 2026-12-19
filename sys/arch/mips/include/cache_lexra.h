@@ -18,6 +18,15 @@
 #define	LEXRA_CCTL_DWBINVAL	0x00000200	/* write back + invalidate D */
 
 #ifdef _KERNEL
+/*
+ * Set when the D-cache may hold the same physical line under two virtual
+ * indexes (8 KB direct-mapped, 4 KB pages).  The MIPS-I pmap has no alias
+ * handling, so the pmap writes the whole D-cache back at the points where
+ * the kernel and a user mapping can see one page through different
+ * indexes.
+ */
+extern bool lexra_dcache_alias;
+
 void	lexra_icache_sync_all(void);
 void	lexra_icache_sync_range(register_t, vsize_t);
 void	lexra_pdcache_wbinv_all(void);

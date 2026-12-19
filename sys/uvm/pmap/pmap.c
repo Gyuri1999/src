@@ -2199,6 +2199,14 @@ again:
 		if (!PMAP_PAGE_COLOROK_P(va, pv->pv_va)) {
 			pmap_md_vca_clean(mdpg, PMAP_WBINV);
 		}
+#ifdef PMAP_VCA_CLEAN_EVERY_MAPPING
+		/*
+		 * The kernel may have written the page through another
+		 * virtual index (pager or ubc window); see cache_lexra.h.
+		 */
+		else if (PMAP_VCA_CLEAN_EVERY_MAPPING)
+			pmap_md_vca_clean(mdpg, PMAP_WBINV);
+#endif
 #endif
 		pv->pv_pmap = pmap;
 		pv->pv_va = va | flags;

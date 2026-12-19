@@ -136,6 +136,7 @@ __KERNEL_RCSID(0, "$NetBSD: pmap_machdep.c,v 1.40.2.1 2026/10/02 11:41:40 martin
 #include <uvm/uvm_physseg.h>
 
 #include <mips/cache.h>
+#include <mips/cache_lexra.h>
 #include <mips/cpuregs.h>
 #include <mips/locore.h>
 #include <mips/pte.h>
@@ -632,7 +633,11 @@ pmap_zero_page(paddr_t dst_pa)
 	const register_t dst_va = pmap_md_map_ephemeral_page(dst_mdpg, false,
 	    VM_PROT_READ|VM_PROT_WRITE, &dst_pte);
 
+	if (lexra_dcache_alias)
+		lexra_pdcache_wbinv_all();
 	mips_pagezero(dst_va);
+	if (lexra_dcache_alias)
+		lexra_pdcache_wbinv_all();
 
 	pmap_md_unmap_ephemeral_page(dst_mdpg, false, dst_va, dst_pte);
 
@@ -666,7 +671,11 @@ pmap_copy_page(paddr_t src_pa, paddr_t dst_pa)
 	const register_t dst_va = pmap_md_map_ephemeral_page(dst_mdpg, false,
 	    VM_PROT_READ|VM_PROT_WRITE, &dst_pte);
 
+	if (lexra_dcache_alias)
+		lexra_pdcache_wbinv_all();
 	mips_pagecopy(dst_va, src_va);
+	if (lexra_dcache_alias)
+		lexra_pdcache_wbinv_all();
 
 	pmap_md_unmap_ephemeral_page(dst_mdpg, false, dst_va, dst_pte);
 	pmap_md_unmap_ephemeral_page(src_mdpg, false, src_va, src_pte);
@@ -942,6 +951,10 @@ bool
 pmap_md_vca_add(struct vm_page_md *mdpg, vaddr_t va, pt_entry_t *ptep)
 {
 	UVMHIST_FUNC(__func__); UVMHIST_CALLED(pmaphist);
+	if (lexra_dcache_alias) {
+		lexra_pdcache_wbinv_all();
+		return false;
+	}
 	if (!MIPS_HAS_R4K_MMU || !MIPS_CACHE_VIRTUAL_ALIAS)
 		return false;
 
@@ -1024,6 +1037,10 @@ void
 pmap_md_vca_clean(struct vm_page_md *mdpg, int op)
 {
 	UVMHIST_FUNC(__func__); UVMHIST_CALLED(pmaphist);
+	if (lexra_dcache_alias) {
+		lexra_pdcache_wbinv_all();
+		return;
+	}
 	if (!MIPS_HAS_R4K_MMU || !MIPS_CACHE_VIRTUAL_ALIAS)
 		return;
 
@@ -1045,6 +1062,11 @@ pmap_md_vca_clean(struct vm_page_md *mdpg, int op)
 void
 pmap_md_vca_remove(struct vm_page *pg, vaddr_t va, bool dirty, bool last)
 {
+	if (lexra_dcache_alias) {
+		/* user stores may sit in the cache under the user index */
+		lexra_pdcache_wbinv_all();
+		return;
+	}
 #if !defined(PMAP_NO_PV_UNCACHED)
 	struct vm_page_md * const mdpg = VM_PAGE_TO_MD(pg);
 	if (!MIPS_HAS_R4K_MMU
