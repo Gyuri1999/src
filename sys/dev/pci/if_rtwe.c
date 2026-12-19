@@ -1207,6 +1207,27 @@ rtwe_diag_dump(struct rtwe_softc *sc)
 	printf("\n");
 }
 
+/* Full register dump for comparison with the vendor driver ("ifconfig rtwe0 debug"). */
+static void
+rtwe_diag_full(struct rtwe_softc *sc)
+{
+	u_int r;
+	int c;
+
+	for (r = 0; r < 0xf00; r += 4) {
+		if (r % 32 == 0)
+			printf("\nrtwe %03x:", r);
+		printf(" %08x", rtwe_read_4(sc, r));
+	}
+	for (c = 0; c < sc->nrxchains; c++)
+		for (r = 0; r < 0x100; r++) {
+			if (r % 8 == 0)
+				printf("\nrtwe rf%c %02x:", 'a' + c, r);
+			printf(" %05x", rtwe_rf_read(sc, c, r));
+		}
+	printf("\n");
+}
+
 static void
 rtwe_set_chan(struct rtwe_softc *sc, struct ieee80211_channel *c)
 {
@@ -2137,6 +2158,8 @@ rtwe_init(struct ifnet *ifp)
 	sc->sc_diag_left = 28;		/* two scan passes */
 	rtwe_set_chan(sc, ic->ic_curchan);
 	rtwe_diag_dump(sc);
+	if (ifp->if_flags & IFF_DEBUG)
+		rtwe_diag_full(sc);
 
 	/* Let Tx through, clear and enable interrupts. */
 	rtwe_write_1(sc, R92C_TXPAUSE, 0);
