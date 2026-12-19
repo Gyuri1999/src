@@ -206,12 +206,12 @@ mach_init(u_long arg0, u_long arg1, u_long arg2, u_long arg3)
 			paddr_t pa;
 
 			for (pa = lo; pa < hi; pa += 4)
-				*(volatile uint32_t *)(seg + pa) = (uint32_t)pa ^ x;
+				*(volatile uint32_t *)(uintptr_t)(seg + pa) = (uint32_t)pa ^ x;
 			if (pass == 2)
 				mips_dcache_wbinv_all();
 			for (pa = lo; pa < hi; pa += 4) {
 				const uint32_t v =
-				    *(volatile uint32_t *)(seg + pa);
+				    *(volatile uint32_t *)(uintptr_t)(seg + pa);
 				if (v != ((uint32_t)pa ^ x) && bad++ < 32)
 					printf("memtest: pass %u pa %#lx read "
 					    "%08x want %08x\n", pass,
