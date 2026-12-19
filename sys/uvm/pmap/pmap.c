@@ -2199,6 +2199,9 @@ again:
 		if (!PMAP_PAGE_COLOROK_P(va, pv->pv_va)) {
 			pmap_md_vca_clean(mdpg, PMAP_WBINV);
 		}
+#ifdef MIPS1_USER_UNCACHED
+		mips_dcache_wbinv_all();	/* kernel wrote it cached */
+#endif
 #endif
 		pv->pv_pmap = pmap;
 		pv->pv_va = va | flags;
@@ -2207,6 +2210,9 @@ again:
 		if (pmap_md_vca_add(mdpg, va, nptep)) {
 			goto again;
 		}
+#endif
+#ifdef MIPS1_USER_UNCACHED
+		mips_dcache_wbinv_all();
 #endif
 
 		/*

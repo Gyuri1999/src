@@ -14,7 +14,7 @@ options 	NOFPU		# No FPU
 options 	FPEMUL		# emulate FPU insn
 
 options 	HZ=100
-options 	RTL8672_MEMTEST	# diagnostic: test free RAM at boot
+options 	MIPS1_USER_UNCACHED	# experiment: user pages uncached
 options 	MSGBUFSIZE=16384
 
 # Debugging

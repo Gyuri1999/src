@@ -633,6 +633,9 @@ pmap_zero_page(paddr_t dst_pa)
 	    VM_PROT_READ|VM_PROT_WRITE, &dst_pte);
 
 	mips_pagezero(dst_va);
+#ifdef MIPS1_USER_UNCACHED
+	mips_dcache_wbinv_all();
+#endif
 
 	pmap_md_unmap_ephemeral_page(dst_mdpg, false, dst_va, dst_pte);
 
@@ -666,7 +669,13 @@ pmap_copy_page(paddr_t src_pa, paddr_t dst_pa)
 	const register_t dst_va = pmap_md_map_ephemeral_page(dst_mdpg, false,
 	    VM_PROT_READ|VM_PROT_WRITE, &dst_pte);
 
+#ifdef MIPS1_USER_UNCACHED
+	mips_dcache_wbinv_all();
+#endif
 	mips_pagecopy(dst_va, src_va);
+#ifdef MIPS1_USER_UNCACHED
+	mips_dcache_wbinv_all();
+#endif
 
 	pmap_md_unmap_ephemeral_page(dst_mdpg, false, dst_va, dst_pte);
 	pmap_md_unmap_ephemeral_page(src_mdpg, false, src_va, src_pte);

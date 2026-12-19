@@ -462,6 +462,11 @@ pte_make_enter(paddr_t pa, const struct vm_page_md *mdpg, vm_prot_t prot,
 		pte |= mips1_paddr_to_tlbpfn(pa)
 		    | MIPS1_PG_V
 		    | (is_kernel_pmap_p ? MIPS1_PG_G : 0);
+#ifdef MIPS1_USER_UNCACHED
+		/* experiment: user mappings bypass the D-cache */
+		if (!is_kernel_pmap_p)
+			pte |= MIPS1_PG_N;
+#endif
 	}
 
 	return pte;
