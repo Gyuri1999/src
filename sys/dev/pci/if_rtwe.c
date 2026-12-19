@@ -775,7 +775,7 @@ rtwe_load_firmware(struct rtwe_softc *sc)
 	sig = le16dec(fw);
 	if ((sig >> 4) == 0x92e) {
 		aprint_verbose_dev(sc->sc_dev,
-		    "firmware %u.%u, %02u-%02u %02u:%02u\n",
+		    "firmware %u.%u, %02x-%02x %02x:%02x\n",
 		    le16dec(fw + 4), fw[6], fw[8], fw[9], fw[10], fw[11]);
 		fw += 32;
 		len -= 32;
@@ -2175,6 +2175,15 @@ rtwe_attach(device_t parent, device_t self, void *aux)
 	aprint_normal_dev(self, "SYS_CFG 0x%08x (0x%04x, 0x%02x)%s\n",
 	    v4, v2, v1, (v4 >> 16 == v2 && v4 >> 24 == v1) ? "" :
 	    " -- byte lanes disagree!");
+	if (v4 == 0 || v4 == 0xffffffff) {
+		/*
+		 * The chip does not answer.  Do not go on: every
+		 * read-modify-write would clear its power and PCIe enables
+		 * and take the link down.
+		 */
+		aprint_error_dev(self, "chip registers unreadable\n");
+		return;
+	}
 
 	/* Disable ASPM. */
 	{

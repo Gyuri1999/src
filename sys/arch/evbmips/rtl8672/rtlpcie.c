@@ -392,12 +392,15 @@ rtlpcie_attach(device_t parent, device_t self, void *aux)
 	R(PCIE_EP_CFG + 0x18) = PCIE_EP_MEM | 4;	/* BAR2: 64-bit mem */
 	R(PCIE_EP_CFG + 0x1c) = 0;			/* ... upper half */
 	/*
-	 * Memory and I/O decoding only.  The stock kernel also enables bus
-	 * mastering (0x7); that waits for a Wi-Fi driver that sets up the
-	 * chip's DMA, so the card cannot write to memory before then.
+	 * Device: memory and I/O decoding only; its driver turns bus
+	 * mastering on once the chip's DMA rings are set up.
+	 * Root port: bus mastering too, as the stock kernel does.  This
+	 * DesignWare core returns 0 for every read of the device windows
+	 * while the root port's bus master bit is off (writes still go
+	 * through), seen on the H108N with the RTL8192EE.
 	 */
 	R(PCIE_EP_CFG + 0x04) = 0x00180003;		/* command */
-	R(PCIE_RC_CFG + 0x04) = 0x00100003;
+	R(PCIE_RC_CFG + 0x04) = 0x00100007;
 
 	for (i = 0; i < 100; i++) {
 		link = R(PCIE_LINK);
