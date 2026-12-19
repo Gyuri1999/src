@@ -27,9 +27,6 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <sys/queue.h>
 
 #include <mips/locore.h>
-#include <mips/regnum.h>
-#include <mips/frame.h>
-#include <sys/lwp.h>
 #include <mips/cpuregs.h>
 
 #include <evbmips/rtl8672/rtl8672reg.h>
@@ -128,62 +125,11 @@ evbmips_intr_init(void)
 	rtl8672_delay_calibrate();
 }
 
-/*
- * Diagnostic: does the core report interrupts taken in a branch delay
- * slot the MIPS-I way (EPC = the branch, Cause.BD set)?  If it reported
- * the delay slot itself with BD clear, the return from the interrupt
- * would skip the branch.  Check every interrupt from user mode against
- * the instruction before EPC; count and log the first few oddities.
- */
-static u_int rtl8672_bd_seen, rtl8672_bd_bad, rtl8672_bd_slot;
-
-static bool
-rtl8672_is_branch(uint32_t insn)
-{
-	const u_int op = insn >> 26;
-
-	if (op == 0)
-		return (insn & 0x3f) == 8 || (insn & 0x3f) == 9; /* jr, jalr */
-	return op == 1 || (op >= 2 && op <= 7);		/* regimm, j, jal, b* */
-}
-
-static void
-rtl8672_bd_check(struct clockframe *cf)
-{
-	struct trapframe * const tf = curlwp->l_md.md_utf;
-	const vaddr_t pc = cf->pc;
-	const uint32_t cause = (uint32_t)tf->tf_regs[_R_CAUSE];
-	uint32_t at, before;
-
-	if ((pc & PAGE_MASK) < 4 || (pc & 3) != 0)
-		return;
-	if (ufetch_32((const uint32_t *)pc, &at) != 0 ||
-	    ufetch_32((const uint32_t *)(pc - 4), &before) != 0)
-		return;
-	if (cause & MIPS_CR_BR_DELAY) {
-		rtl8672_bd_seen++;
-		if (!rtl8672_is_branch(at) && rtl8672_bd_bad++ < 8)
-			printf("bdcheck: BD set but no branch at epc %#lx "
-			    "(%08x) cause %08x\n", (u_long)pc, at, cause);
-	} else if (rtl8672_is_branch(before)) {
-		if (rtl8672_bd_slot++ < 8)
-			printf("bdcheck: epc %#lx is the delay slot of %08x "
-			    "with BD clear (cause %08x, insn %08x)\n",
-			    (u_long)pc, before, cause, at);
-	}
-	if (((rtl8672_bd_seen + rtl8672_bd_slot) & 0x3ff) == 1)
-		printf("bdcheck: %u in delay slots with BD, %u bad, "
-		    "%u without BD\n", rtl8672_bd_seen, rtl8672_bd_bad,
-		    rtl8672_bd_slot);
-}
-
 void
 evbmips_iointr(int ipl, uint32_t ipending, struct clockframe *cf)
 {
 	uint32_t pending;
 
-	if (CLKF_USERMODE(cf) && curlwp->l_md.md_utf != NULL)
-		rtl8672_bd_check(cf);
 
 	if (ipending & rtl8672_timer_line) {
 		/* Acknowledge, keeping the enable bit. */
