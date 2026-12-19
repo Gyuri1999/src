@@ -57,10 +57,13 @@ PROG	usr/sbin/sshd
 PROG	usr/libexec/sshd-session
 PROG	usr/libexec/sshd-auth
 PROG	usr/bin/ssh-keygen
+# Wi-Fi access point with WPA2 (hostapd/: a minimal build)
+PROG	usr/sbin/hostapd
+
 # libwrap refers to these; only one copy may stay global
 SPECIAL	sshd-session	keepsymbols allow_severity deny_severity
 
-LIBS	libhack.o -lbz2 -lipsec -ledit -lutil -lcurses -lterminfo -lkvm -lcrypt -ll -lm -lprop -lssh -lcrypto -lwrap -lz -lpthread
+LIBS	libhack.o -lbz2 -lipsec -ledit -lutil -lcurses -lterminfo -lkvm -lcrypt -ll -lm -lprop -lssh -lcrypto -lpcap -lwrap -lz -lpthread
 
 ARGVLN	sh -sh
 
@@ -70,5 +73,6 @@ COPY	${CURDIR}/dot.profile			.profile
 COPY	${CURDIR}/root.profile			root/.profile
 COPY	${CURDIR}/sshd_config			etc/ssh/sshd_config
 COPY	${CURDIR}/saveconf			sbin/saveconf 555
+COPY	${CURDIR}/hostapd.conf			etc/hostapd.conf
 COPY	${CURDIR}/webui/ui			var/www/ui 555
 COPY	${CURDIR}/webui/style.css		var/www/style.css
