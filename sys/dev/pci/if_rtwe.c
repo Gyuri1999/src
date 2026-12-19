@@ -1025,9 +1025,10 @@ rtwe_rf_init(struct rtwe_softc *sc)
 	}
 
 	/* 20 MHz, as the vendor initialisation leaves it. */
-	reg = rtwe_rf_read(sc, 0, R92C_RF_CHNLBW);
-	reg = (reg & 0xfffff3ff) | 0x0c00;
 	for (i = 0; i < sc->nrxchains; i++) {
+		/* Each path keeps its own upper bits. */
+		reg = rtwe_rf_read(sc, i, R92C_RF_CHNLBW);
+		reg = (reg & 0xfffff3ff) | 0x0c00;
 		rtwe_rf_write(sc, i, R92C_RF_CHNLBW, reg);
 		sc->rf_chnlbw[i] = reg;
 	}
