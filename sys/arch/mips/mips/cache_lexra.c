@@ -51,8 +51,6 @@ lexra_cctl_pulse(uint32_t bit)
 	mips_cp0_status_write(sr);
 }
 
-bool lexra_dcache_alias;
-
 void
 lexra_pdcache_wbinv_all(void)
 {

@@ -99,8 +99,6 @@ struct vm_page_md;
 #include <mips/cache.h>
 
 #define	PMAP_VIRTUAL_CACHE_ALIASES
-#define	PMAP_VCA_CLEAN_EVERY_MAPPING	lexra_dcache_alias
-extern bool lexra_dcache_alias;
 #define	PMAP_INVALID_SEGTAB_ADDRESS	((pmap_segtab_t *)NULL)
 #define	PMAP_TLB_NEED_SHOOTDOWN		1
 #define	PMAP_TLB_FLUSH_ASID_ON_RESET	false
