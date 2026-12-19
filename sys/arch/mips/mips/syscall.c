@@ -97,6 +97,9 @@ __KERNEL_RCSID(0, "$NetBSD: syscall.c,v 1.51.8.1 2026/08/25 20:04:59 martin Exp 
 
 void	EMULNAME(syscall_intern)(struct proc *);
 static void EMULNAME(syscall)(struct lwp *, uint32_t, uint32_t, vaddr_t);
+#ifdef MIPS_SYSTRACE
+extern int mips_systrace_ppid;
+#endif
 
 void
 EMULNAME(syscall_intern)(struct proc *p)
@@ -313,6 +316,16 @@ EMULNAME(syscall)(struct lwp *l, u_int status, u_int cause, vaddr_t pc)
 #endif
 
 	error = sy_invoke(callp, l, args, &reg->r_regs[_R_V0], code);
+#ifdef MIPS_SYSTRACE
+	/* diagnostic: trace the children of one process (sysctl) */
+	if (mips_systrace_ppid != 0 && p->p_pptr != NULL &&
+	    p->p_pptr->p_pid == mips_systrace_ppid)
+		printf("st %d %d %#lx %#lx %#lx %#lx -> %d %#lx %#lx pc %#lx\n",
+		    p->p_pid, code, (u_long)args[0], (u_long)args[1],
+		    (u_long)args[2], (u_long)args[3], error,
+		    (u_long)reg->r_regs[_R_V0], (u_long)reg->r_regs[_R_V1],
+		    (u_long)pc);
+#endif
 
 	switch (error) {
 	case 0:

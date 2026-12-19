@@ -326,3 +326,15 @@ haltsys:
 		continue;
 	/*NOTREACHED*/
 }
+
+#ifdef MIPS_SYSTRACE
+#include <sys/sysctl.h>
+int mips_systrace_ppid;
+SYSCTL_SETUP(sysctl_rtl8672_systrace, "machdep.systrace_ppid")
+{
+	sysctl_createv(clog, 0, NULL, NULL, CTLFLAG_PERMANENT|CTLFLAG_READWRITE,
+	    CTLTYPE_INT, "systrace_ppid",
+	    SYSCTL_DESCR("print the syscalls of this process's children"),
+	    NULL, 0, &mips_systrace_ppid, 0, CTL_MACHDEP, CTL_CREATE, CTL_EOL);
+}
+#endif
