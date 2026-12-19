@@ -72,9 +72,34 @@ lexra_cctl_pulse(uint32_t bit)
 static void
 lexra_dcache_wbinv(void)
 {
+	const uint32_t sr = mips_cp0_status_read();
+	uint32_t cctl;
 
-	lexra_cctl_pulse(LEXRA_CCTL_DWB);
-	lexra_cctl_pulse(LEXRA_CCTL_DINVAL);
+	mips_cp0_status_write(sr & ~MIPS_SR_INT_IE);
+	cctl = lexra_cctl_read() & ~(LEXRA_CCTL_DWB | LEXRA_CCTL_DINVAL);
+	/*
+	 * Both operations back to back, with no store in between: a line
+	 * dirtied after the write-back would be dropped by the invalidate.
+	 */
+	__asm volatile(
+		".set push\n\t.set noreorder\n\t"
+		"mtc0	%0, $20\n\t"		/* DWB = 0 */
+		"nop\n\tnop\n\t"
+		"mtc0	%1, $20\n\t"		/* DWB 0->1: write back */
+		"nop\n\tnop\n\t"
+		"mtc0	%0, $20\n\t"		/* DINVAL = 0 */
+		"nop\n\tnop\n\t"
+		"mtc0	%2, $20\n\t"		/* DINVAL 0->1: invalidate */
+		"nop\n\tnop\n\t"
+		"mtc0	%0, $20\n\t"
+		"nop\n\tnop\n\t"
+		".set pop"
+		: : "r"(cctl), "r"(cctl | LEXRA_CCTL_DWB),
+		    "r"(cctl | LEXRA_CCTL_DINVAL)
+		: "memory");
+	(void)*(volatile uint32_t *)MIPS_PHYS_TO_KSEG1(0);
+	(void)*(volatile uint32_t *)MIPS_PHYS_TO_KSEG1(0);
+	mips_cp0_status_write(sr);
 }
 
 void
