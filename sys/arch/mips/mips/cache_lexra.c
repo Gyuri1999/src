@@ -62,18 +62,33 @@ lexra_cctl_pulse(uint32_t bit)
 	mips_cp0_status_write(sr);
 }
 
+/*
+ * Write the D-cache back, then invalidate it, as two operations.  The
+ * combined write-back-and-invalidate (bit 9) loses dirty lines on this
+ * core: with it, user processes read stale stack values right after the
+ * kernel flushed the cache (a return address from an earlier call, a
+ * spilled register); with write-back (bit 8) alone they did not.
+ */
+static void
+lexra_dcache_wbinv(void)
+{
+
+	lexra_cctl_pulse(LEXRA_CCTL_DWB);
+	lexra_cctl_pulse(LEXRA_CCTL_DINVAL);
+}
+
 void
 lexra_pdcache_wbinv_all(void)
 {
 
-	lexra_cctl_pulse(LEXRA_CCTL_DWBINVAL);
+	lexra_dcache_wbinv();
 }
 
 void
 lexra_pdcache_wbinv_range(register_t va, vsize_t size)
 {
 
-	lexra_cctl_pulse(LEXRA_CCTL_DWBINVAL);
+	lexra_dcache_wbinv();
 }
 
 void
