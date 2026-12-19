@@ -88,14 +88,33 @@ __asm(
 	".previous\n");
 extern const uint8_t rtwe_fw_start[], rtwe_fw_end[];
 
-#define RTWE_RX_COUNT		32	/* Rx buffers (clusters) */
-#define RTWE_TX_COUNT		32	/* Tx BDs per queue */
+#define RTWE_RX_COUNT		32	/* Rx buffers */
+#define RTWE_TX_COUNT		16	/* Tx BDs per queue */
+#define RTWE_BUFSZ		2048	/* one Rx or Tx buffer */
 #define RTWE_TXD_STRIDE		64	/* Tx descriptors, 64 bytes apart */
 #define RTWE_RING_ALIGN		256
 
 #define RTWE_QID_MGNT		0
 #define RTWE_QID_BE		1
 #define RTWE_NTXQ		2
+
+/*
+ * All the memory the chip reads or writes is one physically contiguous
+ * area, used only through an uncached (KSEG1) mapping: the Lexra D-cache
+ * cannot be invalidated safely, so frames are copied in and out of it
+ * instead of mapping mbufs.
+ *	0	Rx BD ring
+ *	1024	per Tx queue: RTWE_TX_COUNT BDs (64 bytes), then as many
+ *		Tx descriptors (RTWE_TXD_STRIDE apart)
+ *	8192	Rx buffers, then Tx buffers (RTWE_BUFSZ each)
+ */
+#define RTWE_TXQ_SIZE		(RTWE_TX_COUNT * (64 + RTWE_TXD_STRIDE))
+#define RTWE_TXQ_OFF(q)		(1024 + (q) * RTWE_TXQ_SIZE)
+#define RTWE_RXBUF_OFF(i)	(8192 + (i) * RTWE_BUFSZ)
+#define RTWE_TXBUF_OFF(q, i)	RTWE_RXBUF_OFF(RTWE_RX_COUNT + \
+				    (q) * RTWE_TX_COUNT + (i))
+#define RTWE_DMA_SIZE		RTWE_RXBUF_OFF(RTWE_RX_COUNT + \
+				    RTWE_NTXQ * RTWE_TX_COUNT)
 
 #define RTWE_INT_ENABLE		(R92E_IMR_ROK | R92E_IMR_RDU | \
 				 R92E_IMR_BEDOK | R92E_IMR_MGNTDOK)
@@ -110,7 +129,7 @@ struct rtwe_rx_radiotap_header {
 	uint16_t	wr_chan_freq;
 	uint16_t	wr_chan_flags;
 	uint8_t		wr_dbm_antsignal;
-} __packed;
+} __packed __aligned(8);
 
 #define RTWE_RX_RADIOTAP_PRESENT			\
 	(1 << IEEE80211_RADIOTAP_FLAGS |		\
@@ -123,39 +142,29 @@ struct rtwe_tx_radiotap_header {
 	uint8_t		wt_flags;
 	uint16_t	wt_chan_freq;
 	uint16_t	wt_chan_flags;
-} __packed;
+} __packed __aligned(8);
 
 #define RTWE_TX_RADIOTAP_PRESENT			\
 	(1 << IEEE80211_RADIOTAP_FLAGS |		\
 	 1 << IEEE80211_RADIOTAP_CHANNEL)
 
-struct rtwe_rx_data {
-	bus_dmamap_t		map;
-	struct mbuf		*m;
-};
-
 struct rtwe_rx_ring {
-	bus_dma_segment_t	seg;
-	bus_dmamap_t		map;
 	struct r92e_rx_bd	*bd;
-	struct rtwe_rx_data	data[RTWE_RX_COUNT];
 	int			cur;
 };
 
 struct rtwe_tx_data {
-	bus_dmamap_t		map;
-	struct mbuf		*m;
 	struct ieee80211_node	*ni;
+	bool			busy;
 };
 
 struct rtwe_tx_ring {
-	bus_dma_segment_t	seg;
-	bus_dmamap_t		map;
 	struct r92e_tx_bd	*bd;	/* RTWE_TX_COUNT BDs, then ... */
 	uint8_t			*txd;	/* ... the Tx descriptors */
 	bus_addr_t		bd_pa;
 	bus_addr_t		txd_pa;
 	struct rtwe_tx_data	data[RTWE_TX_COUNT];
+	int			qid;
 	int			cur;	/* next BD to fill (host index) */
 	int			next;	/* oldest BD in flight */
 	int			queued;
@@ -173,6 +182,9 @@ struct rtwe_softc {
 	bus_space_handle_t	sc_sh;
 	bus_size_t		sc_mapsize;
 	bus_dma_tag_t		sc_dmat;
+	bus_dma_segment_t	sc_dmaseg;
+	bus_addr_t		sc_dmapa;	/* bus address of the area */
+	uint8_t			*sc_dmava;	/* uncached mapping */
 	pci_chipset_tag_t	sc_pc;
 	pcitag_t		sc_tag;
 	void			*sc_ih;
@@ -487,146 +499,89 @@ rtwe_read_rom(struct rtwe_softc *sc)
 }
 
 /*
- * DMA rings.
+ * DMA area and rings.
  */
-static int
-rtwe_dma_alloc(struct rtwe_softc *sc, bus_size_t size,
-    bus_dma_segment_t *seg, bus_dmamap_t *map, void **kva)
-{
-	int nsegs, error;
-
-	error = bus_dmamap_create(sc->sc_dmat, size, 1, size, 0,
-	    BUS_DMA_NOWAIT, map);
-	if (error != 0)
-		return error;
-	error = bus_dmamem_alloc(sc->sc_dmat, size, RTWE_RING_ALIGN, 0, seg,
-	    1, &nsegs, BUS_DMA_NOWAIT);
-	if (error != 0)
-		return error;
-	/* Uncached (KSEG1 on MIPS): the CPU sees what the chip wrote. */
-	error = bus_dmamem_map(sc->sc_dmat, seg, nsegs, size, kva,
-	    BUS_DMA_NOWAIT | BUS_DMA_COHERENT);
-	if (error != 0)
-		return error;
-	error = bus_dmamap_load(sc->sc_dmat, *map, *kva, size, NULL,
-	    BUS_DMA_NOWAIT);
-	if (error != 0)
-		return error;
-	memset(*kva, 0, size);
-	bus_dmamap_sync(sc->sc_dmat, *map, 0, size, BUS_DMASYNC_PREWRITE);
-	return 0;
-}
-
-static void
-rtwe_rx_arm(struct rtwe_softc *sc, int idx)
-{
-	struct rtwe_rx_ring *ring = &sc->rx_ring;
-	struct rtwe_rx_data *data = &ring->data[idx];
-	struct r92e_rx_bd *bd = &ring->bd[idx];
-
-	/*
-	 * Clear the packet length in the buffer's Rx descriptor so that a
-	 * buffer the chip has not filled yet is recognised, and push it out
-	 * of the (write-back) data cache together with the invalidation.
-	 */
-	*mtod(data->m, uint32_t *) = 0;
-	bus_dmamap_sync(sc->sc_dmat, data->map, 0, MCLBYTES,
-	    BUS_DMASYNC_PREREAD | BUS_DMASYNC_PREWRITE);
-
-	bd->addr = htole32(data->map->dm_segs[0].ds_addr);
-	bd->addr_hi = 0;
-	bd->rsvd = 0;
-	bd->len = htole32(MCLBYTES & R92E_RXBD_BUFLEN_M);
-}
+#define RTWE_PA(sc, off)	((uint32_t)((sc)->sc_dmapa + (off)))
+#define RTWE_VA(sc, off)	((void *)((sc)->sc_dmava + (off)))
 
 static int
-rtwe_rx_newbuf(struct rtwe_softc *sc, struct rtwe_rx_data *data)
+rtwe_dma_alloc(struct rtwe_softc *sc)
 {
-	struct mbuf *m;
-	int error;
-
-	MGETHDR(m, M_DONTWAIT, MT_DATA);
-	if (m == NULL)
-		return ENOBUFS;
-	MCLGET(m, M_DONTWAIT);
-	if ((m->m_flags & M_EXT) == 0) {
-		m_freem(m);
-		return ENOBUFS;
-	}
-	if (data->m != NULL)
-		bus_dmamap_unload(sc->sc_dmat, data->map);
-	error = bus_dmamap_load(sc->sc_dmat, data->map, mtod(m, void *),
-	    MCLBYTES, NULL, BUS_DMA_NOWAIT | BUS_DMA_READ);
-	if (error != 0) {
-		m_freem(m);
-		if (data->m != NULL &&
-		    bus_dmamap_load(sc->sc_dmat, data->map,
-		    mtod(data->m, void *), MCLBYTES, NULL,
-		    BUS_DMA_NOWAIT | BUS_DMA_READ) != 0)
-			panic("%s: cannot reload Rx buffer",
-			    device_xname(sc->sc_dev));
-		return error;
-	}
-	data->m = m;
-	return 0;
-}
-
-static int
-rtwe_alloc_rx(struct rtwe_softc *sc)
-{
-	struct rtwe_rx_ring *ring = &sc->rx_ring;
+	bus_dmamap_t map;
 	void *kva;
-	int i, error;
-
-	error = rtwe_dma_alloc(sc, sizeof(struct r92e_rx_bd) * RTWE_RX_COUNT,
-	    &ring->seg, &ring->map, &kva);
-	if (error != 0)
-		return error;
-	ring->bd = kva;
-	for (i = 0; i < RTWE_RX_COUNT; i++) {
-		struct rtwe_rx_data *data = &ring->data[i];
-
-		error = bus_dmamap_create(sc->sc_dmat, MCLBYTES, 1, MCLBYTES,
-		    0, BUS_DMA_NOWAIT, &data->map);
-		if (error != 0)
-			return error;
-		data->m = NULL;
-		if ((error = rtwe_rx_newbuf(sc, data)) != 0)
-			return error;
-		rtwe_rx_arm(sc, i);
-	}
-	ring->cur = 0;
-	return 0;
-}
-
-static int
-rtwe_alloc_tx(struct rtwe_softc *sc, int qid, uint16_t idxreg)
-{
-	struct rtwe_tx_ring *ring = &sc->tx_ring[qid];
-	const bus_size_t bdsize = sizeof(struct r92e_tx_bd) * RTWE_TX_COUNT;
-	void *kva;
-	int i, error;
+	int nsegs, q, error;
 
 	CTASSERT(sizeof(struct r92e_tx_bd) == 64);
 	CTASSERT(sizeof(struct r92e_tx_desc) <= RTWE_TXD_STRIDE);
+	CTASSERT(RTWE_TXQ_OFF(RTWE_NTXQ) <= RTWE_RXBUF_OFF(0));
 
-	error = rtwe_dma_alloc(sc, bdsize + RTWE_TXD_STRIDE * RTWE_TX_COUNT,
-	    &ring->seg, &ring->map, &kva);
+	error = bus_dmamem_alloc(sc->sc_dmat, RTWE_DMA_SIZE, PAGE_SIZE, 0,
+	    &sc->sc_dmaseg, 1, &nsegs, BUS_DMA_NOWAIT);
 	if (error != 0)
 		return error;
-	ring->bd = kva;
-	ring->txd = (uint8_t *)kva + bdsize;
-	ring->bd_pa = ring->map->dm_segs[0].ds_addr;
-	ring->txd_pa = ring->bd_pa + bdsize;
-	ring->idxreg = idxreg;
-	ring->cur = ring->next = ring->queued = 0;
-	for (i = 0; i < RTWE_TX_COUNT; i++) {
-		error = bus_dmamap_create(sc->sc_dmat, MCLBYTES, 1, MCLBYTES,
-		    0, BUS_DMA_NOWAIT, &ring->data[i].map);
-		if (error != 0)
-			return error;
+	sc->sc_dmapa = sc->sc_dmaseg.ds_addr;
+
+	/*
+	 * The pages may still have dirty lines in the D-cache from their
+	 * last user; write them back now (a cached mapping and PREWRITE),
+	 * so that no late write-back lands on top of what the chip wrote.
+	 * From then on the area is used only uncached.
+	 */
+	error = bus_dmamem_map(sc->sc_dmat, &sc->sc_dmaseg, 1, RTWE_DMA_SIZE,
+	    &kva, BUS_DMA_NOWAIT);
+	if (error != 0)
+		return error;
+	error = bus_dmamap_create(sc->sc_dmat, RTWE_DMA_SIZE, 1,
+	    RTWE_DMA_SIZE, 0, BUS_DMA_NOWAIT, &map);
+	if (error == 0) {
+		error = bus_dmamap_load(sc->sc_dmat, map, kva, RTWE_DMA_SIZE,
+		    NULL, BUS_DMA_NOWAIT);
+		if (error == 0) {
+			bus_dmamap_sync(sc->sc_dmat, map, 0, RTWE_DMA_SIZE,
+			    BUS_DMASYNC_PREWRITE);
+			bus_dmamap_unload(sc->sc_dmat, map);
+		}
+		bus_dmamap_destroy(sc->sc_dmat, map);
 	}
+	bus_dmamem_unmap(sc->sc_dmat, kva, RTWE_DMA_SIZE);
+	if (error != 0)
+		return error;
+
+	error = bus_dmamem_map(sc->sc_dmat, &sc->sc_dmaseg, 1, RTWE_DMA_SIZE,
+	    &kva, BUS_DMA_NOWAIT | BUS_DMA_COHERENT);
+	if (error != 0)
+		return error;
+	sc->sc_dmava = kva;
+	memset(sc->sc_dmava, 0, RTWE_DMA_SIZE);
+
+	sc->rx_ring.bd = RTWE_VA(sc, 0);
+	for (q = 0; q < RTWE_NTXQ; q++) {
+		struct rtwe_tx_ring *ring = &sc->tx_ring[q];
+
+		ring->qid = q;
+		ring->bd = RTWE_VA(sc, RTWE_TXQ_OFF(q));
+		ring->bd_pa = RTWE_PA(sc, RTWE_TXQ_OFF(q));
+		ring->txd = (uint8_t *)ring->bd + 64 * RTWE_TX_COUNT;
+		ring->txd_pa = ring->bd_pa + 64 * RTWE_TX_COUNT;
+	}
+	sc->tx_ring[RTWE_QID_MGNT].idxreg = R92E_MGQ_TXBD_IDX;
+	sc->tx_ring[RTWE_QID_BE].idxreg = R92E_BEQ_TXBD_IDX;
 	return 0;
+}
+
+/* Give an Rx buffer back to the chip. */
+static void
+rtwe_rx_arm(struct rtwe_softc *sc, int idx)
+{
+	struct r92e_rx_bd *bd = &sc->rx_ring.bd[idx];
+
+	/* Clear the Rx descriptor so a buffer not yet filled shows. */
+	memset(RTWE_VA(sc, RTWE_RXBUF_OFF(idx)), 0,
+	    sizeof(struct r92c_rx_desc_usb));
+	bd->addr = htole32(RTWE_PA(sc, RTWE_RXBUF_OFF(idx)));
+	bd->addr_hi = 0;
+	bd->rsvd = 0;
+	bd->len = htole32(RTWE_BUFSZ & R92E_RXBD_BUFLEN_M);
 }
 
 static void
@@ -638,15 +593,11 @@ rtwe_reset_tx(struct rtwe_softc *sc, int qid)
 
 	for (i = 0; i < RTWE_TX_COUNT; i++) {
 		data = &ring->data[i];
-		if (data->m != NULL) {
-			bus_dmamap_unload(sc->sc_dmat, data->map);
-			m_freem(data->m);
-			data->m = NULL;
-		}
 		if (data->ni != NULL) {
 			ieee80211_free_node(data->ni);
 			data->ni = NULL;
 		}
+		data->busy = false;
 	}
 	memset(ring->bd, 0, sizeof(struct r92e_tx_bd) * RTWE_TX_COUNT);
 	ring->cur = ring->next = ring->queued = 0;
@@ -757,7 +708,7 @@ rtwe_dma_init(struct rtwe_softc *sc)
 	rtwe_write_4(sc, R92E_BEQ_DESA, beq);
 	rtwe_write_4(sc, R92E_BKQ_DESA, mgq);
 	rtwe_write_4(sc, R92E_HQ0_DESA, mgq);
-	rtwe_write_4(sc, R92E_RX_DESA, sc->rx_ring.map->dm_segs[0].ds_addr);
+	rtwe_write_4(sc, R92E_RX_DESA, RTWE_PA(sc, 0));
 	for (i = 0; i < 8; i++)
 		rtwe_write_4(sc, R92E_BCNQ_DESA + 4 + i * 8, 0);
 
@@ -1371,7 +1322,7 @@ rtwe_rx_frame(struct rtwe_softc *sc, int idx)
 {
 	struct ieee80211com *ic = &sc->sc_ic;
 	struct ifnet *ifp = IC2IFP(ic);
-	struct rtwe_rx_data *data = &sc->rx_ring.data[idx];
+	const uint8_t *buf = RTWE_VA(sc, RTWE_RXBUF_OFF(idx));
 	const struct r92c_rx_desc_usb *stat;
 	struct ieee80211_frame *wh;
 	struct ieee80211_node *ni;
@@ -1380,7 +1331,7 @@ rtwe_rx_frame(struct rtwe_softc *sc, int idx)
 	int pktlen, infosz, shift, hdrlen, rate, s;
 	int8_t rssi = 0;
 
-	stat = mtod(data->m, const struct r92c_rx_desc_usb *);
+	stat = (const struct r92c_rx_desc_usb *)buf;
 	rxdw0 = le32toh(stat->rxdw0);
 	rxdw2 = le32toh(stat->rxdw2);
 	rxdw3 = le32toh(stat->rxdw3);
@@ -1392,7 +1343,7 @@ rtwe_rx_frame(struct rtwe_softc *sc, int idx)
 	rate = MS(rxdw3, R92C_RXDW3_RATE);
 
 	if (sc->sc_rxdump > 0) {
-		const uint8_t *p = mtod(data->m, const uint8_t *);
+		const uint8_t *p = buf;
 		int i;
 
 		sc->sc_rxdump--;
@@ -1408,7 +1359,7 @@ rtwe_rx_frame(struct rtwe_softc *sc, int idx)
 		return;		/* firmware report, not a frame */
 	if (__predict_false(rxdw0 & (R92C_RXDW0_CRCERR | R92C_RXDW0_ICVERR)) ||
 	    __predict_false(pktlen < (int)sizeof(struct ieee80211_frame_ack)) ||
-	    __predict_false(hdrlen + pktlen > MCLBYTES)) {
+	    __predict_false(hdrlen + pktlen > RTWE_BUFSZ)) {
 		sc->sc_ev_rxerr.ev_count++;
 		if_statinc(ifp, if_ierrors);
 		return;
@@ -1417,17 +1368,24 @@ rtwe_rx_frame(struct rtwe_softc *sc, int idx)
 	if (infosz >= (int)sizeof(struct r92c_rx_phystat) &&
 	    (rxdw0 & R92C_RXDW0_PHYST))
 		rssi = rtwe_get_rssi(sc, rate,
-		    mtod(data->m, uint8_t *) + sizeof(*stat));
+		    buf + sizeof(*stat));
 
-	/* Hand the filled cluster up, put a fresh one in the ring. */
-	m = data->m;
-	if (rtwe_rx_newbuf(sc, data) != 0) {
+	/* Copy the frame out of the uncached buffer. */
+	MGETHDR(m, M_DONTWAIT, MT_DATA);
+	if (m != NULL && pktlen > MHLEN) {
+		MCLGET(m, M_DONTWAIT);
+		if ((m->m_flags & M_EXT) == 0) {
+			m_freem(m);
+			m = NULL;
+		}
+	}
+	if (m == NULL) {
 		ic->ic_stats.is_rx_nobuf++;
 		if_statinc(ifp, if_ierrors);
-		return;		/* the old buffer goes back in the ring */
+		return;
 	}
-	m->m_pkthdr.len = m->m_len = hdrlen + pktlen;
-	m_adj(m, hdrlen);
+	memcpy(mtod(m, void *), buf + hdrlen, pktlen);
+	m->m_pkthdr.len = m->m_len = pktlen;
 	m_set_rcvif(m, ifp);
 	sc->sc_ev_rx.ev_count++;
 	wh = mtod(m, struct ieee80211_frame *);
@@ -1464,12 +1422,9 @@ rtwe_rx_intr(struct rtwe_softc *sc)
 	avail = (hw - ring->cur + RTWE_RX_COUNT) % RTWE_RX_COUNT;
 
 	for (n = 0; n < RTWE_RX_COUNT; n++) {
-		struct rtwe_rx_data *data = &ring->data[ring->cur];
-
 		bdlen = le32toh(ring->bd[ring->cur].len);
-		bus_dmamap_sync(sc->sc_dmat, data->map, 0, MCLBYTES,
-		    BUS_DMASYNC_POSTREAD);
-		rxdw0 = le32toh(mtod(data->m, struct r92c_rx_desc_usb *)->rxdw0);
+		rxdw0 = le32toh(((struct r92c_rx_desc_usb *)
+		    RTWE_VA(sc, RTWE_RXBUF_OFF(ring->cur)))->rxdw0);
 		/*
 		 * Filled if the chip updated the BD, or if the ring index
 		 * says so and the buffer has a frame length.
@@ -1512,10 +1467,9 @@ rtwe_tx(struct rtwe_softc *sc, struct mbuf *m, struct ieee80211_node *ni)
 	struct rtwe_tx_data *data;
 	struct r92e_tx_desc *txd;
 	struct r92e_tx_bd *bd;
-	struct mbuf *m1;
 	uint8_t type, ridx, qsel;
 	uint16_t seq;
-	int qid, idx, len, error;
+	int qid, idx, len;
 
 	wh = mtod(m, struct ieee80211_frame *);
 	type = wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK;
@@ -1554,24 +1508,14 @@ rtwe_tx(struct rtwe_softc *sc, struct mbuf *m, struct ieee80211_node *ni)
 	idx = ring->cur;
 	data = &ring->data[idx];
 
-	error = bus_dmamap_load_mbuf(sc->sc_dmat, data->map, m,
-	    BUS_DMA_NOWAIT | BUS_DMA_WRITE);
-	if (error == EFBIG) {
-		m1 = m_defrag(m, M_DONTWAIT);
-		if (m1 == NULL) {
-			m_freem(m);
-			return ENOBUFS;
-		}
-		m = m1;
-		error = bus_dmamap_load_mbuf(sc->sc_dmat, data->map, m,
-		    BUS_DMA_NOWAIT | BUS_DMA_WRITE);
-	}
-	if (error != 0) {
-		m_freem(m);
-		return error;
-	}
 	len = m->m_pkthdr.len;
-	wh = mtod(m, struct ieee80211_frame *);
+	if (len > RTWE_BUFSZ) {
+		m_freem(m);
+		return EFBIG;
+	}
+	/* Copy the frame into the uncached Tx buffer. */
+	m_copydata(m, 0, len, RTWE_VA(sc, RTWE_TXBUF_OFF(qid, idx)));
+	wh = RTWE_VA(sc, RTWE_TXBUF_OFF(qid, idx));
 
 	if (__predict_false(sc->sc_drvbpf != NULL)) {
 		struct rtwe_tx_radiotap_header *tap = &sc->sc_txtap;
@@ -1581,6 +1525,7 @@ rtwe_tx(struct rtwe_softc *sc, struct mbuf *m, struct ieee80211_node *ni)
 		tap->wt_chan_flags = htole16(ic->ic_curchan->ic_flags);
 		bpf_mtap2(sc->sc_drvbpf, tap, sc->sc_txtap_len, m, BPF_D_OUT);
 	}
+	m_freem(m);
 
 	/* Tx descriptor. */
 	txd = (struct r92e_tx_desc *)(ring->txd + idx * RTWE_TXD_STRIDE);
@@ -1606,13 +1551,9 @@ rtwe_tx(struct rtwe_softc *sc, struct mbuf *m, struct ieee80211_node *ni)
 	    R92E_TXBD_PSB_S));
 	bd->seg[0].addr = htole32(ring->txd_pa + idx * RTWE_TXD_STRIDE);
 	bd->seg[1].len = htole32(len);
-	bd->seg[1].addr = htole32(data->map->dm_segs[0].ds_addr);
+	bd->seg[1].addr = htole32(RTWE_PA(sc, RTWE_TXBUF_OFF(qid, idx)));
 
-	bus_dmamap_sync(sc->sc_dmat, data->map, 0, len, BUS_DMASYNC_PREWRITE);
-	bus_dmamap_sync(sc->sc_dmat, ring->map, 0, ring->map->dm_mapsize,
-	    BUS_DMASYNC_PREWRITE);
-
-	data->m = m;
+	data->busy = true;
 	data->ni = ni;
 	ring->cur = (idx + 1) % RTWE_TX_COUNT;
 	ring->queued++;
@@ -1639,11 +1580,7 @@ rtwe_tx_done(struct rtwe_softc *sc, int qid)
 		return;
 	while (ring->queued > 0 && ring->next != hw) {
 		data = &ring->data[ring->next];
-		bus_dmamap_sync(sc->sc_dmat, data->map, 0,
-		    data->map->dm_mapsize, BUS_DMASYNC_POSTWRITE);
-		bus_dmamap_unload(sc->sc_dmat, data->map);
-		m_freem(data->m);
-		data->m = NULL;
+		data->busy = false;
 		if (data->ni != NULL)
 			ieee80211_free_node(data->ni);
 		data->ni = NULL;
@@ -2126,11 +2063,7 @@ rtwe_attach(device_t parent, device_t self, void *aux)
 	}
 	aprint_normal_dev(self, "interrupting at %s\n", intrstr);
 
-	error = rtwe_alloc_rx(sc);
-	if (error == 0)
-		error = rtwe_alloc_tx(sc, RTWE_QID_MGNT, R92E_MGQ_TXBD_IDX);
-	if (error == 0)
-		error = rtwe_alloc_tx(sc, RTWE_QID_BE, R92E_BEQ_TXBD_IDX);
+	error = rtwe_dma_alloc(sc);
 	if (error != 0) {
 		aprint_error_dev(self, "can't allocate DMA rings (%d)\n",
 		    error);
