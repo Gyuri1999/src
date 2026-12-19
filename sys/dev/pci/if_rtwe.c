@@ -419,6 +419,10 @@ rtwe_efuse_read(struct rtwe_softc *sc)
 
 	rtwe_efuse_switch_power(sc);
 	memset(rom, 0xff, sizeof(sc->rom));
+	printf("%s: efuse raw:", device_xname(sc->sc_dev));
+	for (i = 0; i < 32; i++)
+		printf(" %02x", rtwe_efuse_read_1(sc, i));
+	printf("\n");
 	while (addr < R92E_EFUSE_MAX_LEN) {
 		reg = rtwe_efuse_read_1(sc, addr);
 		if (reg == 0xff)
@@ -468,9 +472,20 @@ rtwe_read_rom(struct rtwe_softc *sc)
 	rtwe_efuse_read(sc);
 	for (i = 0; i < (int)sizeof(sc->rom); i++)
 		if (rom[i] != 0xff) {
+			if (blank)
+				printf("%s: efuse map from 0x%x:",
+				    device_xname(sc->sc_dev), i);
 			blank = false;
-			break;
 		}
+	if (!blank) {
+		for (i = 0; i < (int)sizeof(sc->rom); i++)
+			if (rom[i] != 0xff)
+				break;
+		for (j = i & ~15; j < (i & ~15) + 48 &&
+		    j < (int)sizeof(sc->rom); j++)
+			printf(" %02x", rom[j]);
+		printf("\n");
+	}
 
 	for (i = 0; i < 2; i++) {
 		p = &rom[R92E_ROM_TXPWR + i * R92E_ROM_TXPWR_LEN];
@@ -665,6 +680,20 @@ rtwe_power_on(struct rtwe_softc *sc)
 	rtwe_setbits_1(sc, R92C_SYS_CLKR, 0, 0x08);
 	rtwe_setbits_1(sc, R92C_GPIO_MUXCFG + 1, 0x10, 0);
 	rtwe_write_2(sc, R92C_CR, 0x2ff);
+
+	/*
+	 * Tail of the vendor PCIe power-on sequence (register values
+	 * only): pad, LNA/PA control and AFE settings.
+	 */
+	rtwe_setbits_1(sc, 0x04f, 0, 0x01);
+	rtwe_setbits_1(sc, 0x067, 0, 0x30);
+	rtwe_setbits_1(sc, 0x025, 0x40, 0);
+	rtwe_setbits_1(sc, 0x049, 0, 0x02);
+	rtwe_setbits_1(sc, 0x063, 0, 0x02);
+	rtwe_setbits_1(sc, 0x062, 0x02, 0);
+	rtwe_setbits_1(sc, 0x058, 0, 0x01);
+	rtwe_setbits_1(sc, 0x05a, 0, 0x02);
+	rtwe_write_1(sc, 0x07a, 0x3a);
 	return 0;
 }
 
@@ -843,6 +872,13 @@ rtwe_mac_init(struct rtwe_softc *sc)
 
 	for (i = 0; i < __arraycount(rtl8192eu_mac); i++)
 		rtwe_write_1(sc, rtl8192eu_mac[i].reg, rtl8192eu_mac[i].val);
+	/*
+	 * PCIe (MP) values missing from the USB table: GPIO mux off,
+	 * antenna select to WLAN and T/R switch polarity (TRSWP=1).
+	 */
+	rtwe_write_1(sc, R92C_GPIO_MUXCFG, 0x00);
+	rtwe_write_1(sc, 0x064, 0x00);
+	rtwe_write_1(sc, 0x065, 0x01);
 }
 
 static void
