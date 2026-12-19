@@ -22,6 +22,7 @@ void	lexra_icache_sync_all(void);
 void	lexra_icache_sync_range(register_t, vsize_t);
 void	lexra_pdcache_wbinv_all(void);
 void	lexra_pdcache_wbinv_range(register_t, vsize_t);
+void	lexra_pdcache_wb_range(register_t, vsize_t);
 #endif
 
 #endif /* _MIPS_CACHE_LEXRA_H_ */

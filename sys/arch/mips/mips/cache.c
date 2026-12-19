@@ -323,7 +323,7 @@ mips_config_cache_prehistoric(void)
 		mco->mco_pdcache_wbinv_range_index =
 		    (void (*)(vaddr_t, vsize_t)) mco->mco_pdcache_wbinv_range;
 		mco->mco_pdcache_inv_range = lexra_pdcache_wbinv_range;
-		mco->mco_pdcache_wb_range = lexra_pdcache_wbinv_range;
+		mco->mco_pdcache_wb_range = lexra_pdcache_wb_range;
 
 		uvmexp.ncolors = atop(mci->mci_pdcache_size);
 		break;
