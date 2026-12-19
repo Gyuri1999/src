@@ -465,6 +465,7 @@ static const struct rtwe_boardcal {
 	uint8_t	diff_ht20[14];
 	uint8_t	diff_ofdm[14];
 	uint8_t	xtal;
+	uint8_t	tx2path;
 } rtwe_h108n_cal = {
 	.cck = {
 		{ 0x24, 0x24, 0x24, 0x26, 0x26, 0x26, 0x26,
@@ -483,6 +484,7 @@ static const struct rtwe_boardcal {
 	.diff_ofdm = { 0x10, 0x10, 0x10, 0xe0, 0xe0, 0xe0, 0xe0,
 		       0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0, 0xf0 },
 	.xtal = 0x22,
+	.tx2path = 1,
 };
 
 static int8_t
@@ -962,11 +964,25 @@ rtwe_bb_init(struct rtwe_softc *sc)
 	rtwe_bb_write(sc, R92C_OFDM0_AGCCORE1(0), 0x69553420);
 	DELAY(1);
 
-	/* Crystal capacitance. */
+	/*
+	 * Crystal capacitance, one step at a time from the current value
+	 * (as the vendor driver does).
+	 */
 	cap = sc->crystalcap & 0x3f;
-	reg = rtwe_read_4(sc, R92C_AFE_CTRL3);
-	reg = (reg & ~0x00fff000) | ((uint32_t)(cap | cap << 6) << 12);
-	rtwe_write_4(sc, R92C_AFE_CTRL3, reg);
+	for (;;) {
+		uint32_t cur;
+
+		reg = rtwe_read_4(sc, R92C_AFE_CTRL3);
+		cur = (reg >> 12) & 0x3f;
+		if (cur < cap)
+			cur++;
+		else if (cur > cap)
+			cur--;
+		reg = (reg & ~0x00fff000) | ((cur | cur << 6) << 12);
+		rtwe_write_4(sc, R92C_AFE_CTRL3, reg);
+		if (cur == cap)
+			break;
+	}
 }
 
 static void
@@ -2150,6 +2166,43 @@ rtwe_busmaster(struct rtwe_softc *sc, bool on)
 	pci_conf_write(sc->sc_pc, sc->sc_tag, PCI_COMMAND_STATUS_REG, reg);
 }
 
+/*
+ * Two-path transmission (boards with tx2path set in their calibration):
+ * vendor register values, the first part before the calibrations, the
+ * second at the very end of the initialisation.
+ */
+static void
+rtwe_tx2path_bb(struct rtwe_softc *sc)
+{
+	rtwe_bb_write(sc, 0x90c, 0x83321333);
+	rtwe_bb_write(sc, 0x80c, rtwe_bb_read(sc, 0x80c) & 0x7fffffff);
+	rtwe_setbits_1(sc, 0x6d8, 0, 0x3f);
+	rtwe_write_1(sc, 0xa07, 0xc1);
+	rtwe_setbits_1(sc, 0xa11, 0x20, 0);
+	rtwe_bb_write(sc, 0xc8c, 0xa0240000);
+	rtwe_setbits_1(sc, 0x800, 0x02, 0);
+	rtwe_setbits_4(sc, 0x90c, 0x40000000, 0);	/* no beamforming */
+}
+
+static void
+rtwe_tx2path_rf(struct rtwe_softc *sc)
+{
+	int c;
+
+	for (c = 0; c < 2; c++)
+		rtwe_rf_write(sc, c, 0xef,
+		    rtwe_rf_read(sc, c, 0xef) | 0x80000);
+	for (c = 0; c < 2; c++) {
+		rtwe_rf_write(sc, c, 0x30, 0x18000);
+		rtwe_rf_write(sc, c, 0x31, 0x0000f);
+		rtwe_rf_write(sc, c, 0x32, 0x77fc2);
+	}
+	for (c = 0; c < 2; c++)
+		rtwe_rf_write(sc, c, 0xef,
+		    rtwe_rf_read(sc, c, 0xef) & ~0x80000);
+	rtwe_write_1(sc, 0xa2f, 0x10);
+}
+
 static int
 rtwe_init(struct ifnet *ifp)
 {
@@ -2212,10 +2265,14 @@ rtwe_init(struct ifnet *ifp)
 	rtwe_write_1(sc, R92E_NAV_UPPER, (30000 + 127) / 128);
 	rtwe_write_4(sc, 0x4fc, 0);
 
+	if (sc->sc_boardcal != NULL && sc->sc_boardcal->tx2path)
+		rtwe_tx2path_bb(sc);
 	rtwe_lc_calib(sc);
 	sc->sc_diag_chan = 0;
 	sc->sc_diag_left = 28;		/* two scan passes */
 	rtwe_set_chan(sc, ic->ic_curchan);
+	if (sc->sc_boardcal != NULL && sc->sc_boardcal->tx2path)
+		rtwe_tx2path_rf(sc);
 	rtwe_diag_dump(sc);
 	if (ifp->if_flags & IFF_DEBUG)
 		rtwe_diag_full(sc);
