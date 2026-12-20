@@ -1882,7 +1882,14 @@ rtwe_tx(struct rtwe_softc *sc, struct mbuf *m, struct ieee80211_node *ni)
 	    (IEEE80211_IS_MULTICAST(wh->i_addr1) ? R92E_TXDW0_BMCAST : 0));
 	txd->txdw1 = htole32(SM(R92E_TXDW1_MACID, 0) |
 	    SM(R92E_TXDW1_QSEL, qsel));
-	txd->txdw3 = htole32(R92E_TXDW3_USERATE | R92E_TXDW3_DISDATAFB);
+	/*
+	 * Unicast data starts at the chosen rate and the MAC steps down
+	 * through the DARFRC table on retries (down to 1 Mb/s).  Without
+	 * that, every retry goes out at the same rate and a marginal
+	 * link loses frames.  Management and group frames stay fixed.
+	 */
+	txd->txdw3 = htole32(R92E_TXDW3_USERATE |
+	    (qid == RTWE_QID_BE ? 0 : R92E_TXDW3_DISDATAFB));
 	txd->txdw4 = htole32(SM(R92E_TXDW4_DATARATE, ridx) |
 	    SM(R92E_TXDW4_DRATEFB, 0x1f) | SM(R92E_TXDW4_RTSRATEFB, 0xf));
 	txd->txdw7 = htole32(SM(R92E_TXDW7_BUFSIZE, len));
