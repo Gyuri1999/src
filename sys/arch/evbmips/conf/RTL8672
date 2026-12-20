@@ -55,3 +55,4 @@ pseudo-device	loop		# network loopback
 pseudo-device	pty		# pseudo-terminals
 pseudo-device	bridge		# Wi-Fi access point bridged to the LAN
 pseudo-device	bpfilter	# packet filter (hostapd needs it)
+pseudo-device	npf		# NAT for the routed Wi-Fi network
