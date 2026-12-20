@@ -35,11 +35,18 @@ device	rtsw: ether, ifnet, arp
 attach	rtsw at mainbus
 file	arch/evbmips/rtl8672/if_rtsw.c		rtsw
 
-# SPI NOR flash, read only for now
-device	rtlpcie
+# PCIe root complex: one link, a pci(4) bus with the Wi-Fi chip on it
+device	rtlpcie: pcibus
 attach	rtlpcie at mainbus
 file	arch/evbmips/rtl8672/rtlpcie.c		rtlpcie
 
+# files.pci attaches drivers from these
+include "dev/scsipi/files.scsipi"
+include "dev/ata/files.ata"
+include "dev/i2o/files.i2o"
+include "dev/pci/files.pci"
+
+# SPI NOR flash
 device	rtflash: flashbus
 attach	rtflash at mainbus
 file	arch/evbmips/rtl8672/rtflash.c		rtflash

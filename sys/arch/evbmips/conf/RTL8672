@@ -37,6 +37,8 @@ cpu* 		at mainbus?
 com*		at mainbus?
 rtsw*		at mainbus?		# switch core, LAN ports (polled)
 rtlpcie0	at mainbus?		# PCIe root complex (Wi-Fi card)
+pci*		at rtlpcie?
+rtwe*		at pci? dev ? function ?	# RTL8192EE Wi-Fi
 rtflash0	at mainbus?		# SPI NOR flash (writes: scratch only)
 ehci0		at mainbus?		# USB 2.0 host
 ohci0		at mainbus?		# USB 1.1 host (companion)
@@ -51,3 +53,5 @@ flash*		at flashbus?		# /dev/flash0..4 read only, flash5 scratch
 
 pseudo-device	loop		# network loopback
 pseudo-device	pty		# pseudo-terminals
+pseudo-device	bridge		# Wi-Fi access point bridged to the LAN
+pseudo-device	bpfilter	# packet filter (hostapd needs it)

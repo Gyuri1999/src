@@ -13,7 +13,7 @@ PART=/dev/flash5
 RAW=/dev/rflash5
 TMP=/tmp/saveconf.tar
 FILES="etc/ssh/ssh_host_ed25519_key etc/ssh/ssh_host_ed25519_key.pub
-    root/.ssh/authorized_keys etc/h108n.conf etc/webui.passwd"
+    root/.ssh/authorized_keys etc/h108n.conf etc/webui.passwd etc/hostapd.conf"
 
 if [ "$1" = "-c" ]; then
 	flashctl $PART erase 0 0x10000 >/dev/null && echo 'saveconf: cleared'
