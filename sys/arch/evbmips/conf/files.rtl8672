@@ -54,7 +54,6 @@ file	arch/evbmips/rtl8672/rtflash.c		rtflash
 # Memory disk
 file	dev/md_root.c				memory_disk_hooks
 
-include "dev/scsipi/files.scsipi"
 include "dev/usb/files.usb"
 
 # On-chip USB host (EHCI + OHCI companion), IRQ 10
