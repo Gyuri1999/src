@@ -3,6 +3,7 @@
 file	arch/evbmips/rtl8672/autoconf.c
 file	arch/evbmips/rtl8672/machdep.c
 file	arch/evbmips/rtl8672/rtl8672_bus.c
+file	arch/evbmips/rtl8672/rtl8672_busle.c
 file	arch/evbmips/rtl8672/rtl8672_clock.c
 file	arch/evbmips/rtl8672/rtl8672_dma.c
 file	arch/evbmips/rtl8672/rtl8672_intr.c
@@ -44,3 +45,11 @@ file	arch/evbmips/rtl8672/rtflash.c		rtflash
 
 # Memory disk
 file	dev/md_root.c				memory_disk_hooks
+
+include "dev/scsipi/files.scsipi"
+include "dev/usb/files.usb"
+
+# On-chip USB host (EHCI + OHCI companion), IRQ 10
+attach	ehci at mainbus with ehci_mainbus
+attach	ohci at mainbus with ohci_mainbus
+file	arch/evbmips/rtl8672/rtlusb.c		ehci_mainbus | ohci_mainbus

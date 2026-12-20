@@ -17,6 +17,7 @@ struct rtl8672_config {
 extern struct rtl8672_config rtl8672_configuration;
 
 void	rtl8672_bus_mem_init(bus_space_tag_t, void *);
+void	rtl8672le_bus_mem_init(bus_space_tag_t, void *);
 void	rtl8672_dma_init(struct rtl8672_config *);
 void	rtl8672_delay_calibrate(void);
 

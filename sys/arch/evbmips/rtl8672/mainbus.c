@@ -36,6 +36,8 @@ static const struct mainbusdev mainbusdevs[] = {
 	{ "rtsw",	RTL8672_SWNIC_BASE,	RTL8672_IRQ_ETH		},
 	{ "rtflash",	RTL8672_SPIFLASH_BASE,	-1			},
 	{ "rtlpcie",	0x18b00000,		-1			},
+	{ "ehci",	0x18021000,		RTL8672_IRQ_USB		},
+	{ "ohci",	0x18020000,		RTL8672_IRQ_USB		},
 	{ NULL,		0,			-1			}
 };
 

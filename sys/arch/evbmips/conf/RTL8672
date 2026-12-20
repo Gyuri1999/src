@@ -25,6 +25,7 @@ options 	DDB_HISTORY_SIZE=100
 file-system	FFS		# Berkeley Fast Filesystem
 file-system	MFS		# memory-based filesystem
 file-system	KERNFS		# kernel data-structure filesystem
+file-system	MSDOSFS		# FAT, for USB sticks
 
 # Networking
 options 	INET		# Internet protocols
@@ -37,6 +38,15 @@ com*		at mainbus?
 rtsw*		at mainbus?		# switch core, LAN ports (polled)
 rtlpcie0	at mainbus?		# PCIe root complex (Wi-Fi card)
 rtflash0	at mainbus?		# SPI NOR flash (writes: scratch only)
+ehci0		at mainbus?		# USB 2.0 host
+ohci0		at mainbus?		# USB 1.1 host (companion)
+usb*		at ehci?
+usb*		at ohci?
+uhub*		at usb?
+uhub*		at uhub? port ?
+umass*		at uhub? port ?		# USB mass storage (sticks, disks)
+scsibus*	at umass?
+sd*		at scsibus? target ? lun ?
 flash*		at flashbus?		# /dev/flash0..4 read only, flash5 scratch
 
 pseudo-device	loop		# network loopback
