@@ -33,7 +33,8 @@
  * Station, monitor and hostap mode.  In hostap mode the chip sends the
  * beacon from its beacon queue at every TBTT; net80211 does the rest
  * (association, power-save queues).  Rates are chosen by the driver (no
- * firmware rate adaptation yet), no hardware crypto, no 802.11n.
+ * firmware rate adaptation yet), CCMP in hardware for pairwise keys only,
+ * no 802.11n.
  */
 
 #include <sys/cdefs.h>
@@ -181,6 +182,7 @@ struct rtwe_tx_ring {
 
 struct rtwe_softc {
 	device_t		sc_dev;
+	uint32_t		sc_camused;	/* hardware key slots in use */
 	struct ethercom		sc_ec;
 	struct ieee80211com	sc_ic;
 	int			(*sc_newstate)(struct ieee80211com *,
@@ -266,6 +268,13 @@ static int	rtwe_init(struct ifnet *);
 static void	rtwe_stop(struct ifnet *, int);
 static void	rtwe_set_chan(struct rtwe_softc *, struct ieee80211_channel *);
 static void	rtwe_softintr(void *);
+static int	rtwe_key_alloc(struct ieee80211com *,
+		    const struct ieee80211_key *, ieee80211_keyix *,
+		    ieee80211_keyix *);
+static int	rtwe_key_delete(struct ieee80211com *,
+		    const struct ieee80211_key *);
+static int	rtwe_key_set(struct ieee80211com *,
+		    const struct ieee80211_key *, const uint8_t *);
 
 /* Register access.  The bus keeps every value as it is: see rtlpcie.c. */
 static inline uint8_t
@@ -1086,6 +1095,7 @@ rtwe_hw_config(struct rtwe_softc *sc)
 
 	/* Invalidate the key table. */
 	rtwe_write_4(sc, R92C_CAMCMD, R92C_CAMCMD_POLLING | R92C_CAMCMD_CLR);
+	sc->sc_camused = 0;
 
 	for (i = 0; i < IEEE80211_ADDR_LEN; i++)
 		rtwe_write_1(sc, R92C_MACID + i, ic->ic_myaddr[i]);
@@ -1619,6 +1629,101 @@ rtwe_media_change(struct ifnet *ifp)
 	return error;
 }
 
+/*
+ * Hardware CCMP.  Pairwise keys go into CAM slots 4..31, matched by the
+ * station's address on Tx (receiver) and Rx (transmitter); the MAC
+ * encrypts and appends the MIC, net80211 still builds the CCMP header.
+ * Group keys stay in software (return 0 here and net80211 falls back),
+ * so the default-key machinery of the CAM is not used.
+ */
+#define	RTWE_CAM_FIRST	4
+#define	RTWE_CAM_COUNT	32
+#define	RTWE_SECCFG_TXENC	0x04
+#define	RTWE_SECCFG_RXDEC	0x08
+
+static void
+rtwe_cam_write(struct rtwe_softc *sc, int slot, int word, uint32_t val)
+{
+	int i;
+
+	rtwe_write_4(sc, R92C_CAMWRITE, val);
+	rtwe_write_4(sc, R92C_CAMCMD, R92C_CAMCMD_POLLING |
+	    R92C_CAMCMD_WRITE | SM(R92C_CAMCMD_ADDR, slot * 8 + word));
+	for (i = 0; i < 100; i++) {
+		if ((rtwe_read_4(sc, R92C_CAMCMD) & R92C_CAMCMD_POLLING) == 0)
+			return;
+		DELAY(1);
+	}
+	aprint_error_dev(sc->sc_dev, "CAM write timeout\n");
+}
+
+static int
+rtwe_key_alloc(struct ieee80211com *ic, const struct ieee80211_key *k,
+    ieee80211_keyix *keyix, ieee80211_keyix *rxkeyix)
+{
+	struct rtwe_softc *sc = ic->ic_ifp->if_softc;
+	int i;
+
+	if (&ic->ic_nw_keys[0] <= k &&
+	    k < &ic->ic_nw_keys[IEEE80211_WEP_NKID]) {
+		if ((k->wk_flags & IEEE80211_KEY_SWCRYPT) == 0)
+			return 0;	/* group key: software */
+		*keyix = *rxkeyix = k - ic->ic_nw_keys;
+		return 1;
+	}
+	if (k->wk_flags & IEEE80211_KEY_SWCRYPT) {
+		*keyix = 0;
+		*rxkeyix = IEEE80211_KEYIX_NONE;
+		return 1;
+	}
+	for (i = RTWE_CAM_FIRST; i < RTWE_CAM_COUNT; i++)
+		if ((sc->sc_camused & (1U << i)) == 0) {
+			sc->sc_camused |= 1U << i;
+			*keyix = *rxkeyix = i;
+			return 1;
+		}
+	return 0;			/* CAM full: software */
+}
+
+static int
+rtwe_key_delete(struct ieee80211com *ic, const struct ieee80211_key *k)
+{
+	struct rtwe_softc *sc = ic->ic_ifp->if_softc;
+	int slot = k->wk_keyix;
+
+	if ((k->wk_flags & IEEE80211_KEY_SWCRYPT) ||
+	    slot < RTWE_CAM_FIRST || slot >= RTWE_CAM_COUNT)
+		return 1;
+	rtwe_cam_write(sc, slot, 0, 0);		/* clears the valid bit */
+	sc->sc_camused &= ~(1U << slot);
+	return 1;
+}
+
+static int
+rtwe_key_set(struct ieee80211com *ic, const struct ieee80211_key *k,
+    const uint8_t *mac)
+{
+	struct rtwe_softc *sc = ic->ic_ifp->if_softc;
+	int slot = k->wk_keyix, i;
+
+	if ((k->wk_flags & IEEE80211_KEY_SWCRYPT) ||
+	    slot < RTWE_CAM_FIRST || slot >= RTWE_CAM_COUNT)
+		return 1;
+	if (k->wk_cipher->ic_cipher != IEEE80211_CIPHER_AES_CCM)
+		return 0;
+	/* Key first, valid bit last. */
+	rtwe_cam_write(sc, slot, 0, 0);
+	for (i = 0; i < 4; i++)
+		rtwe_cam_write(sc, slot, 2 + i, le32dec(&k->wk_key[4 * i]));
+	rtwe_cam_write(sc, slot, 1,
+	    mac[2] | mac[3] << 8 | mac[4] << 16 | (uint32_t)mac[5] << 24);
+	rtwe_cam_write(sc, slot, 0,
+	    SM(R92C_CAM_ALGO, R92C_CAM_ALGO_AES) | R92C_CAM_VALID |
+	    (uint32_t)(mac[0] | mac[1] << 8) << R92C_CAM_MACLO_S);
+	rtwe_write_1(sc, R92C_SECCFG, RTWE_SECCFG_TXENC | RTWE_SECCFG_RXDEC);
+	return 1;
+}
+
 static void
 rtwe_newassoc(struct ieee80211_node *ni, int isnew)
 {
@@ -1808,7 +1913,7 @@ rtwe_tx(struct rtwe_softc *sc, struct mbuf *m, struct ieee80211_node *ni)
 {
 	struct ieee80211com *ic = &sc->sc_ic;
 	struct ieee80211_frame *wh;
-	struct ieee80211_key *k;
+	struct ieee80211_key *k = NULL;
 	struct rtwe_tx_ring *ring;
 	struct rtwe_tx_data *data;
 	struct r92e_tx_desc *txd;
@@ -1881,7 +1986,10 @@ rtwe_tx(struct rtwe_softc *sc, struct mbuf *m, struct ieee80211_node *ni)
 	    R92E_TXDW0_FSG | R92E_TXDW0_LSG |
 	    (IEEE80211_IS_MULTICAST(wh->i_addr1) ? R92E_TXDW0_BMCAST : 0));
 	txd->txdw1 = htole32(SM(R92E_TXDW1_MACID, 0) |
-	    SM(R92E_TXDW1_QSEL, qsel));
+	    SM(R92E_TXDW1_QSEL, qsel) |
+	    (k != NULL && (k->wk_flags & IEEE80211_KEY_SWCRYPT) == 0 &&
+	     k->wk_cipher->ic_cipher == IEEE80211_CIPHER_AES_CCM ?
+	     SM(R92E_TXDW1_CIPHER, R92E_TXDW1_CIPHER_AES) : 0));
 	/*
 	 * Unicast data starts at the chosen rate and the MAC steps down
 	 * through the DARFRC table on retries (down to 1 Mb/s).  Without
@@ -2855,7 +2963,8 @@ rtwe_attach(device_t parent, device_t self, void *aux)
 	    IEEE80211_C_HOSTAP |
 	    IEEE80211_C_SHPREAMBLE |
 	    IEEE80211_C_SHSLOT |
-	    IEEE80211_C_WPA;
+	    IEEE80211_C_WPA |
+	    IEEE80211_C_AES_CCM;	/* pairwise CCMP keys in the CAM */
 
 	ic->ic_sup_rates[IEEE80211_MODE_11B] = ieee80211_std_rateset_11b;
 	ic->ic_sup_rates[IEEE80211_MODE_11G] = ieee80211_std_rateset_11g;
@@ -2882,6 +2991,9 @@ rtwe_attach(device_t parent, device_t self, void *aux)
 	if_register(ifp);
 
 	ic->ic_newassoc = rtwe_newassoc;
+	ic->ic_crypto.cs_key_alloc = rtwe_key_alloc;
+	ic->ic_crypto.cs_key_delete = rtwe_key_delete;
+	ic->ic_crypto.cs_key_set = rtwe_key_set;
 	ic->ic_reset = rtwe_reset;
 	sc->sc_newstate = ic->ic_newstate;
 	ic->ic_newstate = rtwe_newstate;
