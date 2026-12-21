@@ -25,6 +25,7 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <sys/kernel.h>
 #include <sys/kmem.h>
 #include <sys/queue.h>
+#include <sys/sysctl.h>
 
 #include <mips/locore.h>
 #include <mips/cpuregs.h>
@@ -125,6 +126,30 @@ evbmips_intr_init(void)
 	rtl8672_delay_calibrate();
 }
 
+/*
+ * Poor man's profiler: with machdep.prof = 1 every clock tick stores the
+ * interrupted PC (bit 0 set if it interrupted an interrupt) in a ring;
+ * machdep.profbuf reads it.  ddb cannot unwind through interrupts here.
+ */
+#define	RTL8672_PROF_N	4096
+static uint32_t rtl8672_prof_buf[RTL8672_PROF_N];
+static int rtl8672_prof_on;
+static u_int rtl8672_prof_idx;
+
+SYSCTL_SETUP(sysctl_rtl8672_prof, "machdep.prof")
+{
+	sysctl_createv(clog, 0, NULL, NULL, CTLFLAG_PERMANENT|CTLFLAG_READWRITE,
+	    CTLTYPE_INT, "prof", SYSCTL_DESCR("clock-tick PC sampler on/off"),
+	    NULL, 0, &rtl8672_prof_on, 0, CTL_MACHDEP, CTL_CREATE, CTL_EOL);
+	sysctl_createv(clog, 0, NULL, NULL, CTLFLAG_PERMANENT|CTLFLAG_READWRITE,
+	    CTLTYPE_INT, "profidx", SYSCTL_DESCR("samples taken"),
+	    NULL, 0, &rtl8672_prof_idx, 0, CTL_MACHDEP, CTL_CREATE, CTL_EOL);
+	sysctl_createv(clog, 0, NULL, NULL, CTLFLAG_PERMANENT,
+	    CTLTYPE_STRUCT, "profbuf", SYSCTL_DESCR("sampled PCs (ring)"),
+	    NULL, 0, rtl8672_prof_buf, sizeof(rtl8672_prof_buf),
+	    CTL_MACHDEP, CTL_CREATE, CTL_EOL);
+}
+
 void
 evbmips_iointr(int ipl, uint32_t ipending, struct clockframe *cf)
 {
@@ -136,6 +161,9 @@ evbmips_iointr(int ipl, uint32_t ipending, struct clockframe *cf)
 		RTL8672_REG(RTL8672_TCIR) =
 		    RTL8672_TCIR_TC0IE | RTL8672_TCIR_TC0IP;
 		rtl8672_clock_ev.ev_count++;
+		if (rtl8672_prof_on)
+			rtl8672_prof_buf[rtl8672_prof_idx++ % RTL8672_PROF_N] =
+			    (uint32_t)cf->pc | (cf->intr ? 1 : 0);
 		hardclock(cf);
 	}
 
