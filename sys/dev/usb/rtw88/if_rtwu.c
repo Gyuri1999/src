@@ -139,6 +139,7 @@ extern const size_t rtw8822b_fw_size;
 #define RTWU_TX_TIMEOUT		5000
 #define RTWU_IOERR_MAX		8	/* consecutive errors: chip is gone */
 #define RTWU_RXERR_MAX		32	/* consecutive Rx transfer errors */
+#define RTWU_RXSTALL_WD		3	/* watchdogs (2 s) without Rx: reinit */
 
 /* from main.c */
 #define RA_MASK_CCK_RATES	0x0000f
@@ -277,11 +278,15 @@ struct rtwu_softc {
 	kmutex_t		sc_sync_mtx;
 	int			sc_ioerr;		/* consecutive */
 	int			sc_rxerr;		/* consecutive */
+	volatile u_int		sc_rxdone;		/* Rx transfers completed */
+	u_int			sc_rxseen;		/* sc_rxdone at the last watchdog */
+	int			sc_rxidle;		/* watchdogs without one */
 	volatile bool		sc_dead;		/* chip stopped answering */
 	volatile bool		sc_dying;		/* detaching */
 
 	/* deferred work */
 	struct usb_task		sc_task;
+	struct usb_task		sc_reset_task;	/* Rx stall: init again */
 	kmutex_t		sc_cmd_mtx;
 	kmutex_t		sc_media_mtx;	/* adaptive: media changes reinit the chip */
 	struct rtwu_cmd		sc_cmd[RTWU_CMD_COUNT];
@@ -310,6 +315,7 @@ struct rtwu_softc {
 
 	struct evcnt		sc_ev_rx;
 	struct evcnt		sc_ev_rxerr;
+	struct evcnt		sc_ev_rxstall;
 	struct evcnt		sc_ev_tx;
 	struct evcnt		sc_ev_c2h;
 	struct evcnt		sc_ev_bcn;
@@ -387,6 +393,8 @@ CFATTACH_DECL_NEW(rtwu, sizeof(struct rtwu_softc), rtwu_match,
 
 static int	rtwu_init(struct ifnet *);
 static void	rtwu_stop(struct ifnet *, int);
+static void	rtwu_rx_stall_check(struct rtwu_softc *);
+static void	rtwu_reset_task(void *);
 static void	rtwu_start(struct ifnet *);
 static void	rtwu_task(void *);
 static void	rtwu_add_task(struct rtwu_softc *);
@@ -1920,6 +1928,50 @@ rtwu_watchdog_task(struct rtwu_softc *sc)
 	rtwdev->watch_dog_cnt++;
 out:
 	mutex_unlock(&rtwdev->mutex);
+	rtwu_rx_stall_check(sc);
+}
+
+/*
+ * Under heavy download the chip can stop handing Rx transfers back for
+ * good (not even beacons arrive; no USB error either).  Taking the
+ * interface down and up cures it, so do the same here: when a running
+ * interface completed no Rx transfer in RTWU_RXSTALL_WD watchdog periods
+ * (2 s each), initialise the chip again.  wpa_supplicant or hostapd
+ * then associate again as after a link loss.
+ */
+static void
+rtwu_rx_stall_check(struct rtwu_softc *sc)
+{
+	u_int done = sc->sc_rxdone;
+
+	if (done != sc->sc_rxseen || sc->sc_dead ||
+	    !(sc->sc_flags & RTWU_FLAG_RUNNING)) {
+		sc->sc_rxseen = done;
+		sc->sc_rxidle = 0;
+		return;
+	}
+	if (++sc->sc_rxidle < RTWU_RXSTALL_WD)
+		return;
+	sc->sc_rxidle = 0;
+	sc->sc_ev_rxstall.ev_count++;
+	device_printf(sc->sc_dev, "Rx stalled, reinitialising\n");
+	/* not from here: rtwu_stop waits for sc_task, which runs this */
+	if (!sc->sc_dying)
+		usb_add_task(sc->sc_udev, &sc->sc_reset_task, USB_TASKQ_DRIVER);
+}
+
+static void
+rtwu_reset_task(void *arg)
+{
+	struct rtwu_softc *sc = arg;
+	struct ifnet *ifp = GET_IFP(sc);
+
+	if (sc->sc_dying)
+		return;
+	IFNET_LOCK(ifp);
+	if ((ifp->if_flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING))
+		(void)rtwu_init(ifp);
+	IFNET_UNLOCK(ifp);
 }
 
 static void
@@ -2206,6 +2258,7 @@ rtwu_rxeof(struct usbd_xfer *xfer, void *priv, usbd_status status)
 		goto resubmit;
 	}
 	sc->sc_rxerr = 0;
+	sc->sc_rxdone++;
 	usbd_get_xfer_status(xfer, NULL, NULL, &len, NULL);
 	if (len >= 24 && (sc->sc_flags & RTWU_FLAG_RUNNING))
 		rtwu_rx_parse(sc, data->buf, len);
@@ -3002,6 +3055,7 @@ rtwu_attach(device_t parent, device_t self, void *aux)
 	for (i = 0; i < RTW_USB_EP_MAX; i++)
 		TAILQ_INIT(&sc->sc_tx_free[i]);
 	usb_init_task(&sc->sc_task, rtwu_task, sc, 0);
+	usb_init_task(&sc->sc_reset_task, rtwu_reset_task, sc, 0);
 	callout_init(&sc->sc_scan_to, 0);
 	callout_setfunc(&sc->sc_scan_to, rtwu_next_scan, sc);
 	callout_init(&sc->sc_wd_to, 0);
@@ -3167,6 +3221,8 @@ rtwu_attach(device_t parent, device_t self, void *aux)
 	    device_xname(self), "rx");
 	evcnt_attach_dynamic(&sc->sc_ev_rxerr, EVCNT_TYPE_MISC, NULL,
 	    device_xname(self), "rx errors");
+	evcnt_attach_dynamic(&sc->sc_ev_rxstall, EVCNT_TYPE_MISC, NULL,
+	    device_xname(self), "rx stall resets");
 	evcnt_attach_dynamic(&sc->sc_ev_tx, EVCNT_TYPE_MISC, NULL,
 	    device_xname(self), "tx");
 	evcnt_attach_dynamic(&sc->sc_ev_c2h, EVCNT_TYPE_MISC, NULL,
@@ -3205,12 +3261,15 @@ rtwu_detach(device_t self, int flags)
 		rtwu_stop(ifp, 1);
 		splx(s);
 		sc->sc_dying = true;
+		usb_rem_task_wait(sc->sc_udev, &sc->sc_reset_task,
+		    USB_TASKQ_DRIVER, NULL);
 		usb_rem_task_wait(sc->sc_udev, &sc->sc_task, USB_TASKQ_DRIVER,
 		    NULL);
 		if (sc->sc_sysctllog != NULL)
 			sysctl_teardown(&sc->sc_sysctllog);
 		evcnt_detach(&sc->sc_ev_rx);
 		evcnt_detach(&sc->sc_ev_rxerr);
+		evcnt_detach(&sc->sc_ev_rxstall);
 		evcnt_detach(&sc->sc_ev_tx);
 		evcnt_detach(&sc->sc_ev_c2h);
 		evcnt_detach(&sc->sc_ev_bcn);
