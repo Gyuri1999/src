@@ -54,6 +54,7 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <sys/ioctl.h>
 #include <sys/errno.h>
 #include <sys/bus.h>
+#include <sys/sysctl.h>
 
 #include <net/if.h>
 #include <net/if_dl.h>
@@ -124,6 +125,20 @@ struct rtsw_softc {
 	int			sc_txtail;	/* next descriptor to fill */
 	int			sc_txcnt;	/* descriptors in flight */
 
+	/*
+	 * WAN port: one switch port split off into a VLAN of its own and
+	 * shown as a second interface (rtsw1); -1 when every port is LAN.
+	 */
+	struct ethercom		sc_wec;
+	struct ifmedia		sc_wmedia;
+	uint8_t			sc_wenaddr[ETHER_ADDR_LEN];
+	int			sc_wanport;
+	int			sc_wanvtag;	/* tx: put the WAN VLAN in ph_vlan */
+	uint32_t		sc_vlanword;	/* LAN VLAN entry at attach */
+	int			sc_lanvid;
+	uint32_t		sc_rxport[8];	/* frames per source port */
+	char			sc_rxportstr[96];
+
 	int			sc_dbgticks;	/* bring-up diagnostics */
 	int			sc_dbgprints;
 	int			sc_dbgrx;
@@ -164,6 +179,10 @@ static void	rtsw_quiesce(struct rtsw_softc *);
 static void	*rtsw_hw2kva(struct rtsw_softc *, uint32_t, size_t);
 static void	rtsw_dump(struct rtsw_softc *, const char *);
 static int	rtsw_mediachange(struct ifnet *);
+static int	rtsw_set_wanport(struct rtsw_softc *, int);
+static void	rtsw_sysctl_setup(struct rtsw_softc *);
+static int	rtsw_winit(struct ifnet *);
+static void	rtsw_wstop(struct ifnet *, int);
 static void	rtsw_mediastatus(struct ifnet *, struct ifmediareq *);
 
 CFATTACH_DECL_NEW(rtsw, sizeof(struct rtsw_softc),
@@ -194,6 +213,18 @@ rtsw_match(device_t parent, cfdata_t cf, void *aux)
 #define	 PCRP_LOADER_OFF	 (1U << 25)
 #define	 PCRP_LOADER_ON		 (1U << 0)
 #define	SWCORE_REG(o)		(*(volatile uint32_t *)(RTSW_SWCORE + (o)))
+
+/* VLANs (RTL865xC layout; values seen live on the H108N). */
+#define	RTSW_PVCR(port)		(0xa08 + 4 * ((port) / 2))	/* PVID, 12 bits per port */
+#define	RTSW_SWTACR		0xd00	/* table access: 1 start, 4<<1 force */
+#define	 SWTACR_START		 1U
+#define	 SWTACR_FORCE		 (4U << 1)
+#define	RTSW_SWTASR		0xd04	/* table access status: 1 failed */
+#define	RTSW_SWTAA		0xd08	/* table entry address */
+#define	RTSW_TCR(n)		(0xd20 + 4 * (n))	/* table entry data */
+#define	RTSW_TBL(type, idx)	(0x1b000000U + ((type) << 16) + (idx) * 32)
+#define	RTSW_VLANADDR(vid)	MIPS_PHYS_TO_KSEG1(RTSW_TBL(6, vid))
+#define	RTSW_VLANTBL(vid)	(*(volatile uint32_t *)RTSW_VLANADDR(vid))
 
 static int
 rtsw_mdio_wait(void)
@@ -319,6 +350,35 @@ rtsw_attach(device_t parent, device_t self, void *aux)
 	if_attach(ifp);
 	if_deferred_start_init(ifp, NULL);
 	ether_ifattach(ifp, sc->sc_enaddr);
+
+	/* The WAN side: no port of its own until hw.rtsw0.wanport is set. */
+	sc->sc_wanport = -1;
+	sc->sc_lanvid = SWCORE_REG(RTSW_PVCR(0)) & 0xfff;
+	sc->sc_vlanword = RTSW_VLANTBL(sc->sc_lanvid);
+	memcpy(sc->sc_wenaddr, sc->sc_enaddr, sizeof(sc->sc_wenaddr));
+	sc->sc_wenaddr[ETHER_ADDR_LEN - 1] = 0x02;
+	ifp = &sc->sc_wec.ec_if;
+	snprintf(ifp->if_xname, IFNAMSIZ, "rtsw%d", device_unit(self) + 1);
+	ifp->if_softc = sc;
+	ifp->if_flags = IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST;
+	ifp->if_ioctl = rtsw_ioctl;
+	ifp->if_start = rtsw_start;
+	ifp->if_init = rtsw_winit;
+	ifp->if_stop = rtsw_wstop;
+	IFQ_SET_MAXLEN(&ifp->if_snd, RTSW_NTX * 2);
+	IFQ_SET_READY(&ifp->if_snd);
+	sc->sc_wec.ec_ifmedia = &sc->sc_wmedia;
+	ifmedia_init(&sc->sc_wmedia, 0, rtsw_mediachange, rtsw_mediastatus);
+	ifmedia_add(&sc->sc_wmedia, IFM_ETHER | IFM_AUTO, 0, NULL);
+	ifmedia_set(&sc->sc_wmedia, IFM_ETHER | IFM_AUTO);
+	if_attach(ifp);
+	if_deferred_start_init(ifp, NULL);
+	ether_ifattach(ifp, sc->sc_wenaddr);
+	aprint_normal_dev(self, "LAN VLAN %d (entry %08x); %s is the WAN port "
+	    "interface, off until hw.%s.wanport is set\n", sc->sc_lanvid,
+	    sc->sc_vlanword, ifp->if_xname, device_xname(self));
+
+	rtsw_sysctl_setup(sc);
 	return;
 
 fail:
@@ -470,6 +530,10 @@ rtsw_stop(struct ifnet *ifp, int disable)
 static void
 rtsw_start(struct ifnet *ifp)
 {
+	struct rtsw_softc *sc0 = ifp->if_softc;
+	const bool wan = (ifp == &sc0->sc_wec.ec_if);
+	const uint8_t wbit = sc0->sc_wanport >= 0 ? 1U << sc0->sc_wanport : 0;
+	const uint8_t ports = wan ? wbit : (RTSW_ALL_PORTS & ~wbit);
 	struct rtsw_softc *sc = ifp->if_softc;
 	struct rtsw_pkthdr *ph;
 	struct rtsw_mbuf *mb;
@@ -479,6 +543,12 @@ rtsw_start(struct ifnet *ifp)
 
 	if ((ifp->if_flags & IFF_RUNNING) == 0)
 		return;
+	if (ports == 0) {		/* WAN interface without a port */
+		IFQ_PURGE(&ifp->if_snd);
+		return;
+	}
+	if ((sc->sc_ec.ec_if.if_flags & IFF_RUNNING) == 0)
+		return;			/* the CPU port's DMA is off */
 
 	rtsw_txeof(sc);
 
@@ -512,8 +582,8 @@ rtsw_start(struct ifnet *ifp)
 		ph->ph_info1 = 0;
 		ph->ph_info2 = 0;
 		ph->ph_flags = PH_FLAGS_USED | PH_FLAGS_OUTGOING;
-		ph->ph_portlist = RTSW_ALL_PORTS;
-		ph->ph_vlan = 0;
+		ph->ph_portlist = ports;
+		ph->ph_vlan = (wan && sc->sc_wanvtag) ? sc->sc_lanvid + 1 : 0;
 		ph->ph_flags2 = 0;
 		mb->mb_len = mb->mb_extsize = len + ETHER_CRC_LEN;
 		mb->mb_data = mb->mb_extbuf =
@@ -623,8 +693,21 @@ rtsw_rxeof(struct rtsw_softc *sc)
 			    (const void *)d, d[0], d[1], d[2], d[3], d[4],
 			    d[5], d[12], d[13]);
 		}
-		m_set_rcvif(m, ifp);
-		if_percpuq_enqueue(ifp->if_percpuq, m);
+		{
+			struct ifnet *rifp = ifp;
+			int src = ph->ph_portlist & 7;
+
+			sc->sc_rxport[src]++;
+			if (sc->sc_wanport >= 0 && src == sc->sc_wanport) {
+				rifp = &sc->sc_wec.ec_if;
+				if ((rifp->if_flags & IFF_RUNNING) == 0) {
+					m_freem(m);
+					goto next;
+				}
+			}
+			m_set_rcvif(m, rifp);
+			if_percpuq_enqueue(rifp->if_percpuq, m);
+		}
 
 	next:
 		/* give the pkthdr and the next mbuf back to the switch */
@@ -692,6 +775,8 @@ rtsw_tick(void *arg)
 	}
 	if (!IFQ_IS_EMPTY(&ifp->if_snd))
 		rtsw_start(ifp);
+	if (!IFQ_IS_EMPTY(&sc->sc_wec.ec_if.if_snd))
+		rtsw_start(&sc->sc_wec.ec_if);
 	splx(s);
 
 	if (ifp->if_flags & IFF_RUNNING)
@@ -743,4 +828,162 @@ rtsw_dump(struct rtsw_softc *sc, const char *where)
 	    CSR_READ_4(sc, RTSW_CPURPDCR(0)), CSR_READ_4(sc, RTSW_CPURPDCR(1)),
 	    CSR_READ_4(sc, RTSW_CPUTPDCR(0)), CSR_READ_4(sc, RTSW_CPUTPDCR(1)),
 	    CSR_READ_4(sc, RTSW_CPUQDM(0)));
+}
+
+/*
+ * The WAN interface shares the CPU port's DMA with rtsw0: bringing it up
+ * only marks it running (and starts the DMA if rtsw0 is down).
+ */
+static int
+rtsw_winit(struct ifnet *ifp)
+{
+	struct rtsw_softc *sc = ifp->if_softc;
+	int error = 0;
+
+	if ((sc->sc_ec.ec_if.if_flags & IFF_RUNNING) == 0)
+		error = rtsw_init(&sc->sc_ec.ec_if);
+	if (error == 0)
+		ifp->if_flags |= IFF_RUNNING;
+	return error;
+}
+
+static void
+rtsw_wstop(struct ifnet *ifp, int disable)
+{
+
+	ifp->if_flags &= ~IFF_RUNNING;
+	IFQ_PURGE(&ifp->if_snd);
+}
+
+/*
+ * Switch tables (VLAN, interface, ...) of this RTL865xC-style core are
+ * readable at 0xbb000000 + (type << 16) + index * 32 but only written
+ * through the table access registers: data in TCR0.., the entry address
+ * in SWTAA, then a command in SWTACR.
+ */
+static int
+rtsw_table_write(bus_addr_t addr, const uint32_t *w, int nwords)
+{
+	int i;
+
+	for (i = 0; i < 100000 && (SWCORE_REG(RTSW_SWTACR) & 1); i++)
+		continue;
+	for (i = 0; i < 8; i++)
+		SWCORE_REG(RTSW_TCR(i)) = i < nwords ? w[i] : 0;
+	SWCORE_REG(RTSW_SWTAA) = addr;
+	SWCORE_REG(RTSW_SWTACR) = SWTACR_START | SWTACR_FORCE;
+	for (i = 0; i < 100000 && (SWCORE_REG(RTSW_SWTACR) & 1); i++)
+		continue;
+	return (SWCORE_REG(RTSW_SWTASR) & 1) ? EIO : 0;
+}
+
+/* VLAN entry word 0: member ports in bits 0-8, untagged ports in 9-17. */
+#define	VLAN_MEMBERS(w)		((w) & 0x1ff)
+#define	VLAN_UNTAG(w)		(((w) >> 9) & 0x1ff)
+#define	VLAN_WORD(w, mem, untag) \
+	(((w) & ~0x3ffffU) | ((mem) & 0x1ff) | (((untag) & 0x1ff) << 9))
+
+static void
+rtsw_set_pvid(int port, int vid)
+{
+	uint32_t v = SWCORE_REG(RTSW_PVCR(port));
+	int sh = (port & 1) * 16;
+
+	SWCORE_REG(RTSW_PVCR(port)) = (v & ~(0xfffU << sh)) | (vid << sh);
+}
+
+/*
+ * Move one port into a VLAN of its own (LAN VLAN + 1), or (port -1) put
+ * every port back into the LAN VLAN as the stock firmware left them.
+ */
+static int
+rtsw_set_wanport(struct rtsw_softc *sc, int port)
+{
+	uint32_t lan = sc->sc_vlanword, wan;
+	const int wvid = sc->sc_lanvid + 1;
+	int error, s;
+
+	if (port < -1 || port > 4 || (port >= 0 &&
+	    (VLAN_MEMBERS(lan) & (1U << port)) == 0))
+		return EINVAL;
+	s = splnet();
+	if (sc->sc_wanport >= 0)
+		rtsw_set_pvid(sc->sc_wanport, sc->sc_lanvid);
+	if (port >= 0) {
+		const uint32_t bit = 1U << port;
+
+		wan = VLAN_WORD(lan, bit, bit);
+		lan = VLAN_WORD(lan, VLAN_MEMBERS(lan) & ~bit,
+		    VLAN_UNTAG(lan) & ~bit);
+		error = rtsw_table_write(RTSW_VLANADDR(wvid), &wan, 1);
+		if (error == 0)
+			error = rtsw_table_write(RTSW_VLANADDR(sc->sc_lanvid),
+			    &lan, 1);
+		if (error == 0)
+			rtsw_set_pvid(port, wvid);
+	} else {
+		error = rtsw_table_write(RTSW_VLANADDR(sc->sc_lanvid),
+		    &lan, 1);
+	}
+	if (error == 0)
+		sc->sc_wanport = port;
+	splx(s);
+	aprint_normal_dev(sc->sc_dev, "WAN port %d: LAN VLAN %08x, WAN VLAN "
+	    "%08x%s\n", port, RTSW_VLANTBL(sc->sc_lanvid), RTSW_VLANTBL(wvid),
+	    error ? " (table write failed)" : "");
+	return error;
+}
+
+static int
+rtsw_sysctl_wanport(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct rtsw_softc *sc = node.sysctl_data;
+	int port = sc->sc_wanport, error;
+
+	node.sysctl_data = &port;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	return rtsw_set_wanport(sc, port);
+}
+
+static int
+rtsw_sysctl_rxports(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct rtsw_softc *sc = node.sysctl_data;
+	char *p = sc->sc_rxportstr;
+	size_t left = sizeof(sc->sc_rxportstr);
+	int i, n;
+
+	for (i = 0; i < 8; i++) {
+		n = snprintf(p, left, "%s%u", i ? " " : "", sc->sc_rxport[i]);
+		if (n < 0 || (size_t)n >= left)
+			break;
+		p += n;
+		left -= n;
+	}
+	node.sysctl_data = sc->sc_rxportstr;
+	return sysctl_lookup(SYSCTLFN_CALL(&node));
+}
+
+static void
+rtsw_sysctl_setup(struct rtsw_softc *sc)
+{
+	const struct sysctlnode *rnode;
+
+	if (sysctl_createv(NULL, 0, NULL, &rnode, 0, CTLTYPE_NODE,
+	    device_xname(sc->sc_dev), SYSCTL_DESCR("switch CPU port"),
+	    NULL, 0, NULL, 0, CTL_HW, CTL_CREATE, CTL_EOL) != 0)
+		return;
+	sysctl_createv(NULL, 0, &rnode, NULL, CTLFLAG_READWRITE, CTLTYPE_INT,
+	    "wanport", SYSCTL_DESCR("switch port of the WAN interface (-1: none)"),
+	    rtsw_sysctl_wanport, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(NULL, 0, &rnode, NULL, CTLFLAG_READWRITE, CTLTYPE_INT,
+	    "wanvtag", SYSCTL_DESCR("tx: WAN VLAN id in the packet header"),
+	    NULL, 0, &sc->sc_wanvtag, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(NULL, 0, &rnode, NULL, CTLFLAG_READONLY, CTLTYPE_STRING,
+	    "rxports", SYSCTL_DESCR("received frames per source port"),
+	    rtsw_sysctl_rxports, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
 }
