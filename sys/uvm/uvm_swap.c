@@ -2140,7 +2140,7 @@ static int
 sysctl_kern_uvm_swap_encrytp(SYSCTLFN_ARGS)
 {
 	struct sysctlnode node;
-	int swap_encrypt = uvm_swap_encrypt;
+	bool swap_encrypt = uvm_swap_encrypt;	/* CTLTYPE_BOOL: not int (big-endian) */
 	int error;
 
 	node = *rnode;

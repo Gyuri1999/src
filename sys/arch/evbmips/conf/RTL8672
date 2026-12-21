@@ -14,6 +14,7 @@ options 	NOFPU		# No FPU
 options 	FPEMUL		# emulate FPU insn
 
 options 	HZ=100
+options 	VMSWAP_DEFAULT_PLAINTEXT	# swap on the USB stick: AES per page costs ~30% CPU
 options 	MSGBUFSIZE=16384
 
 # Debugging
