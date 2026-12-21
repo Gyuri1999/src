@@ -2543,6 +2543,9 @@ rtwe_iqk(struct rtwe_softc *sc)
 
 	for (p = 0; p < 2; p++)
 		rtwe_iqk_fill(sc, p, &res[p]);
+	if ((sc->sc_ec.ec_if.if_flags & IFF_DEBUG) == 0 && res[0].tx_ok &&
+	    res[0].rx_ok && res[1].tx_ok && res[1].rx_ok)
+		return;
 	printf("%s: iqk A tx %s %03x/%03x rx %s %03x/%03x, "
 	    "B tx %s %03x/%03x rx %s %03x/%03x\n", device_xname(sc->sc_dev),
 	    res[0].tx_ok ? "ok" : "FAIL", res[0].tx_x, res[0].tx_y,
@@ -2674,13 +2677,15 @@ rtwe_init(struct ifnet *ifp)
 		rtwe_iqk(sc);
 	rtwe_lc_calib(sc);
 	sc->sc_diag_chan = 0;
-	sc->sc_diag_left = 28;		/* two scan passes */
+	/* Bring-up diagnostics only with "ifconfig rtwe0 debug". */
+	sc->sc_diag_left = (ifp->if_flags & IFF_DEBUG) ? 28 : 0;
 	rtwe_set_chan(sc, ic->ic_curchan);
 	if (sc->sc_boardcal != NULL && sc->sc_boardcal->tx2path)
 		rtwe_tx2path_rf(sc);
-	rtwe_diag_dump(sc);
-	if (ifp->if_flags & IFF_DEBUG)
+	if (ifp->if_flags & IFF_DEBUG) {
+		rtwe_diag_dump(sc);
 		rtwe_diag_full(sc);
+	}
 
 	/* Let Tx through, clear and enable interrupts. */
 	rtwe_write_1(sc, R92C_TXPAUSE, 0);
@@ -2692,7 +2697,7 @@ rtwe_init(struct ifnet *ifp)
 	rtwe_write_4(sc, R92E_HIMR, sc->sc_imr);
 	rtwe_write_4(sc, R92E_HIMRE, RTWE_INTE_ENABLE);
 
-	sc->sc_rxdump = 4;
+	sc->sc_rxdump = (ifp->if_flags & IFF_DEBUG) ? 4 : 0;
 	ifp->if_flags &= ~IFF_OACTIVE;
 	ifp->if_flags |= IFF_RUNNING;
 	callout_schedule(&sc->sc_poll_to, mstohz(100));
