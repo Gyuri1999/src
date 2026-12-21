@@ -46,8 +46,9 @@
  * Station and hostap mode, 802.11a/b/g, 20 MHz, no 802.11n/ac.  Rates
  * of unicast data are chosen by the firmware (RA, H2C RA_INFO per
  * associated station); management and group frames go out at the
- * lowest rate.  CCMP pairwise keys in hardware when hw.rtwuN.hwcrypt is
- * 1 (default 0: software crypto); group keys always in software.
+ * lowest rate.  CCMP pairwise keys in hardware unless hw.rtwuN.hwcrypt
+ * is 0 (software AES takes all of this CPU at ~6 Mbit/s; hardware: ~14);
+ * group keys always in software.
  * In hostap mode the beacon lives in the chip's reserved page and is
  * sent by the MAC at every TBTT; it is reloaded when the TIM changes.
  *
@@ -2986,6 +2987,7 @@ rtwu_attach(device_t parent, device_t self, void *aux)
 	sc->sc_dev = self;
 	sc->sc_udev = uaa->uaa_device;
 	sc->sc_debug = rtwu_debug_default;
+	sc->sc_hwcrypt = 1;
 
 	aprint_naive("\n");
 	aprint_normal("\n");
