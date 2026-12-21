@@ -1,0 +1,13 @@
+rtw8822b_fw.c
+=============
+
+rtw8822b_fw.c contains, unmodified and as a C byte array, the file
+rtw88/rtw8822b_fw.bin from the linux-firmware repository
+(https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git).
+
+It is Realtek's RTL8822B Wi-Fi firmware.  The linux-firmware WHENCE file
+lists it under the rtw88 driver as "Redistributable", under the licence
+in LICENCE.rtlwifi_firmware.txt (Realtek's rtlwifi firmware licence: the
+firmware may be redistributed in binary form, without modification).
+
+The licence text is in LICENCE.rtlwifi_firmware.txt next to this file.

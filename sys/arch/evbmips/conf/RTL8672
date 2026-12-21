@@ -47,6 +47,7 @@ usb*		at ohci?
 uhub*		at usb?
 uhub*		at uhub? port ?
 umass*		at uhub? port ?		# USB mass storage (sticks, disks)
+rtwu*		at uhub? port ?		# RTL8822BU Wi-Fi (Archer T3U Plus)
 scsibus*	at umass?
 sd*		at scsibus? target ? lun ?
 flash*		at flashbus?		# /dev/flash0..4 read only, flash5 scratch

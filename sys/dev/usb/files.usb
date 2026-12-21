@@ -540,6 +540,37 @@ device	urtwn: ether, ifnet, arp, wlan, firmload
 attach	urtwn at usbdevif
 file	dev/usb/if_urtwn.c              urtwn
 
+# Realtek RTL8822BU 802.11ac (rtw88 chip code from Linux, firmware built in)
+device	rtwu: ether, ifnet, arp, wlan
+attach	rtwu at usbdevif
+file	dev/usb/rtw88/if_rtwu.c		rtwu
+file	dev/usb/rtw88/rtw88_compat.c	rtwu
+file	dev/usb/rtw88/coex_wifionly.c	rtwu
+file	dev/usb/rtw88/bf.c		rtwu
+file	dev/usb/rtw88/efuse.c		rtwu
+file	dev/usb/rtw88/fw.c		rtwu
+file	dev/usb/rtw88/mac.c		rtwu
+file	dev/usb/rtw88/phy.c		rtwu
+file	dev/usb/rtw88/sec.c		rtwu
+file	dev/usb/rtw88/util.c		rtwu
+file	dev/usb/rtw88/rtw8822b.c	rtwu
+file	dev/usb/rtw88/rtw8822b_table.c	rtwu
+file	dev/usb/rtw88/rtw8822b_fw.c	rtwu
+# upstream Linux code: warnings must not stop the build
+makeoptions	rtwu	"CWARNFLAGS.if_rtwu.c"+="-Wno-error"
+makeoptions	rtwu	"CWARNFLAGS.rtw88_compat.c"+="-Wno-error"
+makeoptions	rtwu	"CWARNFLAGS.coex_wifionly.c"+="-Wno-error"
+makeoptions	rtwu	"CWARNFLAGS.bf.c"+="-Wno-error"
+makeoptions	rtwu	"CWARNFLAGS.efuse.c"+="-Wno-error"
+makeoptions	rtwu	"CWARNFLAGS.fw.c"+="-Wno-error"
+makeoptions	rtwu	"CWARNFLAGS.mac.c"+="-Wno-error"
+makeoptions	rtwu	"CWARNFLAGS.phy.c"+="-Wno-error"
+makeoptions	rtwu	"CWARNFLAGS.sec.c"+="-Wno-error"
+makeoptions	rtwu	"CWARNFLAGS.util.c"+="-Wno-error"
+makeoptions	rtwu	"CWARNFLAGS.rtw8822b.c"+="-Wno-error"
+makeoptions	rtwu	"CWARNFLAGS.rtw8822b_table.c"+="-Wno-error"
+makeoptions	rtwu	"CWARNFLAGS.rtw8822b_fw.c"+="-Wno-error"
+
 # Realtek RTL8187/RTL8187B 802.11b/g USB wireless adapter
 device	urtw: ether, ifnet, arp, wlan
 attach	urtw at usbdevif
