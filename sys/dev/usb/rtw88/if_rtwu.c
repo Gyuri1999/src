@@ -282,6 +282,7 @@ struct rtwu_softc {
 	/* deferred work */
 	struct usb_task		sc_task;
 	kmutex_t		sc_cmd_mtx;
+	kmutex_t		sc_media_mtx;	/* adaptive: media changes reinit the chip */
 	struct rtwu_cmd		sc_cmd[RTWU_CMD_COUNT];
 	int			sc_cmd_cur, sc_cmd_next, sc_cmd_queued;
 	struct rtwu_c2h		sc_c2h[RTWU_C2H_COUNT];
@@ -3142,7 +3143,13 @@ rtwu_attach(device_t parent, device_t self, void *aux)
 	ic->ic_node_free = rtwu_node_free;
 	sc->sc_set_tim = ic->ic_set_tim;
 	ic->ic_set_tim = rtwu_set_tim;
-	ieee80211_media_init(ic, rtwu_media_change, ieee80211_media_status);
+	/*
+	 * The default ifmedia lock is a spin mutex held across
+	 * rtwu_media_change, which sleeps on USB I/O: use an adaptive one.
+	 */
+	mutex_init(&sc->sc_media_mtx, MUTEX_DEFAULT, IPL_NONE);
+	ieee80211_media_init_with_lock(ic, rtwu_media_change,
+	    ieee80211_media_status, &sc->sc_media_mtx);
 
 	bpf_attach2(ifp, DLT_IEEE802_11_RADIO,
 	    sizeof(struct ieee80211_frame) + IEEE80211_RADIOTAP_HDRLEN,
@@ -3208,6 +3215,7 @@ rtwu_detach(device_t self, int flags)
 		bpf_detach(ifp);
 		ieee80211_ifdetach(&sc->sc_ic);
 		if_detach(ifp);
+		mutex_destroy(&sc->sc_media_mtx);
 		usbd_add_drv_event(USB_EVENT_DRIVER_DETACH, sc->sc_udev,
 		    sc->sc_dev);
 	}
