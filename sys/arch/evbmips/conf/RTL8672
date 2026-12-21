@@ -18,7 +18,7 @@ options 	VMSWAP_DEFAULT_PLAINTEXT	# swap on the USB stick: AES per page costs ~3
 options 	MSGBUFSIZE=16384
 
 # Debugging
-options 	DIAGNOSTIC	# extra kernel sanity checking
+#options 	DIAGNOSTIC	# extra kernel sanity checking (costs CPU per packet)
 options 	DDB		# kernel dynamic debugger
 options 	DDB_HISTORY_SIZE=100
 
