@@ -156,6 +156,10 @@ struct bnw_node {
 	struct ieee80211_amrr_node bn_amn;
 	uint8_t			bn_mcs;		/* 802.11n: transmit rate */
 	uint8_t			bn_maxmcs;
+	uint8_t			bn_htseq;	/* counts frames, for probes */
+	/* by MCS: frames, those acknowledged at once, their share in 1/256 */
+	uint16_t		bn_htcnt[8], bn_htok[8];
+	uint16_t		bn_htprob[8];	/* 0: not known */
 };
 
 struct bnw_softc {
@@ -865,10 +869,14 @@ bnw_txeof(struct bnw_softc *sc)
 
 				/* bits 12-15: number of transmissions */
 				bn->bn_amn.amn_txcnt++;
+				if (sc->sc_txmcs[slot] >= 0)
+					bn->bn_htcnt[sc->sc_txmcs[slot]]++;
 				if (!(v0 & 2) || ((v0 >> 12) & 0xf) > 1)
 					bn->bn_amn.amn_retrycnt++;
-				else if (sc->sc_txmcs[slot] >= 0)
+				else if (sc->sc_txmcs[slot] >= 0) {
 					sc->sc_nmcsok[sc->sc_txmcs[slot]]++;
+					bn->bn_htok[sc->sc_txmcs[slot]]++;
+				}
 			}
 			ieee80211_free_node(sc->sc_txni[slot]);
 			sc->sc_txni[slot] = NULL;
@@ -1104,6 +1112,64 @@ bnw_lsig_len(int octets, int mcs)
 	return 3 * (nsym + 4) - 3;
 }
 
+/*
+ * Rate control for 802.11n stations.  AMRR goes down when a third of the
+ * frames need a retry; in busy air that happens at every rate, and slow
+ * frames are hit most.  So compare what the rates would deliver: every 16th
+ * frame tries the rate above or below, and once a second the rate with the
+ * best product of speed and success wins.
+ */
+static int
+bnw_ht_next(struct bnw_node *bn)
+{
+	const u_int n = ++bn->bn_htseq;
+
+	if ((n & 31) == 8 && bn->bn_mcs < bn->bn_maxmcs)
+		return bn->bn_mcs + 1;
+	if ((n & 31) == 24 && bn->bn_mcs > 0)
+		return bn->bn_mcs - 1;
+	return bn->bn_mcs;
+}
+
+/* Expected speed: a 1500 byte frame plus 150 us for gaps, preamble, ACK. */
+static u_int
+bnw_ht_speed(const struct bnw_node *bn, int mcs)
+{
+
+	return bn->bn_htprob[mcs] * 1000 /
+	    (150 + 12000 * 4 / bnw_mcs[mcs].ndbps);
+}
+
+static void
+bnw_ht_choose(struct bnw_node *bn)
+{
+	const int old = bn->bn_mcs;
+	int i, best = old;
+	u_int p;
+
+	for (i = 0; i <= bn->bn_maxmcs; i++) {
+		if (bn->bn_htcnt[i] < 4)
+			continue;
+		p = MAX(1, bn->bn_htok[i] * 256 / bn->bn_htcnt[i]);
+		bn->bn_htprob[i] = bn->bn_htprob[i] == 0 ? p :
+		    MAX(1, (bn->bn_htprob[i] * 3 + p) / 4);
+		bn->bn_htcnt[i] = bn->bn_htok[i] = 0;
+	}
+	/* hardly anything gets through: do not compare, go down */
+	if (old > 0 && bn->bn_htprob[old] != 0 && bn->bn_htprob[old] < 26) {
+		bn->bn_mcs = old - 1;
+		return;
+	}
+	/* only to a neighbour, whose share is fresh, and if 1/16 better */
+	for (i = MAX(old - 1, 0); i <= MIN(old + 1, bn->bn_maxmcs); i++) {
+		if (i != old && bn->bn_htprob[i] >= 26 &&
+		    bnw_ht_speed(bn, i) > bnw_ht_speed(bn, best) +
+		    (best == old ? bnw_ht_speed(bn, old) / 16 : 0))
+			best = i;
+	}
+	bn->bn_mcs = best;
+}
+
 /* Queue one frame; takes the mbuf and the node reference. */
 static void
 bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
@@ -1174,8 +1240,8 @@ bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
 		else if (ni->ni_flags & IEEE80211_NODE_HT) {
 			struct bnw_node *bn = (struct bnw_node *)ni;
 
-			mcs = MIN(sc->sc_htmcs >= 0 ? sc->sc_htmcs :
-			    bn->bn_mcs, bn->bn_maxmcs);
+			mcs = sc->sc_htmcs >= 0 ? MIN(sc->sc_htmcs,
+			    bn->bn_maxmcs) : bnw_ht_next(bn);
 			rate = bnw_mcs[mcs].ref;
 			if (!afterdtim) {
 				sc->sc_txrc[slot] = true;
@@ -1588,46 +1654,6 @@ bnw_node_alloc(struct ieee80211_node_table *nt)
 	return bn != NULL ? &bn->bn_ni : NULL;
 }
 
-/*
- * ieee80211_amrr_choose() for the MCS of an 802.11n station: that function
- * only knows the 11g rate set.
- */
-static void
-bnw_amrr_ht(struct bnw_softc *sc, struct bnw_node *bn)
-{
-	const struct ieee80211_amrr *amrr = &sc->sc_amrr;
-	struct ieee80211_amrr_node *amn = &bn->bn_amn;
-	int old = bn->bn_mcs;
-
-	if (amn->amn_txcnt > 10 && amn->amn_retrycnt < amn->amn_txcnt / 10) {
-		if (++amn->amn_success >= amn->amn_success_threshold &&
-		    bn->bn_mcs < bn->bn_maxmcs) {
-			amn->amn_recovery = 1;
-			amn->amn_success = 0;
-			bn->bn_mcs++;
-		} else
-			amn->amn_recovery = 0;
-	} else if (amn->amn_retrycnt > amn->amn_txcnt / 3) {
-		amn->amn_success = 0;
-		if (bn->bn_mcs > 0) {
-			if (amn->amn_recovery)
-				amn->amn_success_threshold =
-				    MIN(amn->amn_success_threshold * 2,
-				    amrr->amrr_max_success_threshold);
-			else
-				amn->amn_success_threshold =
-				    amrr->amrr_min_success_threshold;
-			bn->bn_mcs--;
-		}
-		amn->amn_recovery = 0;
-	}
-	if (amn->amn_txcnt > 10 || bn->bn_mcs != old)
-		amn->amn_txcnt = amn->amn_retrycnt = 0;
-	if (bn->bn_mcs != old && (sc->sc_if.if_flags & IFF_DEBUG))
-		printf("%s: %s MCS %d -> %d\n", device_xname(sc->sc_dev),
-		    ether_sprintf(bn->bn_ni.ni_macaddr), old, bn->bn_mcs);
-}
-
 /* AMRR: once a second, move each station's rate by its retry ratio */
 static void
 bnw_amrr_node(void *arg, struct ieee80211_node *ni)
@@ -1640,7 +1666,12 @@ bnw_amrr_node(void *arg, struct ieee80211_node *ni)
 	    bn->bn_amn.amn_success_threshold == 0)
 		return;
 	if (ni->ni_flags & IEEE80211_NODE_HT) {
-		bnw_amrr_ht(sc, bn);
+		old = bn->bn_mcs;
+		bnw_ht_choose(bn);
+		if (bn->bn_mcs != old && (sc->sc_if.if_flags & IFF_DEBUG))
+			printf("%s: %s MCS %d -> %d\n",
+			    device_xname(sc->sc_dev),
+			    ether_sprintf(ni->ni_macaddr), old, bn->bn_mcs);
 		return;
 	}
 	ieee80211_amrr_choose(&sc->sc_amrr, ni, &bn->bn_amn);
@@ -1667,6 +1698,9 @@ bnw_newassoc(struct ieee80211_node *ni, int isnew)
 			continue;
 		bn->bn_maxmcs = i;
 		bn->bn_mcs = MIN(3, i);
+		memset(bn->bn_htcnt, 0, sizeof(bn->bn_htcnt));
+		memset(bn->bn_htok, 0, sizeof(bn->bn_htok));
+		memset(bn->bn_htprob, 0, sizeof(bn->bn_htprob));
 	}
 
 	for (i = ni->ni_rates.rs_nrates - 1; i > 0 &&
