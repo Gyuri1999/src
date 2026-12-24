@@ -175,6 +175,8 @@ extern	const struct ieee80211_cipher ieee80211_cipher_wep;
 extern	const struct ieee80211_cipher ieee80211_cipher_tkip;
 extern	const struct ieee80211_cipher ieee80211_cipher_ccmp;
 
+int	ieee80211_ccmp_swencrypt(struct ieee80211com *, struct ieee80211_key *,
+	    struct mbuf *);
 void	ieee80211_crypto_register(const struct ieee80211_cipher *);
 void	ieee80211_crypto_unregister(const struct ieee80211_cipher *);
 int	ieee80211_crypto_available(u_int cipher);

@@ -203,6 +203,7 @@ struct bnw_softc {
 	int8_t			sc_txmcs[BNW_NSLOTS];	/* -1: not 802.11n */
 	/* 802.11n; frames sent, sent without a retry, received, by MCS */
 	int			sc_ht, sc_htmcs;	/* sysctl */
+	int			sc_httest;	/* sysctl, BNW_HTTEST_* */
 	u_int			sc_nmcstx[BNW_NMCS], sc_nmcsok[BNW_NMCS];
 	u_int			sc_nmcsrx[BNW_NMCS * 2 + 1];
 	u_int			sc_namsdu;
@@ -1057,6 +1058,10 @@ bnw_phy_ctl1(int rate)
 	}
 }
 
+/* hw.bnw0.httest: to find why stations do not use what we send at an MCS */
+#define	BNW_HTTEST_LEGACY	1	/* 24 Mb/s 11g to 802.11n stations */
+#define	BNW_HTTEST_SWCRYPT	2	/* and encrypt for them in software */
+
 /* 802.11n at 20 MHz with the long guard interval, one stream */
 static const struct bnw_mcs {
 	uint16_t	ctl1;		/* as bnw_phy_ctl1() */
@@ -1160,6 +1165,9 @@ bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
 		if (ic->ic_fixed_rate != -1 &&
 		    ic->ic_fixed_rate < ni->ni_rates.rs_nrates)
 			rate = ni->ni_rates.rs_rates[ic->ic_fixed_rate];
+		else if ((ni->ni_flags & IEEE80211_NODE_HT) &&
+		    (sc->sc_httest & BNW_HTTEST_LEGACY))
+			rate = 48;
 		else if (ni->ni_flags & IEEE80211_NODE_HT) {
 			struct bnw_node *bn = (struct bnw_node *)ni;
 
@@ -1335,6 +1343,19 @@ bnw_start(struct ifnet *ifp)
 				ieee80211_free_node(ni);
 			if_statinc(ifp, if_oerrors);
 			continue;
+		}
+		if (k != NULL && (sc->sc_httest & BNW_HTTEST_SWCRYPT) &&
+		    ni != NULL && (ni->ni_flags & IEEE80211_NODE_HT) &&
+		    k == &ni->ni_ucastkey &&
+		    !(k->wk_flags & IEEE80211_KEY_SWCRYPT) &&
+		    k->wk_cipher->ic_cipher == IEEE80211_CIPHER_AES_CCM) {
+			if (!ieee80211_ccmp_swencrypt(ic, k, m)) {
+				m_freem(m);
+				ieee80211_free_node(ni);
+				if_statinc(ifp, if_oerrors);
+				continue;
+			}
+			k = NULL;	/* nothing left for the chip */
 		}
 		bnw_tx(sc, m, ni, k);
 	}
@@ -1819,6 +1840,23 @@ bnw_sysctl_htmcs(SYSCTLFN_ARGS)
 	return 0;
 }
 
+static int
+bnw_sysctl_httest(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	int error, val = sc->sc_httest;
+
+	node.sysctl_data = &val;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	if (val < 0 || val > (BNW_HTTEST_LEGACY | BNW_HTTEST_SWCRYPT))
+		return EINVAL;
+	sc->sc_httest = val;
+	return 0;
+}
+
 /* hw.bnw0.ampdurx: 0 declines new Block Ack agreements */
 static int
 bnw_sysctl_ampdurx(SYSCTLFN_ARGS)
@@ -1897,6 +1935,10 @@ bnw_sysctl_attach(struct bnw_softc *sc)
 	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
 	    CTLTYPE_INT, "htmcs", SYSCTL_DESCR("fixed MCS, or -1"),
 	    bnw_sysctl_htmcs, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
+	    CTLTYPE_INT, "httest",
+	    SYSCTL_DESCR("802.11n tests: 1 = 11g rates, 2 = software AES"),
+	    bnw_sysctl_httest, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
 	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
 	    CTLTYPE_STRING, "htstats", SYSCTL_DESCR("802.11n frames by MCS"),
 	    bnw_sysctl_htstats, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
@@ -1996,10 +2038,11 @@ bnw_net_attach(struct bnw_softc *sc)
 	ic->ic_ampdu_params = BNW_AMPDU_PARAMS;
 	ic->ic_ba_rxwin = BNW_BA_RXWIN;
 	ic->ic_sup_mcs[0] = 0xff;			/* one stream */
-	/* net80211 leaves WMM off, and 802.11n needs it */
-	ic->ic_flags |= IEEE80211_F_WME;
-	ic->ic_flags_ext |= IEEE80211_FEXT_HT;
-	sc->sc_ht = 1;
+	/*
+	 * 802.11n (and WMM, which it needs) is off until hw.bnw0.ht=1:
+	 * stations do not use the frames that we send them at an MCS.
+	 */
+	sc->sc_ht = 0;
 	sc->sc_htmcs = -1;
 	ic->ic_sup_rates[IEEE80211_MODE_11B] = ieee80211_std_rateset_11b;
 	ic->ic_sup_rates[IEEE80211_MODE_11G] = ieee80211_std_rateset_11g;

@@ -391,6 +391,22 @@ ccmp_encrypt(struct ieee80211_key *key, struct mbuf *m, int hdrlen)
 	return m_append(m, ccmp.ic_trailer, mic);
 }
 
+/*
+ * Encrypt in software a frame that ic_encap left to the hardware, for a
+ * driver whose chip cannot do it for this frame.
+ */
+int
+ieee80211_ccmp_swencrypt(struct ieee80211com *ic, struct ieee80211_key *key,
+    struct mbuf *m)
+{
+	struct ccmp_ctx *ctx = key->wk_private;
+
+	KASSERT(key->wk_cipher == &ccmp);
+	KASSERT((key->wk_flags & IEEE80211_KEY_SWCRYPT) == 0);
+	aes_setenckey128(&ctx->cc_aes, key->wk_key);
+	return ccmp_encrypt(key, m, ieee80211_hdrspace(ic, mtod(m, void *)));
+}
+
 static int
 ccmp_decrypt(struct ieee80211_key *key, u_int64_t pn, struct mbuf *m,
     int hdrlen)
