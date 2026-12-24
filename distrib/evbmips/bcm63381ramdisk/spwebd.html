@@ -321,8 +321,13 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <button type="button" id="bkget">Λήψη αντιγράφου</button>
 <div class="inline" style="margin-top:10px"><input type="file" id="bkfile" accept=".spcfg,text/plain"><button type="button" class="x" id="bkput" style="padding:7px 12px;white-space:nowrap">Επαναφορά</button></div><div class="msg" id="bkmsg"></div>
 <p class="note">Η επαναφορά αλλάζει όλες τις ρυθμίσεις εκτός από τον κωδικό του panel και τη διεύθυνση του router, και ξαναξεκινάει τις υπηρεσίες (το Wi-Fi μπορεί να κοπεί για λίγο). Η έτοιμη λίστα adblock δεν είναι μέσα.</p></section>
+<section class="panel"><h2>Αναβάθμιση</h2><div class="big" id="upver" style="font-size:18px">—</div>
+<div class="inline" style="margin-top:10px"><input type="file" id="upfile" accept=".spfw"><button type="button" id="upsend" style="white-space:nowrap">Έλεγχος αρχείου</button></div>
+<div class="bar hide" id="upbar" style="margin-top:10px"><i id="upbi"></i></div><div class="msg" id="upmsg" role="status"></div>
+<button type="button" class="danger hide" id="upgo">Εγκατάσταση και επανεκκίνηση</button>
+<p class="note">Διάλεξε αρχείο .spfw. Πριν γραφτεί οτιδήποτε, το router ελέγχει το αρχείο και το εργοστασιακό λογισμικό. Οι ρυθμίσεις μένουν. Αν κοπεί το ρεύμα στη μέση, το router ξεκινάει με το εργοστασιακό λογισμικό. Βάζε μόνο αρχεία που έφτιαξες εσύ ή που εμπιστεύεσαι.</p></section>
 <section class="panel"><h2>Επανεκκίνηση</h2>
-<p class="note" style="margin:0 0 12px">Το NetBSD τρέχει από τη RAM: μετά την επανεκκίνηση ξεκινάει το εργοστασιακό λογισμικό, μέχρι να ξαναφορτωθεί το NetBSD.</p>
+<p class="note" style="margin:0 0 12px" id="rbnote">Κλείνει και ξεκινάει ξανά το router.</p>
 <button type="button" class="danger" id="rb">Επανεκκίνηση router</button><button type="button" class="x" id="lo" style="margin-left:8px;padding:7px 12px">Αποσύνδεση</button><div class="msg" id="rmsg"></div></section>
 </div>
 <p class="note" style="text-align:center" id="flst">Οι ρυθμίσεις ζουν στη RAM και χάνονται όταν κλείσει το ρεύμα. Κράτα ένα «Αντίγραφο ρυθμίσεων».</p>
@@ -335,7 +340,7 @@ function set(i,v){var e=$(i),t=String((v===undefined||v===null||v==='')?'—':v)
  if(e.classList.contains('big')){e.classList.remove('tick');void e.offsetWidth;e.classList.add('tick')}}
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
 function show(id,on){$(id).classList.toggle('hide',!on)}
-var TABS=[['ov','Επισκόπηση',['Ζωντανή κίνηση','Internet (WAN)','Σύστημα','Θύρες','Κίνηση δικτύου']],['dev','Συσκευές',['Συσκευές στο δίκτυο','Συσκευές','DHCP server','Όριο ταχύτητας','Σταθερές διευθύνσεις']],['wifi','Wi-Fi',['Wi-Fi']],['net','Internet και θύρες',['Θύρα WAN','Απομόνωση από το δίκτυο του σπιτιού','VPN (WireGuard)','Port forwarding']],['flt','DNS και φίλτρο',['Διακομιστές DNS','Φίλτρο DNS']],['tool','Εργαλεία',['Εργαλεία τεχνικού','Tap · αντίγραφο κίνησης']],['sys','Ρυθμίσεις',['Όνομα router','Home Assistant (MQTT)','Κωδικός panel','Αντίγραφο ρυθμίσεων','Επανεκκίνηση']]];
+var TABS=[['ov','Επισκόπηση',['Ζωντανή κίνηση','Internet (WAN)','Σύστημα','Θύρες','Κίνηση δικτύου']],['dev','Συσκευές',['Συσκευές στο δίκτυο','Συσκευές','DHCP server','Όριο ταχύτητας','Σταθερές διευθύνσεις']],['wifi','Wi-Fi',['Wi-Fi']],['net','Internet και θύρες',['Θύρα WAN','Απομόνωση από το δίκτυο του σπιτιού','VPN (WireGuard)','Port forwarding']],['flt','DNS και φίλτρο',['Διακομιστές DNS','Φίλτρο DNS']],['tool','Εργαλεία',['Εργαλεία τεχνικού','Tap · αντίγραφο κίνησης']],['sys','Ρυθμίσεις',['Όνομα router','Home Assistant (MQTT)','Κωδικός panel','Αντίγραφο ρυθμίσεων','Αναβάθμιση','Επανεκκίνηση']]];
 function tab(id){var ok=TABS.some(function(t){return t[0]===id});if(!ok)id='ov';
  [].forEach.call($('main').querySelectorAll('section.panel'),function(p){p.classList.toggle('tabhide',p.getAttribute('data-tab')!==id)});
  [].forEach.call($('main').querySelectorAll('.grid'),function(g){var v=[].filter.call(g.children,function(p){p.style.gridColumn='';return !p.classList.contains('tabhide')});if(v.length%2)v[v.length-1].style.gridColumn='1/-1'});
@@ -416,7 +421,7 @@ function poll(){req('GET','/api/status',null,function(st,s){
  if(st===401){show('main',false);show('setup',false);show('login',true);set('state','χρειάζεται κωδικός');mood('sleep','Ποιος είναι;','Γράψε τον κωδικό του panel.');return}
  if(st!==200)return fail();
  if(s.setup){show('main',false);show('login',false);show('setup',true);set('state','πρώτη φορά');mood('happy','Γεια σου!','Όρισε κωδικό για το panel.');return}
- show('setup',false);show('login',false);show('main',true);set('state','συνδεδεμένο');render(s)})}
+ show('setup',false);show('login',false);show('main',true);set('state','συνδεδεμένο');render(s);if(!upnow){upnow=' ';upinfo()}})}
 var fsig=null,ssig=null,lsig=null,msig=null,dirtyN=false,dirtyH=false,dirtyV=false;
 function trow(tb,cells,btn,attrs){var tr=document.createElement('tr');cells.forEach(function(c){var td=document.createElement('td');td.textContent=c;tr.appendChild(td)});
  var td=document.createElement('td');td.style.textAlign='right';if(btn){var b=document.createElement('button');b.type='button';b.className='x';b.textContent=btn;Object.keys(attrs).forEach(function(k){b.setAttribute('data-'+k,attrs[k])});td.appendChild(b)}tr.appendChild(td);tb.appendChild(tr)}
@@ -651,7 +656,7 @@ $('fk').addEventListener('submit',function(e){e.preventDefault();newkey('k1','k2
 $('fl').addEventListener('submit',function(e){e.preventDefault();sessionStorage.setItem('spkey',$('key').value);$('key').value='';
  req('GET','/api/status',null,function(st){if(st===401)msg('lmsg',false,'Λάθος κωδικός.');else $('lmsg').textContent='';poll()})});
 $('lo').onclick=function(){sessionStorage.removeItem('spkey');prev=null;poll()};
-$('rb').onclick=function(){if(!confirm('Επανεκκίνηση; Θα ξεκινήσει το εργοστασιακό λογισμικό.'))return;
+$('rb').onclick=function(){if(!confirm(upnext==='netbsd'?'Επανεκκίνηση; Θα ξεκινήσει πάλι το NetBSD.':upnext==='stock'?'Επανεκκίνηση; Θα ξεκινήσει το εργοστασιακό λογισμικό.':'Επανεκκίνηση του router;'))return;
  req('POST','/api/reboot','',function(st,r){if(st===200){msg('rmsg',true,'Γίνεται επανεκκίνηση…');clearInterval(timer)}else msg('rmsg',false,why(st,r))})};
 (function(){var t='cat';try{t=localStorage.getItem('sptheme')||'cat'}catch(e){}
  function ap(v){document.documentElement.dataset.theme=v;$('theme').value=v}ap(t);
@@ -715,6 +720,40 @@ $('bkput').addEventListener('click',function(){var f=$('bkfile').files[0];if(!f)
    else msg('bkmsg',false,x.status===401?'Λάθος κωδικός.':r.error==='crc'||r.error==='format'||r.error==='end'||r.error==='file'?'Το αρχείο δεν είναι σωστό αντίγραφο ρυθμίσεων (ή έχει αλλοιωθεί).':'Δεν έγινε ('+(r.error||x.status)+').')};
   x.onerror=x.ontimeout=function(){msg('bkmsg',false,'Το router δεν απάντησε.')};x.send(new Blob([rd.result]))};
  rd.readAsArrayBuffer(f)});
+/* new system: the file goes up in pieces, the router checks and writes it */
+var upnext='',upnow='',upbusy=false,UPSTEP={check:'Ελέγχει το αρχείο…',fallback:'Ελέγχει ότι το εργοστασιακό λογισμικό είναι εντάξει…',write:'Γράφει το νέο σύστημα. Μην κλείσεις το ρεύμα.',verify:'Διαβάζει και συγκρίνει ό,τι έγραψε. Μην κλείσεις το ρεύμα.',head:'Τελειώνει. Μην κλείσεις το ρεύμα.'},
+UPERR={format:'Αυτό δεν είναι αρχείο αναβάθμισης.',sum:'Το αρχείο έχει αλλοιωθεί. Κατέβασέ το ή φτιάξ\u2019 το ξανά.',short:'Το αρχείο δεν είναι ολόκληρο.',size:'Το αρχείο είναι πολύ μεγάλο.',board:'Το αρχείο είναι για άλλο μοντέλο router.',content:'Το αρχείο δεν έχει μέσα σύστημα που ξεκινάει σε αυτό το router.',nofile:'Το αρχείο δεν είναι πια στο router. Στείλ\u2019 το ξανά.',fallback:'Το εργοστασιακό λογισμικό δεν είναι εντάξει, οπότε δεν θα υπήρχε δρόμος επιστροφής.',badblock:'Η flash έχει χαλασμένο σημείο εκεί που θα γραφόταν το σύστημα.',updating:'Γίνεται ήδη αναβάθμιση.',order:'Η αποστολή μπερδεύτηκε. Δοκίμασε ξανά.'};
+function upv(v){var m=/^NetBSD (\S+).*#(\d+)/.exec(v||'');return m?'NetBSD '+m[1]+' #'+m[2]:(v||'')}
+function uperr(st,r){return st===401||st===0?why(st,r):UPERR[r.error]||'Δεν έγινε ('+(r.error||st)+').'}
+function upbar(p){show('upbar',p>=0);if(p>=0)$('upbi').style.width=p+'%'}
+function upend(ok,t){upbusy=false;$('upsend').disabled=$('upfile').disabled=$('upgo').disabled=$('rb').disabled=false;upbar(-1);msg('upmsg',ok,t)}
+function uplock(t){upbusy=true;$('upsend').disabled=$('upfile').disabled=$('upgo').disabled=$('rb').disabled=true;msg('upmsg',true,t)}
+function upinfo(){if(upbusy)return;req('GET','/api/update',null,function(st,r){if(st!==200)return;upnow=upv(r.version);upnext=r.next||'';set('upver','Τώρα τρέχει: '+upnow);
+ $('rbnote').textContent=upnext==='netbsd'?'Μετά την επανεκκίνηση ξεκινάει πάλι το NetBSD από τη flash.':upnext==='stock'?'Το NetBSD τρέχει από τη RAM: μετά την επανεκκίνηση ξεκινάει το εργοστασιακό λογισμικό.':'Κλείνει και ξεκινάει ξανά το router.';
+ var s=r.state||{};if(r.running){uplock('');uppoll(false)}else if(s.step==='done')msg('upmsg',true,'Το νέο σύστημα είναι στη flash. Κάνε επανεκκίνηση για να ξεκινήσει.');else if(s.step)upfail(s)})}
+function upfail(s){upend(false,(UPERR[s.error]||(s.error?'Η εγγραφή απέτυχε ('+s.error+').':'Η εγγραφή σταμάτησε απρόσμενα.'))+(s.error&&s.old==='kept'?' Δεν άλλαξε τίποτα στο router.':' Το router συνεχίζει να δουλεύει. Μην κλείσεις το ρεύμα και πάτα ξανά «Εγκατάσταση»· αλλιώς στην επόμενη εκκίνηση θα ξεκινήσει το εργοστασιακό λογισμικό.'));show('upgo',true)}
+function uppoll(boot,miss){req('GET','/api/update',null,function(st,r){var s=r.state||{};
+ if(st!==200){miss=(miss||0)+1;if(miss>20)return upend(false,'Χάθηκε η επικοινωνία. Η εγγραφή συνεχίζει μόνη της στο router: μην κλείσεις το ρεύμα και ξαναφόρτωσε τη σελίδα σε 3 λεπτά.');setTimeout(function(){uppoll(boot,miss)},2000);return}
+ if(r.running){msg('upmsg',true,(UPSTEP[s.step]||'Γράφει…')+' '+(s.pct||0)+' %');upbar(+s.pct||0);setTimeout(function(){uppoll(boot)},1000);return}
+ if(s.step!=='done')return upfail(s);
+ upnext='netbsd';if(!boot)return upend(true,'Το νέο σύστημα είναι στη flash. Κάνε επανεκκίνηση για να ξεκινήσει.');
+ upbar(100);msg('upmsg',true,'Γράφτηκε και ελέγχθηκε. Γίνεται επανεκκίνηση, περίμενε περίπου ένα λεπτό…');
+ req('POST','/api/reboot','',function(){var n=0;setTimeout(function w(){req('GET','/api/update',null,function(st2,r2){
+  if(st2===200&&!(r2.state||{}).step){upnow=upv(r2.version);set('upver','Τώρα τρέχει: '+upnow);show('upgo',false);$('upfile').value='';upend(true,'Έτοιμο. Τρέχει το '+upnow+'.')}
+  else if(st2===401)upend(false,why(401,{}));
+  else if(++n>40)upend(false,'Το router δεν απάντησε μετά την επανεκκίνηση. Δες αν ο υπολογιστής είναι ακόμα στο δίκτυό του και ξαναφόρτωσε τη σελίδα.');else setTimeout(w,3000)})},20000)})})}
+$('upfile').addEventListener('change',function(){show('upgo',false);$('upmsg').textContent=''});
+$('upsend').addEventListener('click',function(){var f=$('upfile').files[0];if(!f){msg('upmsg',false,'Διάλεξε πρώτα το αρχείο .spfw.');return}
+ if(f.size>6291456){msg('upmsg',false,UPERR.size);return}show('upgo',false);
+ var rd=new FileReader();rd.onerror=function(){msg('upmsg',false,'Το αρχείο δεν διαβάστηκε.')};
+ rd.onload=function(){var d=new Uint8Array(rd.result),o=0;if(String.fromCharCode.apply(null,d.subarray(0,8))!=='SPFWUPD1'){msg('upmsg',false,UPERR.format);return}
+  uplock('Στέλνει το αρχείο στο router…');upbar(0);
+  (function next(){if(o>=d.length){msg('upmsg',true,'Το router ελέγχει το αρχείο…');req('POST','/api/update/check','',function(st,r){if(st!==200||r.error)return upend(false,uperr(st,r));
+    var v=upv(r.version);upend(true,'Το αρχείο είναι σωστό: '+v+' ('+r.date+').'+(v===upnow?' Είναι η ίδια έκδοση με αυτή που τρέχει.':''));show('upgo',true)});return}
+   var e=Math.min(o+32768,d.length);req('POST','/api/update/data/'+o,d.slice(o,e),function(st,r){if(st!==200)return upend(false,uperr(st,r));o=e;upbar((100*o/d.length).toFixed(0));next()})})()};
+ rd.readAsArrayBuffer(f)});
+$('upgo').addEventListener('click',function(){if(!confirm('Να εγκατασταθεί το νέο σύστημα; Κρατάει περίπου 2 λεπτά και μετά γίνεται επανεκκίνηση. Μην κλείσεις το ρεύμα.'))return;
+ uplock('Ξεκινάει…');upbar(0);req('POST','/api/update/write','',function(st,r){if(st!==200)return upend(false,uperr(st,r));uppoll(true)})});
 poll();timer=setInterval(poll,2000);tpoll();
 </script>
 </body>

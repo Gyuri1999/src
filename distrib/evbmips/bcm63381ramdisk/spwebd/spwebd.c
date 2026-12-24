@@ -3129,6 +3129,158 @@ api_pcap(int fd)
 	free(p);
 }
 
+/* ---- a new system in flash ---- */
+
+/*
+ * The dashboard sends the file in pieces (POST /api/update/data/OFFSET),
+ * so that one long request does not hold up everybody else.  spupdate
+ * checks and writes it; it runs on its own and the page polls
+ * GET /api/update for its state.
+ */
+#define UPDFILE		"/tmp/update.spfw"
+#define UPDSTATE	"/tmp/update.state"
+#define UPDMAX		(6 * 1024 * 1024)
+#define SPUPDATE	"/usr/sbin/spupdate"
+
+static pid_t	update_pid;
+
+static bool
+update_running(void)
+{
+	int st;
+	pid_t r;
+
+	if (update_pid <= 0)
+		return false;
+	r = waitpid(update_pid, &st, WNOHANG);
+	if (r == update_pid || (r < 0 && errno == ECHILD)) {
+		update_pid = 0;
+		return false;
+	}
+	return true;
+}
+
+/* the key=value output of spupdate as a JSON object, with its exit code */
+static void
+api_update_check(int fd)
+{
+	struct buf b = { NULL, 0, 0 };
+	char line[160], *v;
+	FILE *p;
+
+	if ((p = popen(SPUPDATE " check " UPDFILE " 2>/dev/null", "r")) ==
+	    NULL) {
+		reply_err(fd, 500, "check");
+		return;
+	}
+	bput(&b, "{", 1);
+	while (fgets(line, sizeof(line), p) != NULL) {
+		line[strcspn(line, "\n")] = '\0';
+		if ((v = strchr(line, '=')) == NULL)
+			continue;
+		*v++ = '\0';
+		bkv(&b, line, v);
+	}
+	bend(&b, '}');
+	if (pclose(p) != 0)
+		unlink(UPDFILE);
+	reply_json(fd, 200, b.p != NULL ? b.p : "{}");
+	free(b.p);
+}
+
+static void
+api_update_get(int fd)
+{
+	struct buf b = { NULL, 0, 0 };
+	char line[64], ver[256];
+	size_t len = sizeof(ver);
+	bool running = update_running();
+	FILE *p;
+
+	bprintf(&b, "{\"running\":%s,", running ? "true" : "false");
+	if (sysctlbyname("kern.version", ver, &len, NULL, 0) == 0) {
+		ver[sizeof(ver) - 1] = '\0';
+		ver[strcspn(ver, "\n")] = '\0';
+		bkv(&b, "version", ver);
+	}
+	/* not while it writes: this reads the flash too */
+	if (!running &&
+	    (p = popen(SPUPDATE " next 2>/dev/null", "r")) != NULL) {
+		if (fgets(line, sizeof(line), p) != NULL) {
+			line[strcspn(line, "\n")] = '\0';
+			bkv(&b, "next", line);
+		}
+		pclose(p);
+	}
+	status_file_kv(&b, "state", UPDSTATE);
+	bend(&b, '}');
+	reply_json(fd, 200, b.p != NULL ? b.p : "{}");
+	free(b.p);
+}
+
+static void
+api_update_data(int fd, const struct req *r, const char *offstr)
+{
+	struct stat sb;
+	long off;
+	bool good;
+	int o;
+
+	if (!num(offstr, 0, UPDMAX, &off) || r->bodylen == 0 ||
+	    off + (long)r->bodylen > UPDMAX) {
+		reply_err(fd, 400, "size");
+		return;
+	}
+	if ((o = open(UPDFILE, O_WRONLY | O_CLOEXEC | O_NOFOLLOW |
+	    (off == 0 ? O_CREAT | O_TRUNC : O_APPEND), 0600)) < 0) {
+		reply_err(fd, 500, "save");
+		return;
+	}
+	/* the pieces in their order, none twice */
+	good = fstat(o, &sb) == 0 && sb.st_size == off &&
+	    write(o, r->body, r->bodylen) == (ssize_t)r->bodylen;
+	close(o);
+	if (good)
+		reply_json(fd, 200, "{\"saved\":true}");
+	else
+		reply_err(fd, 400, "order");
+}
+
+static void
+api_update_write(int fd)
+{
+	char *argv[] = { __UNCONST(SPUPDATE), __UNCONST("write"),
+	    __UNCONST(UPDFILE), __UNCONST(UPDSTATE), NULL };
+	int o;
+
+	if (access(UPDFILE, R_OK) < 0) {
+		reply_err(fd, 400, "nofile");
+		return;
+	}
+	if (!writefile(UPDSTATE, "step=check\npct=0\n", 0600)) {
+		reply_err(fd, 500, "save");
+		return;
+	}
+	syslog(LOG_NOTICE, "update of the system in flash started");
+	if ((update_pid = fork()) == 0) {
+		setsid();
+		if ((o = open("/tmp/update.log", O_WRONLY | O_CREAT |
+		    O_TRUNC, 0600)) >= 0) {
+			dup2(o, STDOUT_FILENO);
+			dup2(o, STDERR_FILENO);
+		}
+		/* the sockets close on exec */
+		execv(argv[0], argv);
+		_exit(127);
+	}
+	if (update_pid < 0) {
+		update_pid = 0;
+		reply_err(fd, 500, "fork");
+		return;
+	}
+	reply_json(fd, 200, "{\"started\":true}");
+}
+
 static int
 read_req(int fd, char *buf, size_t size, struct req *r)
 {
@@ -3282,8 +3434,34 @@ handle(int fd)
 		api_pcap(fd);
 		return;
 	}
+	if (get && strcmp(r.path, "/api/update") == 0) {
+		cur_method = cur_path = NULL;	/* polled */
+		api_update_get(fd);
+		return;
+	}
 	if (!post) {
 		reply_err(fd, 404, "path");
+		return;
+	}
+	if (strncmp(r.path, "/api/update/", 12) == 0 ||
+	    strcmp(r.path, "/api/reboot") == 0) {
+		if (update_running()) {
+			reply_err(fd, 400, "updating");
+			return;
+		}
+	}
+	if (strncmp(r.path, "/api/update/data/", 17) == 0) {
+		if (strcmp(r.path + 17, "0") != 0)
+			cur_method = cur_path = NULL;	/* one log line */
+		api_update_data(fd, &r, r.path + 17);
+		return;
+	}
+	if (strcmp(r.path, "/api/update/check") == 0) {
+		api_update_check(fd);
+		return;
+	}
+	if (strcmp(r.path, "/api/update/write") == 0) {
+		api_update_write(fd);
 		return;
 	}
 	/* everything but the tools and the block list (kept in RAM) */
