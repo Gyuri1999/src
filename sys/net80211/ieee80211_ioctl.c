@@ -1658,6 +1658,8 @@ ieee80211_ioctl_setkey(struct ieee80211com *ic, struct ieee80211req *ireq)
 	}
 	error = 0;
 	ieee80211_key_update_begin(ic);
+	if (ni != NULL)
+		ieee80211_ba_newkey(ni);
 	if (ieee80211_crypto_newkey(ic, ik.ik_type, ik.ik_flags, wk)) {
 		wk->wk_keylen = ik.ik_keylen;
 		/* NB: MIC presence is implied by cipher type */

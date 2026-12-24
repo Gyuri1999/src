@@ -1008,6 +1008,7 @@ node_cleanup(struct ieee80211_node *ni)
 	 * Must be careful here to remove any key map entry w/o a LOR.
 	 */
 	ieee80211_node_delucastkey(ni);
+	ieee80211_ba_stop_all(ni);
 #undef N
 }
 
@@ -1400,6 +1401,8 @@ ieee80211_add_neighbor(struct ieee80211com *ic,
 
 #define	IS_CTL(wh) \
 	((wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_CTL)
+#define	IS_BAR(wh) \
+	((wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK) == IEEE80211_FC0_SUBTYPE_BAR)
 #define	IS_PSPOLL(wh) \
 	((wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK) == IEEE80211_FC0_SUBTYPE_PS_POLL)
 /*
@@ -1433,7 +1436,7 @@ ieee80211_find_rxnode(struct ieee80211com *ic,
 	/* XXX check ic_bss first in station mode */
 	/* XXX 4-address frames? */
 	IEEE80211_NODE_LOCK(nt);
-	if (IS_CTL(wh) && !IS_PSPOLL(wh) /*&& !IS_RTS(ah)*/)
+	if (IS_CTL(wh) && !IS_PSPOLL(wh) && !IS_BAR(wh) /*&& !IS_RTS(ah)*/)
 		ni = _ieee80211_find_node(nt, wh->i_addr1);
 	else
 		ni = _ieee80211_find_node(nt, wh->i_addr2);
@@ -1480,7 +1483,7 @@ ieee80211_find_rxnode_withkey(struct ieee80211com *ic,
 		ni = NULL;
 	}
 	if (ni == NULL) {
-		if (IS_CTL(wh) && !IS_PSPOLL(wh) /*&& !IS_RTS(ah)*/)
+		if (IS_CTL(wh) && !IS_PSPOLL(wh) && !IS_BAR(wh) /*&& !IS_RTS(ah)*/)
 			ni = _ieee80211_find_node(nt, wh->i_addr1);
 		else
 			ni = _ieee80211_find_node(nt, wh->i_addr2);
@@ -1510,6 +1513,7 @@ ieee80211_find_rxnode_withkey(struct ieee80211com *ic,
 	return ni;
 }
 #undef IS_PSPOLL
+#undef IS_BAR
 #undef IS_CTL
 
 /*

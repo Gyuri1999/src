@@ -134,6 +134,12 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	BNW_NSLOTS		64
 #define	BNW_NGROUPKEYS		4	/* chip key slots 0-3: default keys */
 #define	BNW_NKEYS		(BNW_NGROUPKEYS + 50)
+/*
+ * Received A-MPDUs: at most 16 frames and 16 KB, a quarter of the receive
+ * ring, and 8 us between the frames as in brcmsmac.
+ */
+#define	BNW_BA_RXWIN		16
+#define	BNW_AMPDU_PARAMS	(1 | 6 << 2)
 #define	BNW_NMCS		8	/* one spatial stream */
 #define	BNW_ALGO_AES		3	/* b43 B43_SEC_ALGO_AES */
 
@@ -750,12 +756,15 @@ bnw_rxeof(struct bnw_softc *sc)
 		}
 		/*
 		 * With "keep control frames" the chip also hands up every
-		 * ACK, RTS and CTS; only PS-Poll is of use to net80211.
+		 * ACK, RTS and CTS; only PS-Poll and Block Ack Request are
+		 * of use to net80211.
 		 */
 		fc0 = b[BNW_RX_FRAMEOFF + pad + BNW_PLCP_LEN];
 		if ((fc0 & IEEE80211_FC0_TYPE_MASK) == IEEE80211_FC0_TYPE_CTL &&
 		    (fc0 & IEEE80211_FC0_SUBTYPE_MASK) !=
 		    IEEE80211_FC0_SUBTYPE_PS_POLL &&
+		    (fc0 & IEEE80211_FC0_SUBTYPE_MASK) !=
+		    IEEE80211_FC0_SUBTYPE_BAR &&
 		    ic->ic_opmode != IEEE80211_M_MONITOR)
 			goto next;
 		/* the QoS header is 26 bytes: keep the IP header aligned */
@@ -1775,10 +1784,13 @@ bnw_sysctl_ht(SYSCTLFN_ARGS)
 		return EINVAL;
 	s = splnet();
 	sc->sc_ht = val;
-	if (val)
+	if (val) {
+		ic->ic_flags |= IEEE80211_F_WME;
 		ic->ic_flags_ext |= IEEE80211_FEXT_HT;
-	else
+	} else {
+		ic->ic_flags &= ~IEEE80211_F_WME;
 		ic->ic_flags_ext &= ~IEEE80211_FEXT_HT;
+	}
 	if (sc->sc_beacon != NULL && ic->ic_state == IEEE80211_S_RUN &&
 	    (m = ieee80211_beacon_alloc(ic, ic->ic_bss, &sc->sc_bo)) != NULL) {
 		m_freem(sc->sc_beacon);
@@ -1805,6 +1817,42 @@ bnw_sysctl_htmcs(SYSCTLFN_ARGS)
 		return EINVAL;
 	sc->sc_htmcs = val;
 	return 0;
+}
+
+/* hw.bnw0.ampdurx: 0 declines new Block Ack agreements */
+static int
+bnw_sysctl_ampdurx(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	int error, val = sc->sc_ic.ic_ba_rxwin != 0;
+
+	node.sysctl_data = &val;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	if (val != 0 && val != 1)
+		return EINVAL;
+	sc->sc_ic.ic_ba_rxwin = val ? BNW_BA_RXWIN : 0;
+	return 0;
+}
+
+static int
+bnw_sysctl_bastats(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	const struct ieee80211_ba_stats *bs = &sc->sc_ic.ic_ba_stats;
+	char buf[256];
+
+	snprintf(buf, sizeof(buf), "agreed %u declined %u inorder %u held %u "
+	    "gap %u beyond %u old %u dup %u restart %u bar %u",
+	    bs->bs_agreed, bs->bs_declined, bs->bs_inorder, bs->bs_held,
+	    bs->bs_gap, bs->bs_beyond, bs->bs_old, bs->bs_dup, bs->bs_restart,
+	    bs->bs_bar);
+	node.sysctl_data = buf;
+	node.sysctl_size = strlen(buf) + 1;
+	return sysctl_lookup(SYSCTLFN_CALL(&node));
 }
 
 /* counters by MCS: "sent/acknowledged at once" and "received" */
@@ -1852,6 +1900,12 @@ bnw_sysctl_attach(struct bnw_softc *sc)
 	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
 	    CTLTYPE_STRING, "htstats", SYSCTL_DESCR("802.11n frames by MCS"),
 	    bnw_sysctl_htstats, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
+	    CTLTYPE_INT, "ampdurx", SYSCTL_DESCR("accept A-MPDUs"),
+	    bnw_sysctl_ampdurx, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
+	    CTLTYPE_STRING, "bastats", SYSCTL_DESCR("A-MPDU reordering"),
+	    bnw_sysctl_bastats, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
 }
 
 static void
@@ -1939,8 +1993,11 @@ bnw_net_attach(struct bnw_softc *sc)
 	    IEEE80211_C_WME | IEEE80211_C_HT;
 	ic->ic_wme.wme_update = bnw_wme_update;
 	ic->ic_htcaps = IEEE80211_HTCAP_SMPS_OFF;	/* 20 MHz, long GI */
-	ic->ic_ampdu_params = 0;
+	ic->ic_ampdu_params = BNW_AMPDU_PARAMS;
+	ic->ic_ba_rxwin = BNW_BA_RXWIN;
 	ic->ic_sup_mcs[0] = 0xff;			/* one stream */
+	/* net80211 leaves WMM off, and 802.11n needs it */
+	ic->ic_flags |= IEEE80211_F_WME;
 	ic->ic_flags_ext |= IEEE80211_FEXT_HT;
 	sc->sc_ht = 1;
 	sc->sc_htmcs = -1;

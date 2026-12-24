@@ -143,6 +143,7 @@ struct ieee80211_qosframe_addr4 {
 #define	IEEE80211_FC0_SUBTYPE_DEAUTH		0xc0
 #define	IEEE80211_FC0_SUBTYPE_ACTION		0xd0
 /* for TYPE_CTL */
+#define	IEEE80211_FC0_SUBTYPE_BAR		0x80
 #define	IEEE80211_FC0_SUBTYPE_PS_POLL		0xa0
 #define	IEEE80211_FC0_SUBTYPE_RTS		0xb0
 #define	IEEE80211_FC0_SUBTYPE_CTS		0xc0
@@ -374,6 +375,23 @@ struct ieee80211_action_addba_req {
 	u_int8_t	ba_ssn[2];
 } __packed;
 
+/* ba_params */
+#define	IEEE80211_BA_PARAM_AMSDU	0x0001
+#define	IEEE80211_BA_PARAM_IMMEDIATE	0x0002
+#define	IEEE80211_BA_PARAM_TID		0x003c
+#define	IEEE80211_BA_PARAM_TID_S	2
+#define	IEEE80211_BA_PARAM_SIZE_S	6
+
+struct ieee80211_action_delba {
+	u_int8_t	ba_category;
+	u_int8_t	ba_action;
+	u_int8_t	ba_params[2];
+	u_int8_t	ba_reason[2];
+} __packed;
+
+#define	IEEE80211_DELBA_INITIATOR	0x0800
+#define	IEEE80211_DELBA_TID_S		12
+
 struct ieee80211_action_addba_resp {
 	u_int8_t	ba_category;
 	u_int8_t	ba_action;
@@ -421,6 +439,17 @@ struct ieee80211_frame_cts {
 	u_int8_t	i_ra[IEEE80211_ADDR_LEN];
 	/* FCS */
 } __packed;
+
+struct ieee80211_frame_bar {
+	u_int8_t	i_fc[2];
+	u_int8_t	i_dur[2];
+	u_int8_t	i_ra[IEEE80211_ADDR_LEN];
+	u_int8_t	i_ta[IEEE80211_ADDR_LEN];
+	u_int8_t	i_ctl[2];	/* the TID in the top four bits */
+	u_int8_t	i_seq[2];
+	/* FCS */
+} __packed;
+#define	IEEE80211_BAR_MULTITID		0x02
 
 struct ieee80211_frame_ack {
 	u_int8_t	i_fc[2];

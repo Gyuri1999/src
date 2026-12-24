@@ -7,6 +7,7 @@ file	net80211/ieee80211_crypto_ccmp.c	wlan
 file	net80211/ieee80211_crypto_none.c	wlan
 file	net80211/ieee80211_crypto_tkip.c	wlan
 file	net80211/ieee80211_crypto_wep.c		wlan
+file	net80211/ieee80211_ht.c			wlan
 file	net80211/ieee80211_input.c		wlan
 file	net80211/ieee80211_ioctl.c		wlan
 file	net80211/ieee80211_netbsd.c		wlan

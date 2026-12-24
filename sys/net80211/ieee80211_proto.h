@@ -72,6 +72,20 @@ int	ieee80211_send_probereq(struct ieee80211_node *ni,
 		const u_int8_t bssid[IEEE80211_ADDR_LEN],
 		const u_int8_t *ssid, size_t ssidlen,
 		const void *optie, size_t optielen);
+void	ieee80211_ht_attach(struct ieee80211com *);
+void	ieee80211_ht_detach(struct ieee80211com *);
+bool	ieee80211_ba_input(struct ieee80211com *, struct mbuf *,
+		struct ieee80211_node *, int, u_int32_t);
+void	ieee80211_ba_recv_bar(struct ieee80211com *, const struct mbuf *,
+		struct ieee80211_node *);
+bool	ieee80211_ba_recv_action(struct ieee80211com *, const struct mbuf *,
+		struct ieee80211_node *);
+void	ieee80211_ba_stop_all(struct ieee80211_node *);
+void	ieee80211_ba_newkey(struct ieee80211_node *);
+int	ieee80211_input_frame(struct ieee80211com *, struct mbuf *,
+		struct ieee80211_node *, int, u_int32_t, bool);
+void	ieee80211_input_pwrsave(struct ieee80211com *, struct ieee80211_node *,
+		u_int8_t);
 int	ieee80211_send_addba_resp(struct ieee80211com *, struct ieee80211_node *,
 		int, int, int, int);
 int	ieee80211_send_mgmt(struct ieee80211com *, struct ieee80211_node *,

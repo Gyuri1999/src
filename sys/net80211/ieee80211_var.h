@@ -194,6 +194,17 @@ struct ieee80211com {
 	u_int16_t		ic_htcaps;	/* IEEE80211_HTCAP_* */
 	u_int8_t		ic_ampdu_params;
 	u_int8_t		ic_sup_mcs[10];	/* MCS it can receive */
+	u_int8_t		ic_ba_rxwin;	/* Block Ack window, 0: none */
+	struct callout		ic_ba_ch;
+	struct ieee80211_ba_stats {
+		u_int32_t	bs_agreed, bs_declined;
+		u_int32_t	bs_inorder;	/* passed up at once */
+		u_int32_t	bs_held;	/* waited for an earlier one */
+		u_int32_t	bs_gap;		/* waited too long */
+		u_int32_t	bs_beyond;	/* moved the window */
+		u_int32_t	bs_old, bs_dup;	/* dropped */
+		u_int32_t	bs_restart, bs_bar;
+	} ic_ba_stats;
 
 	/*
 	 * Cipher state/configuration.

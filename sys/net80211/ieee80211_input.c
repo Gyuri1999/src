@@ -278,11 +278,26 @@ ieee80211_input_amsdu(struct ieee80211com *ic, struct ieee80211_node *ni,
 }
 
 /*
+ * Check for power save state change.
+ */
+void
+ieee80211_input_pwrsave(struct ieee80211com *ic, struct ieee80211_node *ni,
+    u_int8_t fc1)
+{
+#ifndef IEEE80211_NO_HOSTAP
+	if (ic->ic_opmode == IEEE80211_M_HOSTAP && ni->ni_associd != 0 &&
+	    ((fc1 & IEEE80211_FC1_PWR_MGT) ^
+	    (ni->ni_flags & IEEE80211_NODE_PWR_MGT)))
+		ieee80211_node_pwrsave(ni, fc1 & IEEE80211_FC1_PWR_MGT);
+#endif
+}
+
+/*
  * Input code for a DATA frame.
  */
 static int
 ieee80211_input_data(struct ieee80211com *ic, struct mbuf **mp,
-    struct ieee80211_node *ni)
+    struct ieee80211_node *ni, bool ba)
 {
 	struct ifnet *ifp = ic->ic_ifp;
 	struct ieee80211_key *key;
@@ -371,10 +386,8 @@ ieee80211_input_data(struct ieee80211com *ic, struct mbuf **mp,
 		/*
 		 * Check for power save state change.
 		 */
-		if (((wh->i_fc[1] & IEEE80211_FC1_PWR_MGT) ^
-		    (ni->ni_flags & IEEE80211_NODE_PWR_MGT)))
-			ieee80211_node_pwrsave(ni,
-				wh->i_fc[1] & IEEE80211_FC1_PWR_MGT);
+		if (!ba)	/* else ieee80211_ba_input() did it */
+			ieee80211_input_pwrsave(ic, ni, wh->i_fc[1]);
 #endif /* !IEEE80211_NO_HOSTAP */
 		break;
 
@@ -601,6 +614,9 @@ ieee80211_input_control(struct ieee80211com *ic, struct mbuf *m,
 		case IEEE80211_FC0_SUBTYPE_PS_POLL:
 			ieee80211_recv_pspoll(ic, ni, m);
 			break;
+		case IEEE80211_FC0_SUBTYPE_BAR:
+			ieee80211_ba_recv_bar(ic, m, ni);
+			break;
 		}
 	}
 #endif
@@ -621,6 +637,22 @@ ieee80211_input_control(struct ieee80211com *ic, struct mbuf *m,
 int
 ieee80211_input(struct ieee80211com *ic, struct mbuf *m,
 	struct ieee80211_node *ni, int rssi, u_int32_t rstamp)
+{
+
+	if (ic->ic_opmode != IEEE80211_M_MONITOR &&
+	    ieee80211_ba_input(ic, m, ni, rssi, rstamp))
+		return IEEE80211_FC0_TYPE_DATA;
+	return ieee80211_input_frame(ic, m, ni, rssi, rstamp, false);
+}
+
+/*
+ * The same for one frame in its turn.  "ba" is true if the frame went
+ * through the reordering buffer of a Block Ack agreement, which already
+ * dropped duplicates.
+ */
+int
+ieee80211_input_frame(struct ieee80211com *ic, struct mbuf *m,
+	struct ieee80211_node *ni, int rssi, u_int32_t rstamp, bool ba)
 {
 #define	SEQ_LEQ(a,b)	((int)((a)-(b)) <= 0)
 #define	HAS_SEQ(type)	((type & 0x4) == 0)
@@ -813,7 +845,7 @@ ieee80211_input(struct ieee80211com *ic, struct mbuf *m,
 			rxno = rxseq >> IEEE80211_SEQ_SEQ_SHIFT;
 			orxno = ni->ni_rxseqs[tid] >> IEEE80211_SEQ_SEQ_SHIFT;
 
-			if (retry && (
+			if (retry && !ba && (
 			    (orxno == 4095 && rxno == orxno) ||
 			    (orxno != 4095 &&
 			     SEQ_LEQ(rxseq, ni->ni_rxseqs[tid]))
@@ -838,7 +870,7 @@ ieee80211_input(struct ieee80211com *ic, struct mbuf *m,
 
 	switch (type) {
 	case IEEE80211_FC0_TYPE_DATA:
-		ret = ieee80211_input_data(ic, &m, ni);
+		ret = ieee80211_input_data(ic, &m, ni, ba);
 		if (ret == -1) {
 			goto out;
 		}
@@ -2890,6 +2922,7 @@ ieee80211_recv_mgmt_assoc_req(struct ieee80211com *ic, struct mbuf *m0,
 	 * 802.11n needs QoS, and with encryption it needs CCMP.
 	 */
 	ni->ni_flags &= ~IEEE80211_NODE_HT;
+	ieee80211_ba_stop_all(ni);
 	if (htcap != NULL && wme != NULL && ieee80211_ht_enabled(ic) &&
 	    ((ic->ic_flags & IEEE80211_F_PRIVACY) == 0 || (wpa != NULL &&
 	    rsn.rsn_ucastcipher == IEEE80211_CIPHER_AES_CCM))) {
@@ -3047,37 +3080,6 @@ ieee80211_recv_mgmt_assoc_resp(struct ieee80211com *ic, struct mbuf *m0,
 	);
 
 	ieee80211_new_state(ic, IEEE80211_S_RUN, subtype);
-}
-
-/*
- * Action frames.  A station that wants to send A-MPDUs asks for a Block
- * Ack agreement; it keeps asking until it gets an answer.
- */
-static void
-ieee80211_recv_mgmt_action(struct ieee80211com *ic, struct mbuf *m0,
-    struct ieee80211_node *ni)
-{
-	const struct ieee80211_action_addba_req *ba;
-	const struct ieee80211_frame *wh = mtod(m0, struct ieee80211_frame *);
-
-	if (ni == ic->ic_bss || ni->ni_associd == 0 ||
-	    !IEEE80211_ADDR_EQ(wh->i_addr1, ic->ic_myaddr) ||
-	    m0->m_len < (int)(sizeof(*wh) + sizeof(*ba))) {
-		ic->ic_stats.is_rx_mgtdiscard++;
-		return;
-	}
-	ba = (const struct ieee80211_action_addba_req *)(wh + 1);
-	if (ba->ba_category != IEEE80211_ACTION_CAT_BA ||
-	    ba->ba_action != IEEE80211_ACTION_ADDBA_REQ ||
-	    (ni->ni_flags & IEEE80211_NODE_HT) == 0) {
-		ic->ic_stats.is_rx_mgtdiscard++;
-		return;
-	}
-	/* no reordering here yet, so no agreement */
-	(void)ieee80211_send_addba_resp(ic, ni, ba->ba_dialog,
-	    IEEE80211_STATUS_DECLINED,
-	    ba->ba_params[0] | ba->ba_params[1] << 8,
-	    ba->ba_timeout[0] | ba->ba_timeout[1] << 8);
 }
 
 static void
@@ -3239,7 +3241,8 @@ ieee80211_recv_mgmt(struct ieee80211com *ic, struct mbuf *m0,
 		return;
 
 	case IEEE80211_FC0_SUBTYPE_ACTION:
-		ieee80211_recv_mgmt_action(ic, m0, ni);
+		if (!ieee80211_ba_recv_action(ic, m0, ni))
+			ic->ic_stats.is_rx_mgtdiscard++;
 		return;
 
 	default:

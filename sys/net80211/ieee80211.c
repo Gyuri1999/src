@@ -257,6 +257,7 @@ ieee80211_ifattach(struct ieee80211com *ic)
 	ic->ic_txpowlimit = IEEE80211_TXPOWER_MAX;
 
 	LIST_INSERT_HEAD(&ieee80211com_head, ic, ic_list);
+	ieee80211_ht_attach(ic);
 	ieee80211_node_attach(ic);
 	ieee80211_proto_attach(ic);
 
@@ -285,6 +286,7 @@ ieee80211_ifdetach(struct ieee80211com *ic)
 	ieee80211_proto_detach(ic);
 	ieee80211_crypto_detach(ic);
 	ieee80211_node_detach(ic);
+	ieee80211_ht_detach(ic);
 	LIST_REMOVE(ic, ic_list);
 	ifmedia_fini(&ic->ic_media);
 

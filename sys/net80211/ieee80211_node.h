@@ -83,6 +83,10 @@ struct ieee80211_rsnparms {
 
 struct ieee80211_node_table;
 struct ieee80211com;
+struct ieee80211_rx_ba;
+
+#define	IEEE80211_BA_NTID	8	/* TIDs that can have A-MPDUs */
+#define	IEEE80211_BA_MAXWIN	64
 
 /*
  * Node specific information.  Note that drivers are expected
@@ -115,6 +119,7 @@ struct ieee80211_node {
 	u_int16_t		ni_htcaps;	/* 11n: IEEE80211_HTCAP_* */
 	u_int8_t		ni_ampdu_param;	/* 11n: IEEE80211_AMPDU_PARAM_* */
 	u_int8_t		ni_rxmcs[10];	/* 11n: MCS it can receive */
+	struct ieee80211_rx_ba	*ni_rxba[IEEE80211_BA_NTID]; /* 11n */
 	u_int16_t		ni_txseqs[17];	/* tx seq per-tid */
 	u_int16_t		ni_rxseqs[17];	/* rx seq previous per-tid*/
 	u_int32_t		ni_rxfragstamp;	/* time stamp of last rx frag */
