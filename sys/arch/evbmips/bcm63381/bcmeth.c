@@ -306,9 +306,16 @@ bcmeth_switch_init(struct bcmeth_softc *sc)
 	SW8(0, SW_MODE) |= 0x03;		/* forwarding, managed */
 	SW8(0, SW_IMP_CTRL) = 0xbc;		/* IMP: RX uc/mc/bc */
 	SW8(2, 0x00) = 0x8a;			/* global mgmt: IMP on */
-	SW32(0, 0xa8) |= 0x200;			/* iudma_ctrl */
+	/*
+	 * iudma_ctrl.  Bit 0x1000 is needed: without it no frame passes
+	 * between the switch and the DMA, in either direction.  The vendor
+	 * Linux leaves it set, CFE does not.
+	 */
+	SW32(0, 0xa8) |= 0x1200;
 	SW8(0x34, 0x07) = 0;
 	SW8(0x30, 0x80) = 0x14;
+	for (i = 0; i < 4; i++)
+		SW8(0x30, 0x81 + i) = 1;	/* class to queue map */
 	SW16(0x30, 0x02) = 0;
 
 	SW16(0x0a, 0x0e) = 31;			/* flow control */
@@ -322,6 +329,10 @@ bcmeth_switch_init(struct bcmeth_softc *sc)
 	SW16(0, 0x36) = 0x100;
 	SW32(0, 0xac) = 0x688;			/* rxfilt_ctrl */
 	SW32(0, 0x28) = 0x00800100;
+	SW16(0, 0x26) = 0x200;			/* WAN port map: none */
+	SW16(0, 0x3c) = 0x100;			/* no learning on the IMP */
+	SW16(0, 0xd0) = 63;			/* EEE wake times */
+	SW16(0, 0xd2) = 35;
 	SW8(0, 0x88) = 2;			/* fast aging */
 	SW16(0x40, 0x08) = 0x800;
 
@@ -509,6 +520,40 @@ bcmeth_sysctl_mdio(SYSCTLFN_ARGS)
 	s = splnet();
 	bcmeth_mdio_write(phy, reg, (uint16_t)v);
 	splx(s);
+	return 0;
+}
+
+/* hw.bcmeth0.page: print a page of registers, byte by byte. */
+static int
+bcmeth_sysctl_page(SYSCTLFN_ARGS)
+{
+	static const uint8_t pages[] = {	/* others may not answer */
+		0, 1, 2, 3, 4, 5, 0x0a, 0x30, 0x31, 0x32, 0x34, 0x40 };
+	struct sysctlnode node = *rnode;
+	int v = 0, error, r, s;
+	u_int i, page;
+
+	node.sysctl_data = &v;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	for (i = 0; i < __arraycount(pages) && pages[i] != (u_int)v; i++)
+		;
+	if (i == __arraycount(pages))
+		return EINVAL;
+	page = (u_int)v;
+	for (r = 0; r < 0x100; r += 16) {
+		uint8_t b[16];
+
+		s = splnet();
+		for (i = 0; i < 16; i++)
+			b[i] = SW8(page, r + i);
+		splx(s);
+		printf("P %02x %02x", page, r);
+		for (i = 0; i < 16; i++)
+			printf(" %02x", b[i]);
+		printf(" Z\n");
+	}
 	return 0;
 }
 
@@ -712,6 +757,10 @@ bcmeth_attach(device_t parent, device_t self, void *aux)
 		    CTLFLAG_READWRITE, CTLTYPE_INT, "mirror_ports",
 		    SYSCTL_DESCR("mask of ports whose traffic is copied"),
 		    bcmeth_sysctl_mirror, 0, (void *)sc, 0,
+		    CTL_CREATE, CTL_EOL),
+		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
+		    CTLFLAG_READWRITE, CTLTYPE_INT, "page", NULL,
+		    bcmeth_sysctl_page, 0, (void *)sc, 0,
 		    CTL_CREATE, CTL_EOL),
 		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
 		    CTLFLAG_READWRITE, CTLTYPE_INT, "mirror_to",
