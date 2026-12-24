@@ -127,6 +127,7 @@ static int
 ccmp_setkey(struct ieee80211_key *k)
 {
 	struct ccmp_ctx *ctx = k->wk_private;
+	int i;
 
 	if (k->wk_keylen != (128/NBBY)) {
 		IEEE80211_DPRINTF(ctx->cc_ic, IEEE80211_MSG_CRYPTO,
@@ -134,6 +135,8 @@ ccmp_setkey(struct ieee80211_key *k)
 			__func__, k->wk_keylen, 128/NBBY);
 		return 0;
 	}
+	for (i = 0; i < 16; i++)
+		k->wk_tidrsc[i] = k->wk_keyrsc;
 	if (k->wk_flags & IEEE80211_KEY_SWCRYPT)
 		aes_setenckey128(&ctx->cc_aes, k->wk_key);
 	return 1;
@@ -203,7 +206,7 @@ ccmp_decap(struct ieee80211_key *k, struct mbuf *m, int hdrlen)
 	struct ccmp_ctx *ctx = k->wk_private;
 	struct ieee80211_frame *wh;
 	uint8_t *ivp;
-	uint64_t pn;
+	uint64_t pn, *rsc;
 
 	/*
 	 * Header should have extended IV and sequence number;
@@ -222,7 +225,19 @@ ccmp_decap(struct ieee80211_key *k, struct mbuf *m, int hdrlen)
 		return 0;
 	}
 	pn = READ_6(ivp[0], ivp[1], ivp[4], ivp[5], ivp[6], ivp[7]);
-	if (pn <= k->wk_keyrsc) {
+	/*
+	 * A station may send the frames of different traffic classes in
+	 * another order than it numbered them: one counter for each TID.
+	 */
+	rsc = &k->wk_keyrsc;
+	if (ieee80211_has_qos(wh)) {
+		/* the QoS control field ends the header */
+		rsc = &k->wk_tidrsc[(IEEE80211_IS_DSTODS(wh) ?
+		    ((struct ieee80211_qosframe_addr4 *)wh)->i_qos[0] :
+		    ((struct ieee80211_qosframe *)wh)->i_qos[0]) &
+		    IEEE80211_QOS_TID];
+	}
+	if (pn <= *rsc) {
 		/*
 		 * Replay violation.
 		 */
@@ -252,7 +267,7 @@ ccmp_decap(struct ieee80211_key *k, struct mbuf *m, int hdrlen)
 	/*
 	 * Ok to update rsc now.
 	 */
-	k->wk_keyrsc = pn;
+	*rsc = pn;
 
 	return 1;
 }

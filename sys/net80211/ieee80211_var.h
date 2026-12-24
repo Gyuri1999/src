@@ -189,6 +189,13 @@ struct ieee80211com {
 	struct ieee80211_wme_state ic_wme;
 
 	/*
+	 * 802.11n: what the driver can do (IEEE80211_C_HT).
+	 */
+	u_int16_t		ic_htcaps;	/* IEEE80211_HTCAP_* */
+	u_int8_t		ic_ampdu_params;
+	u_int8_t		ic_sup_mcs[10];	/* MCS it can receive */
+
+	/*
 	 * Cipher state/configuration.
 	 */
 	struct ieee80211_crypto_state ic_crypto;
@@ -256,6 +263,7 @@ extern struct ieee80211com_head ieee80211com_head;
 #define	IEEE80211_FEXT_WDS	0x00000001	/* CONF: 4 addr allowed */
 /* 0x00000006 reserved */
 #define	IEEE80211_FEXT_BGSCAN	0x00000008	/* STATUS: enable full bgscan completion */
+#define	IEEE80211_FEXT_HT	0x00000010	/* CONF: 802.11n enabled */
 #define	IEEE80211_FEXT_PROBECHAN 0x00020000	/* CONF: probe passive channel*/
 
 /* ic_caps */
@@ -278,7 +286,8 @@ extern struct ieee80211com_head ieee80211com_head;
 #define	IEEE80211_C_TKIPMIC	0x00020000	/* CAPABILITY: TKIP MIC avail */
 #define IEEE80211_C_WME_TKIPMIC 0x00040000      /* CAPABILITY: TKIP MIC for QoS
 						   frame */
-/* 0x780000 available */
+#define	IEEE80211_C_HT		0x00080000	/* CAPABILITY: 802.11n, 20 MHz */
+/* 0x700000 available */
 #define	IEEE80211_C_WPA1	0x00800000	/* CAPABILITY: WPA1 avail */
 #define	IEEE80211_C_WPA2	0x01000000	/* CAPABILITY: WPA2 avail */
 #define	IEEE80211_C_WPA		0x01800000	/* CAPABILITY: WPA1+WPA2 avail*/
@@ -340,6 +349,14 @@ ieee80211_key_update_end(struct ieee80211com *ic)
  * padding required by the driver.  This works for a
  * management or data frame.
  */
+static __inline int
+ieee80211_ht_enabled(const struct ieee80211com *ic)
+{
+	return (ic->ic_caps & IEEE80211_C_HT) != 0 &&
+	    (ic->ic_flags_ext & IEEE80211_FEXT_HT) != 0 &&
+	    (ic->ic_flags & IEEE80211_F_WME) != 0;
+}
+
 static __inline int
 ieee80211_hdrspace(struct ieee80211com *ic, const void *data)
 {

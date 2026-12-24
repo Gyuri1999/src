@@ -1403,6 +1403,83 @@ ieee80211_send_probereq(struct ieee80211_node *ni,
 }
 
 /*
+ * Add the HT Capabilities element.
+ */
+static u_int8_t *
+ieee80211_add_htcap(u_int8_t *frm, struct ieee80211com *ic)
+{
+	struct ieee80211_ie_htcap *hc = (struct ieee80211_ie_htcap *)frm;
+
+	memset(hc, 0, sizeof(*hc));
+	hc->hc_id = IEEE80211_ELEMID_HTCAP;
+	hc->hc_len = sizeof(*hc) - 2;
+	hc->hc_cap[0] = ic->ic_htcaps & 0xff;
+	hc->hc_cap[1] = ic->ic_htcaps >> 8;
+	hc->hc_ampdu = ic->ic_ampdu_params;
+	memcpy(hc->hc_mcs, ic->ic_sup_mcs, sizeof(ic->ic_sup_mcs));
+	return frm + sizeof(*hc);
+}
+
+/*
+ * Add the HT Operation element: 20 MHz, and always the protection for
+ * a BSS that also has older stations, because the beacon is not rebuilt
+ * when one comes or goes.
+ */
+static u_int8_t *
+ieee80211_add_htop(u_int8_t *frm, struct ieee80211com *ic,
+    struct ieee80211_channel *c)
+{
+	struct ieee80211_ie_htop *ho = (struct ieee80211_ie_htop *)frm;
+
+	memset(ho, 0, sizeof(*ho));
+	ho->ho_id = IEEE80211_ELEMID_HTINFO;
+	ho->ho_len = sizeof(*ho) - 2;
+	ho->ho_chan = ieee80211_chan2ieee(ic, c);
+	ho->ho_op[1] = IEEE80211_HTOP1_PROT_MIXED | IEEE80211_HTOP1_NONGF;
+	return frm + sizeof(*ho);
+}
+
+#define	IEEE80211_HT_IELEN	(sizeof(struct ieee80211_ie_htcap) + \
+				 sizeof(struct ieee80211_ie_htop))
+
+/*
+ * Answer a request for a Block Ack agreement.
+ */
+int
+ieee80211_send_addba_resp(struct ieee80211com *ic, struct ieee80211_node *ni,
+    int dialog, int status, int params, int timeout)
+{
+	struct ieee80211_action_addba_resp *ba;
+	struct mbuf *m;
+	u_int8_t *frm;
+	int error;
+
+	m = ieee80211_getmgtframe(&frm, sizeof(*ba));
+	if (m == NULL) {
+		ic->ic_stats.is_tx_nobuf++;
+		return ENOMEM;
+	}
+	ba = (struct ieee80211_action_addba_resp *)frm;
+	ba->ba_category = IEEE80211_ACTION_CAT_BA;
+	ba->ba_action = IEEE80211_ACTION_ADDBA_RESP;
+	ba->ba_dialog = dialog;
+	ba->ba_status[0] = status & 0xff;
+	ba->ba_status[1] = status >> 8;
+	ba->ba_params[0] = params & 0xff;
+	ba->ba_params[1] = params >> 8;
+	ba->ba_timeout[0] = timeout & 0xff;
+	ba->ba_timeout[1] = timeout >> 8;
+	m->m_pkthdr.len = m->m_len = sizeof(*ba);
+
+	ieee80211_ref_node(ni);
+	error = ieee80211_mgmt_output(ic, ni, m,
+	    IEEE80211_FC0_SUBTYPE_ACTION, 0);
+	if (error != 0)
+		ieee80211_free_node(ni);
+	return error;
+}
+
+/*
  * Send a management frame.  The node is for the destination (or ic_bss
  * when in station mode).  Nodes other than ic_bss have their reference
  * count bumped to reflect our use for an indeterminant time.
@@ -1463,6 +1540,7 @@ ieee80211_send_mgmt(struct ieee80211com *ic, struct ieee80211_node *ni,
 		       /* XXX !WPA1+WPA2 fits w/o a cluster */
 		       + (has_wpa ? (2 * sizeof(struct ieee80211_ie_wpa)) : 0)
 		       + sizeof(struct ieee80211_wme_param)
+		       + IEEE80211_HT_IELEN
 		);
 		if (m == NULL)
 			senderr(ENOMEM, is_tx_nobuf);
@@ -1535,6 +1613,12 @@ ieee80211_send_mgmt(struct ieee80211com *ic, struct ieee80211_node *ni,
 		/* wme */
 		if (ic->ic_flags & IEEE80211_F_WME)
 			frm = ieee80211_add_wme_param(frm, &ic->ic_wme);
+
+		/* 802.11n */
+		if (ieee80211_ht_enabled(ic)) {
+			frm = ieee80211_add_htcap(frm, ic);
+			frm = ieee80211_add_htop(frm, ic, ic->ic_curchan);
+		}
 
 		m->m_pkthdr.len = m->m_len = frm - mtod(m, u_int8_t *);
 		break;
@@ -1707,6 +1791,7 @@ ieee80211_send_mgmt(struct ieee80211com *ic, struct ieee80211_node *ni,
 		       + 2 + IEEE80211_RATE_SIZE
 		       + 2 + (IEEE80211_RATE_MAXSIZE - IEEE80211_RATE_SIZE)
 		       + sizeof(struct ieee80211_wme_param)
+		       + IEEE80211_HT_IELEN
 		);
 		if (m == NULL)
 			senderr(ENOMEM, is_tx_nobuf);
@@ -1738,6 +1823,10 @@ ieee80211_send_mgmt(struct ieee80211com *ic, struct ieee80211_node *ni,
 		frm = ieee80211_add_xrates(frm, &ni->ni_rates);
 		if ((ic->ic_flags & IEEE80211_F_WME) && ni->ni_wme_ie != NULL)
 			frm = ieee80211_add_wme_param(frm, &ic->ic_wme);
+		if (ni->ni_flags & IEEE80211_NODE_HT) {
+			frm = ieee80211_add_htcap(frm, ic);
+			frm = ieee80211_add_htop(frm, ic, ic->ic_curchan);
+		}
 		m->m_pkthdr.len = m->m_len = frm - mtod(m, u_int8_t *);
 		break;
 
@@ -1871,6 +1960,7 @@ ieee80211_beacon_alloc(struct ieee80211com *ic, struct ieee80211_node *ni,
 			sizeof(struct ieee80211_wme_param) : 0)
 		 + (ic->ic_caps & IEEE80211_C_WPA ?	/* WPA 1+2 */
 			2*sizeof(struct ieee80211_ie_wpa) : 0)
+		 + (ieee80211_ht_enabled(ic) ? IEEE80211_HT_IELEN : 0)
 		 ;
 	m = ieee80211_getmgtframe(&frm, pktlen);
 	if (m == NULL) {
@@ -1950,6 +2040,10 @@ ieee80211_beacon_alloc(struct ieee80211com *ic, struct ieee80211_node *ni,
 		frm = ieee80211_add_erp(frm, ic);
 
 	efrm = ieee80211_add_xrates(frm, rs);
+	if (ieee80211_ht_enabled(ic)) {
+		efrm = ieee80211_add_htcap(efrm, ic);
+		efrm = ieee80211_add_htop(efrm, ic, ni->ni_chan);
+	}
 
 	bo->bo_trailer_len = efrm - bo->bo_trailer;
 	m->m_pkthdr.len = m->m_len = efrm - mtod(m, u_int8_t *);

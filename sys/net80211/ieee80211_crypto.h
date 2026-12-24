@@ -84,6 +84,7 @@ struct ieee80211_key {
 #define	wk_txmic	wk_key+IEEE80211_KEYBUF_SIZE+0	/* XXX can't () right */
 #define	wk_rxmic	wk_key+IEEE80211_KEYBUF_SIZE+8	/* XXX can't () right */
 	u_int64_t	wk_keyrsc;	/* key receive sequence counter */
+	u_int64_t	wk_tidrsc[16];	/* the same for QoS frames, by TID */
 	u_int64_t	wk_keytsc;	/* key transmit sequence counter */
 	const struct ieee80211_cipher *wk_cipher;
 	void		*wk_private;	/* private cipher state */

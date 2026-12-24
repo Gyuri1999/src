@@ -141,6 +141,7 @@ struct ieee80211_qosframe_addr4 {
 #define	IEEE80211_FC0_SUBTYPE_DISASSOC		0xa0
 #define	IEEE80211_FC0_SUBTYPE_AUTH		0xb0
 #define	IEEE80211_FC0_SUBTYPE_DEAUTH		0xc0
+#define	IEEE80211_FC0_SUBTYPE_ACTION		0xd0
 /* for TYPE_CTL */
 #define	IEEE80211_FC0_SUBTYPE_PS_POLL		0xa0
 #define	IEEE80211_FC0_SUBTYPE_RTS		0xb0
@@ -318,6 +319,68 @@ struct ieee80211_wme_param {
 #define	WME_QOSINFO_COUNT	0x0f	/* Mask for param count field */
 	u_int8_t	param_reserved;
 	struct ieee80211_wme_acparams	params_acParams[WME_NUM_AC];
+} __packed;
+
+/*
+ * 802.11n: HT Capabilities and HT Operation elements.
+ */
+struct ieee80211_ie_htcap {
+	u_int8_t	hc_id;		/* IEEE80211_ELEMID_HTCAP */
+	u_int8_t	hc_len;		/* 26 */
+	u_int8_t	hc_cap[2];	/* IEEE80211_HTCAP_*, little endian */
+	u_int8_t	hc_ampdu;	/* IEEE80211_AMPDU_PARAM_* */
+	u_int8_t	hc_mcs[16];	/* received MCS bitmap and more */
+	u_int8_t	hc_extcap[2];
+	u_int8_t	hc_txbf[4];
+	u_int8_t	hc_asel;
+} __packed;
+
+#define	IEEE80211_HTCAP_CHWIDTH40	0x0002
+#define	IEEE80211_HTCAP_SMPS		0x000c
+#define	IEEE80211_HTCAP_SMPS_OFF	0x000c	/* no spatial mux power save */
+#define	IEEE80211_HTCAP_SGI20		0x0020
+#define	IEEE80211_HTCAP_SGI40		0x0040
+#define	IEEE80211_HTCAP_AMSDU7935	0x0800
+
+#define	IEEE80211_AMPDU_PARAM_MAXLEN	0x03	/* 8 KB << n */
+#define	IEEE80211_AMPDU_PARAM_SPACING	0x1c
+
+struct ieee80211_ie_htop {
+	u_int8_t	ho_id;		/* IEEE80211_ELEMID_HTINFO */
+	u_int8_t	ho_len;		/* 22 */
+	u_int8_t	ho_chan;	/* primary channel */
+	u_int8_t	ho_op[5];
+	u_int8_t	ho_basicmcs[16];
+} __packed;
+
+/* ho_op[1] */
+#define	IEEE80211_HTOP1_PROT_MIXED	0x03	/* non-HT stations in the BSS */
+#define	IEEE80211_HTOP1_NONGF		0x04	/* no greenfield reception */
+
+/*
+ * Block Ack action frames.
+ */
+#define	IEEE80211_ACTION_CAT_BA		3
+#define	IEEE80211_ACTION_ADDBA_REQ	0
+#define	IEEE80211_ACTION_ADDBA_RESP	1
+#define	IEEE80211_ACTION_DELBA		2
+
+struct ieee80211_action_addba_req {
+	u_int8_t	ba_category;
+	u_int8_t	ba_action;
+	u_int8_t	ba_dialog;
+	u_int8_t	ba_params[2];
+	u_int8_t	ba_timeout[2];
+	u_int8_t	ba_ssn[2];
+} __packed;
+
+struct ieee80211_action_addba_resp {
+	u_int8_t	ba_category;
+	u_int8_t	ba_action;
+	u_int8_t	ba_dialog;
+	u_int8_t	ba_status[2];
+	u_int8_t	ba_params[2];
+	u_int8_t	ba_timeout[2];
 } __packed;
 
 /*
@@ -672,7 +735,8 @@ enum {
 	IEEE80211_STATUS_TOO_MANY_STATIONS	= 22,
 	IEEE80211_STATUS_RATES			= 23,
 	IEEE80211_STATUS_SHORTSLOT_REQUIRED	= 25,
-	IEEE80211_STATUS_DSSSOFDM_REQUIRED	= 26
+	IEEE80211_STATUS_DSSSOFDM_REQUIRED	= 26,
+	IEEE80211_STATUS_DECLINED		= 37
 };
 
 #define	IEEE80211_WEP_KEYLEN		5	/* 40bit */

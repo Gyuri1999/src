@@ -33,6 +33,7 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <sys/mbuf.h>
 #include <sys/socket.h>
 #include <sys/sockio.h>
+#include <sys/sysctl.h>
 #include <sys/systm.h>
 
 #include <net/if.h>
@@ -40,6 +41,8 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <net/if_ether.h>
 #include <net/if_media.h>
 #include <net/bpf.h>
+#include <netinet/in.h>
+#include <netinet/ip.h>
 
 #include <net80211/ieee80211_var.h>
 #include <net80211/ieee80211_amrr.h>
@@ -131,6 +134,7 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	BNW_NSLOTS		64
 #define	BNW_NGROUPKEYS		4	/* chip key slots 0-3: default keys */
 #define	BNW_NKEYS		(BNW_NGROUPKEYS + 50)
+#define	BNW_NMCS		8	/* one spatial stream */
 #define	BNW_ALGO_AES		3	/* b43 B43_SEC_ALGO_AES */
 
 /* copy of a chip key slot; the chip forgets them at every bnw_init() */
@@ -144,6 +148,8 @@ struct bnw_hwkey {
 struct bnw_node {
 	struct ieee80211_node	bn_ni;		/* must be first */
 	struct ieee80211_amrr_node bn_amn;
+	uint8_t			bn_mcs;		/* 802.11n: transmit rate */
+	uint8_t			bn_maxmcs;
 };
 
 struct bnw_softc {
@@ -188,6 +194,13 @@ struct bnw_softc {
 	bool			sc_txbusy[BNW_NSLOTS], sc_txnoack[BNW_NSLOTS];
 	struct ieee80211_node	*sc_txni[BNW_NSLOTS];
 	bool			sc_txrc[BNW_NSLOTS];	/* counts for AMRR */
+	int8_t			sc_txmcs[BNW_NSLOTS];	/* -1: not 802.11n */
+	/* 802.11n; frames sent, sent without a retry, received, by MCS */
+	int			sc_ht, sc_htmcs;	/* sysctl */
+	u_int			sc_nmcstx[BNW_NMCS], sc_nmcsok[BNW_NMCS];
+	u_int			sc_nmcsrx[BNW_NMCS * 2 + 1];
+	u_int			sc_namsdu;
+	struct sysctllog	*sc_sysctllog;
 	struct ieee80211_amrr	sc_amrr;
 	struct bnw_hwkey	sc_hwkey[BNW_NKEYS];
 	u_int			sc_nrxnodec;
@@ -713,7 +726,7 @@ bnw_rxeof(struct bnw_softc *sc)
 	struct mbuf *m;
 	uint32_t macst;
 	uint8_t *b, fc0;
-	int cur, len, flen, pad, i, rssi;
+	int cur, len, flen, pad, i, rssi, align;
 
 	cur = (bnw_reg_read4(sc, D11_DMA_RX + DMA64_RXSTATUS) & 0x1fff) / 16;
 	if (cur >= BNW_NSLOTS)
@@ -730,7 +743,7 @@ bnw_rxeof(struct bnw_softc *sc)
 		flen = len - pad - BNW_PLCP_LEN;
 		if (len == 0 || (macst & (BNW_RXH_FCSERR | BNW_RXH_DECERR)) ||
 		    flen < (int)sizeof(struct ieee80211_frame_min) +
-		    IEEE80211_CRC_LEN || flen > MCLBYTES ||
+		    IEEE80211_CRC_LEN ||
 		    len > BNW_BUFSIZE - BNW_RX_FRAMEOFF) {
 			if_statinc(ifp, if_ierrors);
 			goto next;
@@ -745,9 +758,19 @@ bnw_rxeof(struct bnw_softc *sc)
 		    IEEE80211_FC0_SUBTYPE_PS_POLL &&
 		    ic->ic_opmode != IEEE80211_M_MONITOR)
 			goto next;
+		/* the QoS header is 26 bytes: keep the IP header aligned */
+		align = (fc0 & (IEEE80211_FC0_TYPE_MASK |
+		    IEEE80211_FC0_SUBTYPE_QOS)) == (IEEE80211_FC0_TYPE_DATA |
+		    IEEE80211_FC0_SUBTYPE_QOS) ? 2 : 0;
 		MGETHDR(m, M_DONTWAIT, MT_DATA);
-		if (m != NULL && flen > MHLEN) {
-			MCLGET(m, M_DONTWAIT);
+		if (m != NULL && align + flen > MHLEN) {
+			if (align + flen <= MCLBYTES)
+				MCLGET(m, M_DONTWAIT);
+			else {
+				/* A-MSDU, up to 3839 bytes */
+				MEXTMALLOC(m, align + flen, M_NOWAIT);
+				sc->sc_namsdu++;
+			}
 			if ((m->m_flags & M_EXT) == 0) {
 				m_freem(m);
 				m = NULL;
@@ -757,6 +780,7 @@ bnw_rxeof(struct bnw_softc *sc)
 			if_statinc(ifp, if_ierrors);
 			goto next;
 		}
+		m->m_data += align;
 		memcpy(mtod(m, void *), b + BNW_RX_FRAMEOFF + pad +
 		    BNW_PLCP_LEN, flen);
 		m->m_len = m->m_pkthdr.len = flen - IEEE80211_CRC_LEN;
@@ -765,6 +789,10 @@ bnw_rxeof(struct bnw_softc *sc)
 		rssi = MAX((int8_t)b[6], (int8_t)b[7]) + 95;
 		rssi = MAX(0, MIN(rssi, 127));
 		sc->sc_nrx++;
+		/* PHY status: 802.11n frame; its PLCP header starts with MCS */
+		if ((b[4] & 3) == 2)
+			sc->sc_nmcsrx[MIN(b[BNW_RX_FRAMEOFF + pad] & 0x7f,
+			    BNW_NMCS * 2)]++;
 		ni = ieee80211_find_rxnode(ic,
 		    mtod(m, struct ieee80211_frame_min *));
 		/*
@@ -826,6 +854,8 @@ bnw_txeof(struct bnw_softc *sc)
 				bn->bn_amn.amn_txcnt++;
 				if (!(v0 & 2) || ((v0 >> 12) & 0xf) > 1)
 					bn->bn_amn.amn_retrycnt++;
+				else if (sc->sc_txmcs[slot] >= 0)
+					sc->sc_nmcsok[sc->sc_txmcs[slot]]++;
 			}
 			ieee80211_free_node(sc->sc_txni[slot]);
 			sc->sc_txni[slot] = NULL;
@@ -1018,6 +1048,45 @@ bnw_phy_ctl1(int rate)
 	}
 }
 
+/* 802.11n at 20 MHz with the long guard interval, one stream */
+static const struct bnw_mcs {
+	uint16_t	ctl1;		/* as bnw_phy_ctl1() */
+	uint16_t	ndbps;		/* data bits in a symbol of 4 us */
+	uint8_t		ref;		/* 11g rate that decides the ACK rate */
+} bnw_mcs[BNW_NMCS] = {
+	{ 0x0002,			 26, 12 },	/* 1/2 BPSK */
+	{ 0x0002 | 0x0800,		 52, 24 },	/* 1/2 QPSK */
+	{ 0x0002 | 0x0200 | 0x0800,	 78, 36 },	/* 3/4 QPSK */
+	{ 0x0002 | 0x1000,		104, 48 },	/* 1/2 QAM16 */
+	{ 0x0002 | 0x0200 | 0x1000,	156, 72 },	/* 3/4 QAM16 */
+	{ 0x0002 | 0x0100 | 0x1800,	208, 96 },	/* 2/3 QAM64 */
+	{ 0x0002 | 0x0200 | 0x1800,	234, 108 },	/* 3/4 QAM64 */
+	{ 0x0002 | 0x0400 | 0x1800,	260, 108 },	/* 5/6 QAM64 */
+};
+
+/* brcmsmac brcms_c_compute_mimo_plcp(); octets with the FCS */
+static void
+bnw_plcp_ht(uint8_t *p, int octets, int mcs)
+{
+	memset(p, 0, BNW_PLCP_LEN);
+	p[0] = mcs;
+	le16enc(p + 1, octets);
+	p[3] = 0x07;		/* smoothing, not sounding, reserved bit */
+}
+
+/*
+ * brcmsmac brcms_c_calc_lsig_len(): the length that the 11g part of a
+ * mixed mode header announces, so that older stations wait long enough.
+ */
+static int
+bnw_lsig_len(int octets, int mcs)
+{
+	int nsym = howmany(16 + 8 * octets + 6, bnw_mcs[mcs].ndbps);
+
+	/* two symbols of HT-SIG, one HT-STF and one HT-LTF */
+	return 3 * (nsym + 4) - 3;
+}
+
 /* Queue one frame; takes the mbuf and the node reference. */
 static void
 bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
@@ -1032,6 +1101,7 @@ bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
 	uint8_t *kva = sc->sc_txkva;
 	bus_addr_t pa = sc->sc_txseg.ds_addr;
 	int slot = sc->sc_txidx, len = m->m_pkthdr.len, rate, fb, plen, hl;
+	int mcs = -1;
 	bool mcast, afterdtim = false;
 
 	if (len < (int)sizeof(struct ieee80211_frame_min) ||
@@ -1071,15 +1141,28 @@ bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
 	mcast = IEEE80211_IS_MULTICAST(wh->i_addr1);
 
 	rate = 2;
-	if (!afterdtim)
+	if (!afterdtim) {
 		sc->sc_txrc[slot] = false;
+		sc->sc_txmcs[slot] = -1;
+	}
 	if ((wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) ==
 	    IEEE80211_FC0_TYPE_DATA && !mcast && ni != NULL &&
 	    ni->ni_rates.rs_nrates > 0) {
 		if (ic->ic_fixed_rate != -1 &&
 		    ic->ic_fixed_rate < ni->ni_rates.rs_nrates)
 			rate = ni->ni_rates.rs_rates[ic->ic_fixed_rate];
-		else {
+		else if (ni->ni_flags & IEEE80211_NODE_HT) {
+			struct bnw_node *bn = (struct bnw_node *)ni;
+
+			mcs = MIN(sc->sc_htmcs >= 0 ? sc->sc_htmcs :
+			    bn->bn_mcs, bn->bn_maxmcs);
+			rate = bnw_mcs[mcs].ref;
+			if (!afterdtim) {
+				sc->sc_txrc[slot] = true;
+				sc->sc_txmcs[slot] = mcs;
+				sc->sc_nmcstx[mcs]++;
+			}
+		} else {
 			rate = ni->ni_rates.rs_rates[ni->ni_txrate];
 			if (!afterdtim)
 				sc->sc_txrc[slot] = true;
@@ -1113,11 +1196,19 @@ bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
 	le32enc(h + 0, macctl);
 	h[4] = wh->i_fc[0];
 	h[5] = wh->i_fc[1];
-	le16enc(h + 8, (bnw_rate_is_ofdm(rate) ? 1 : 0) | 0x00c0);
-	le16enc(h + 10, bnw_phy_ctl1(rate));
+	if (mcs >= 0) {
+		le16enc(h + 8, 2 | 0x00c0);	/* 802.11n, mixed mode */
+		le16enc(h + 10, bnw_mcs[mcs].ctl1);
+		le16enc(h + 62, bnw_lsig_len(plen, mcs));
+		bnw_plcp_ht(h + 112, plen, mcs);
+		h[18] = mcs;
+	} else {
+		le16enc(h + 8, (bnw_rate_is_ofdm(rate) ? 1 : 0) | 0x00c0);
+		le16enc(h + 10, bnw_phy_ctl1(rate));
+		bnw_plcp(h + 112, plen, rate);
+		h[18] = bnw_rate_is_ofdm(rate) ? (h[112] & 0xf) : h[112];
+	}
 	le16enc(h + 12, bnw_phy_ctl1(fb));
-	bnw_plcp(h + 112, plen, rate);
-	h[18] = bnw_rate_is_ofdm(rate) ? (h[112] & 0xf) : h[112];
 	h[20] = bnw_rate_is_ofdm(fb) ? 0x01 : 0x00;
 	h[21] = sc->sc_curchan;
 	memcpy(h + 38, wh->i_addr1, 6);
@@ -1170,6 +1261,7 @@ bnw_start(struct ifnet *ifp)
 	struct ether_header *eh;
 	struct ieee80211_key *k;
 	struct mbuf *m;
+	int hl;
 
 	if ((ifp->if_flags & (IFF_RUNNING | IFF_OACTIVE)) != IFF_RUNNING)
 		return;
@@ -1190,8 +1282,10 @@ bnw_start(struct ifnet *ifp)
 			IFQ_DEQUEUE(&ifp->if_snd, m);
 			if (m == NULL)
 				break;
-			if (m->m_len < (int)sizeof(*eh) &&
-			    (m = m_pullup(m, sizeof(*eh))) == NULL) {
+			/* ieee80211_classify() reads the IP header too */
+			hl = MIN(m->m_pkthdr.len,
+			    (int)(sizeof(*eh) + sizeof(struct ip)));
+			if (m->m_len < hl && (m = m_pullup(m, hl)) == NULL) {
 				if_statinc(ifp, if_oerrors);
 				continue;
 			}
@@ -1449,6 +1543,46 @@ bnw_node_alloc(struct ieee80211_node_table *nt)
 	return bn != NULL ? &bn->bn_ni : NULL;
 }
 
+/*
+ * ieee80211_amrr_choose() for the MCS of an 802.11n station: that function
+ * only knows the 11g rate set.
+ */
+static void
+bnw_amrr_ht(struct bnw_softc *sc, struct bnw_node *bn)
+{
+	const struct ieee80211_amrr *amrr = &sc->sc_amrr;
+	struct ieee80211_amrr_node *amn = &bn->bn_amn;
+	int old = bn->bn_mcs;
+
+	if (amn->amn_txcnt > 10 && amn->amn_retrycnt < amn->amn_txcnt / 10) {
+		if (++amn->amn_success >= amn->amn_success_threshold &&
+		    bn->bn_mcs < bn->bn_maxmcs) {
+			amn->amn_recovery = 1;
+			amn->amn_success = 0;
+			bn->bn_mcs++;
+		} else
+			amn->amn_recovery = 0;
+	} else if (amn->amn_retrycnt > amn->amn_txcnt / 3) {
+		amn->amn_success = 0;
+		if (bn->bn_mcs > 0) {
+			if (amn->amn_recovery)
+				amn->amn_success_threshold =
+				    MIN(amn->amn_success_threshold * 2,
+				    amrr->amrr_max_success_threshold);
+			else
+				amn->amn_success_threshold =
+				    amrr->amrr_min_success_threshold;
+			bn->bn_mcs--;
+		}
+		amn->amn_recovery = 0;
+	}
+	if (amn->amn_txcnt > 10 || bn->bn_mcs != old)
+		amn->amn_txcnt = amn->amn_retrycnt = 0;
+	if (bn->bn_mcs != old && (sc->sc_if.if_flags & IFF_DEBUG))
+		printf("%s: %s MCS %d -> %d\n", device_xname(sc->sc_dev),
+		    ether_sprintf(bn->bn_ni.ni_macaddr), old, bn->bn_mcs);
+}
+
 /* AMRR: once a second, move each station's rate by its retry ratio */
 static void
 bnw_amrr_node(void *arg, struct ieee80211_node *ni)
@@ -1460,6 +1594,10 @@ bnw_amrr_node(void *arg, struct ieee80211_node *ni)
 	if (ni->ni_rates.rs_nrates == 0 ||
 	    bn->bn_amn.amn_success_threshold == 0)
 		return;
+	if (ni->ni_flags & IEEE80211_NODE_HT) {
+		bnw_amrr_ht(sc, bn);
+		return;
+	}
 	ieee80211_amrr_choose(&sc->sc_amrr, ni, &bn->bn_amn);
 	if (ni->ni_txrate != old && (sc->sc_if.if_flags & IFF_DEBUG))
 		printf("%s: %s rate %d -> %d (x 500 kb/s)\n",
@@ -1473,9 +1611,18 @@ static void
 bnw_newassoc(struct ieee80211_node *ni, int isnew)
 {
 	struct bnw_softc *sc = ni->ni_ic->ic_ifp->if_softc;
+	struct bnw_node *bn = (struct bnw_node *)ni;
 	int i;
 
-	ieee80211_amrr_node_init(&sc->sc_amrr, &((struct bnw_node *)ni)->bn_amn);
+	ieee80211_amrr_node_init(&sc->sc_amrr, &bn->bn_amn);
+	if (ni->ni_flags & IEEE80211_NODE_HT) {
+		/* MCS 0 to 7 without gaps; start at MCS 3, 26 Mb/s */
+		for (i = 0; i < BNW_NMCS - 1 &&
+		    (ni->ni_rxmcs[0] & (2 << i)) != 0; i++)
+			continue;
+		bn->bn_maxmcs = i;
+		bn->bn_mcs = MIN(3, i);
+	}
 
 	for (i = ni->ni_rates.rs_nrates - 1; i > 0 &&
 	    (ni->ni_rates.rs_rates[i] & IEEE80211_RATE_VAL) > 48; i--)
@@ -1489,6 +1636,21 @@ bnw_newassoc(struct ieee80211_node *ni, int isnew)
 		    (ni->ni_rates.rs_rates[ni->ni_txrate] &
 		    IEEE80211_RATE_VAL) / 2,
 		    (ni->ni_rates.rs_rates[ni->ni_txrate] & 1) * 5);
+	if (ni->ni_flags & IEEE80211_NODE_HT)
+		printf("%s: 802.11n, up to MCS %d, start MCS %d, "
+		    "capabilities 0x%04x, A-MPDU 0x%02x\n",
+		    ni->ni_ic->ic_ifp->if_xname, bn->bn_maxmcs, bn->bn_mcs,
+		    ni->ni_htcaps, ni->ni_ampdu_param);
+}
+
+/*
+ * WMM parameters are only for the stations: this driver sends everything
+ * through one FIFO, which keeps the parameters of the initial values.
+ */
+static int
+bnw_wme_update(struct ieee80211com *ic)
+{
+	return 0;
 }
 
 static void
@@ -1595,6 +1757,103 @@ bnw_media_change(struct ifnet *ifp)
 	return 0;
 }
 
+/* hw.bnw0.ht: takes effect when a station associates */
+static int
+bnw_sysctl_ht(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	struct ieee80211com *ic = &sc->sc_ic;
+	struct mbuf *m;
+	int error, s, val = sc->sc_ht;
+
+	node.sysctl_data = &val;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	if (val != 0 && val != 1)
+		return EINVAL;
+	s = splnet();
+	sc->sc_ht = val;
+	if (val)
+		ic->ic_flags_ext |= IEEE80211_FEXT_HT;
+	else
+		ic->ic_flags_ext &= ~IEEE80211_FEXT_HT;
+	if (sc->sc_beacon != NULL && ic->ic_state == IEEE80211_S_RUN &&
+	    (m = ieee80211_beacon_alloc(ic, ic->ic_bss, &sc->sc_bo)) != NULL) {
+		m_freem(sc->sc_beacon);
+		sc->sc_beacon = m;
+		ic->ic_flags |= IEEE80211_F_TIMUPDATE;
+		bnw_beacon_upload(sc);
+	}
+	splx(s);
+	return 0;
+}
+
+static int
+bnw_sysctl_htmcs(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	int error, val = sc->sc_htmcs;
+
+	node.sysctl_data = &val;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	if (val < -1 || val >= BNW_NMCS)
+		return EINVAL;
+	sc->sc_htmcs = val;
+	return 0;
+}
+
+/* counters by MCS: "sent/acknowledged at once" and "received" */
+static int
+bnw_sysctl_htstats(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	char buf[512];
+	size_t n = 0;
+	int i;
+
+	n = snprintf(buf, sizeof(buf), "tx");
+	for (i = 0; i < BNW_NMCS && n < sizeof(buf); i++)
+		n += snprintf(buf + n, sizeof(buf) - n, " %u/%u",
+		    sc->sc_nmcstx[i], sc->sc_nmcsok[i]);
+	if (n < sizeof(buf))
+		n += snprintf(buf + n, sizeof(buf) - n, " rx");
+	for (i = 0; i <= BNW_NMCS * 2 && n < sizeof(buf); i++)
+		n += snprintf(buf + n, sizeof(buf) - n, " %u",
+		    sc->sc_nmcsrx[i]);
+	if (n < sizeof(buf))
+		snprintf(buf + n, sizeof(buf) - n, " big %u", sc->sc_namsdu);
+	node.sysctl_data = buf;
+	node.sysctl_size = strlen(buf) + 1;
+	return sysctl_lookup(SYSCTLFN_CALL(&node));
+}
+
+static void
+bnw_sysctl_attach(struct bnw_softc *sc)
+{
+	const struct sysctlnode *node;
+
+	if (sysctl_createv(&sc->sc_sysctllog, 0, NULL, &node, 0,
+	    CTLTYPE_NODE, device_xname(sc->sc_dev),
+	    SYSCTL_DESCR("BCM43217 wireless"), NULL, 0, NULL, 0,
+	    CTL_HW, CTL_CREATE, CTL_EOL) != 0)
+		return;
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
+	    CTLTYPE_INT, "ht", SYSCTL_DESCR("802.11n in access point mode"),
+	    bnw_sysctl_ht, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
+	    CTLTYPE_INT, "htmcs", SYSCTL_DESCR("fixed MCS, or -1"),
+	    bnw_sysctl_htmcs, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
+	    CTLTYPE_STRING, "htstats", SYSCTL_DESCR("802.11n frames by MCS"),
+	    bnw_sysctl_htstats, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+}
+
 static void
 bnw_net_attach(struct bnw_softc *sc)
 {
@@ -1676,7 +1935,15 @@ bnw_net_attach(struct bnw_softc *sc)
 	ic->ic_state = IEEE80211_S_INIT;
 	ic->ic_caps = IEEE80211_C_HOSTAP | IEEE80211_C_MONITOR |
 	    IEEE80211_C_SHPREAMBLE |
-	    IEEE80211_C_SHSLOT | IEEE80211_C_WPA | IEEE80211_C_AES_CCM;
+	    IEEE80211_C_SHSLOT | IEEE80211_C_WPA | IEEE80211_C_AES_CCM |
+	    IEEE80211_C_WME | IEEE80211_C_HT;
+	ic->ic_wme.wme_update = bnw_wme_update;
+	ic->ic_htcaps = IEEE80211_HTCAP_SMPS_OFF;	/* 20 MHz, long GI */
+	ic->ic_ampdu_params = 0;
+	ic->ic_sup_mcs[0] = 0xff;			/* one stream */
+	ic->ic_flags_ext |= IEEE80211_FEXT_HT;
+	sc->sc_ht = 1;
+	sc->sc_htmcs = -1;
 	ic->ic_sup_rates[IEEE80211_MODE_11B] = ieee80211_std_rateset_11b;
 	ic->ic_sup_rates[IEEE80211_MODE_11G] = ieee80211_std_rateset_11g;
 	/* the imported 2057 rev 14 channel table ends at channel 11 */
@@ -1706,6 +1973,7 @@ bnw_net_attach(struct bnw_softc *sc)
 	ic->ic_set_tim = bnw_set_tim;
 	ieee80211_media_init(ic, bnw_media_change, ieee80211_media_status);
 	ieee80211_announce(ic);
+	bnw_sysctl_attach(sc);
 }
 
 static void

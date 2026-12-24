@@ -151,6 +151,133 @@ static void ieee80211_update_adhoc_node(struct ieee80211com *,
 /* -------------------------------------------------------------------------- */
 
 /*
+ * May this MSDU (now an Ethernet frame) be passed up?  Returns 0, or -1
+ * if the port is not authorized, or 1 if the frame should have been
+ * encrypted.
+ */
+static int
+ieee80211_msdu_check(struct ieee80211com *ic, struct ieee80211_node *ni,
+    const struct mbuf *m, bool encrypted)
+{
+	const struct ether_header *eh = mtod(m, const struct ether_header *);
+
+	if (!ieee80211_node_is_authorized(ni)) {
+		/*
+		 * Deny any non-PAE frames received prior to
+		 * authorization.  For open/shared-key
+		 * authentication the port is mark authorized
+		 * after authentication completes.  For 802.1x
+		 * the port is not marked authorized by the
+		 * authenticator until the handshake has completed.
+		 */
+		if (eh->ether_type != htons(ETHERTYPE_PAE)) {
+			IEEE80211_DISCARD_MAC(ic, IEEE80211_MSG_INPUT,
+			    eh->ether_shost, "data",
+			    "unauthorized port: ether type 0x%x len %u",
+			    eh->ether_type, m->m_pkthdr.len);
+			ic->ic_stats.is_rx_unauth++;
+			IEEE80211_NODE_STAT(ni, rx_unauth);
+			return -1;
+		}
+	} else {
+		/*
+		 * When denying unencrypted frames, discard
+		 * any non-PAE frames received without encryption.
+		 */
+		if ((ic->ic_flags & IEEE80211_F_DROPUNENC) &&
+		    !encrypted && eh->ether_type != htons(ETHERTYPE_PAE)) {
+			/*
+			 * Drop unencrypted frames.
+			 */
+			ic->ic_stats.is_rx_unencrypted++;
+			IEEE80211_NODE_STAT(ni, rx_unencrypted);
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/*
+ * 802.11n: split an A-MSDU, each part of which has its own destination,
+ * source, length and LLC header.  Frees the mbuf.
+ */
+static void
+ieee80211_input_amsdu(struct ieee80211com *ic, struct ieee80211_node *ni,
+    struct mbuf *m, int hdrspace, bool encrypted)
+{
+	static const u_int8_t snap[6] = { LLC_SNAP_LSAP, LLC_SNAP_LSAP, LLC_UI,
+	    0, 0, 0 };
+	struct ifnet *ifp = ic->ic_ifp;
+	struct ether_header eh;
+	struct mbuf *n;
+	u_int8_t llc[8];
+	int off, left, len, strip;
+
+	left = m->m_pkthdr.len - hdrspace;
+	for (off = hdrspace; left > (int)sizeof(eh) + (int)sizeof(llc);
+	    off += len, left -= len) {
+		m_copydata(m, off, sizeof(eh), &eh);
+		len = ntohs(eh.ether_type);
+		/*
+		 * The A-MSDU bit is not authenticated.  A normal frame with
+		 * the bit set by somebody else starts with an LLC header
+		 * where the first destination address should be.
+		 */
+		if (len < (int)sizeof(llc) ||
+		    len > left - (int)sizeof(eh) ||
+		    memcmp(eh.ether_dhost, snap, sizeof(snap)) == 0 ||
+		    (ic->ic_opmode == IEEE80211_M_HOSTAP &&
+		    !IEEE80211_ADDR_EQ(eh.ether_shost, ni->ni_macaddr))) {
+			ic->ic_stats.is_rx_decap++;
+			IEEE80211_NODE_STAT(ni, rx_decap);
+			if_statinc(ifp, if_ierrors);
+			break;
+		}
+		m_copydata(m, off + sizeof(eh), sizeof(llc), llc);
+		strip = 0;
+		if (memcmp(llc, snap, sizeof(snap)) == 0) {
+			memcpy(&eh.ether_type, llc + sizeof(snap), 2);
+			strip = sizeof(llc);
+		}
+
+		n = NULL;
+		if (len - strip <= MCLBYTES - (int)sizeof(eh) - 2) {
+			MGETHDR(n, M_DONTWAIT, MT_DATA);
+			if (n != NULL &&
+			    2 + (int)sizeof(eh) + len - strip > MHLEN) {
+				MCLGET(n, M_DONTWAIT);
+				if ((n->m_flags & M_EXT) == 0) {
+					m_freem(n);
+					n = NULL;
+				}
+			}
+		}
+		if (n == NULL)
+			if_statinc(ifp, if_ierrors);
+		else {
+			n->m_data += 2;		/* align the IP header */
+			memcpy(mtod(n, void *), &eh, sizeof(eh));
+			m_copydata(m, off + sizeof(eh) + strip, len - strip,
+			    mtod(n, char *) + sizeof(eh));
+			n->m_len = n->m_pkthdr.len = sizeof(eh) + len - strip;
+			m_set_rcvif(n, ifp);
+			if (ieee80211_msdu_check(ic, ni, n, encrypted) != 0)
+				m_freem(n);
+			else {
+				if_statinc(ifp, if_ipackets);
+				IEEE80211_NODE_STAT(ni, rx_data);
+				IEEE80211_NODE_STAT_ADD(ni, rx_bytes,
+				    n->m_pkthdr.len);
+				ieee80211_deliver_data(ic, ni, n);
+			}
+		}
+		/* all parts but the last are padded to four bytes */
+		len = roundup(sizeof(eh) + len, 4);
+	}
+	m_freem(m);
+}
+
+/*
  * Input code for a DATA frame.
  */
 static int
@@ -161,9 +288,9 @@ ieee80211_input_data(struct ieee80211com *ic, struct mbuf **mp,
 	struct ieee80211_key *key;
 	struct ieee80211_frame *wh;
 	u_int8_t dir, subtype;
-	struct ether_header *eh;
 	struct mbuf *m = *mp;
-	int hdrspace;
+	int hdrspace, error;
+	bool amsdu;
 
 	wh = mtod(m, struct ieee80211_frame *);
 	dir = wh->i_fc[1] & IEEE80211_FC1_DIR_MASK;
@@ -256,6 +383,10 @@ ieee80211_input_data(struct ieee80211com *ic, struct mbuf **mp,
 		goto out;
 	}
 
+	/* Null and QoS Null frames only carry the power save bit. */
+	if (subtype & IEEE80211_FC0_SUBTYPE_NODATA)
+		goto out;
+
 	/*
 	 * Handle privacy requirements.  Note that we
 	 * must not be preempted from here until after
@@ -311,6 +442,17 @@ ieee80211_input_data(struct ieee80211com *ic, struct mbuf **mp,
 	/* copy to listener after decrypt */
 	bpf_mtap3(ic->ic_rawbpf, m, BPF_D_IN);
 
+	/* NB: only the three-address header reaches this point */
+	wh = mtod(m, struct ieee80211_frame *);
+	amsdu = ieee80211_has_qos(wh) && dir != IEEE80211_FC1_DIR_DSTODS &&
+	    (((struct ieee80211_qosframe *)wh)->i_qos[0] &
+	    IEEE80211_QOS_AMSDU) != 0;
+	if (amsdu) {
+		ieee80211_input_amsdu(ic, ni, m, hdrspace, key != NULL);
+		*mp = NULL;
+		return 0;
+	}
+
 	/*
 	 * Finally, strip the 802.11 header.
 	 */
@@ -326,40 +468,11 @@ ieee80211_input_data(struct ieee80211com *ic, struct mbuf **mp,
 		goto err;
 	}
 
-	eh = mtod(m, struct ether_header *);
-	if (!ieee80211_node_is_authorized(ni)) {
-		/*
-		 * Deny any non-PAE frames received prior to
-		 * authorization.  For open/shared-key
-		 * authentication the port is mark authorized
-		 * after authentication completes.  For 802.1x
-		 * the port is not marked authorized by the
-		 * authenticator until the handshake has completed.
-		 */
-		if (eh->ether_type != htons(ETHERTYPE_PAE)) {
-			IEEE80211_DISCARD_MAC(ic, IEEE80211_MSG_INPUT,
-			    eh->ether_shost, "data",
-			    "unauthorized port: ether type 0x%x len %u",
-			    eh->ether_type, m->m_pkthdr.len);
-			ic->ic_stats.is_rx_unauth++;
-			IEEE80211_NODE_STAT(ni, rx_unauth);
-			goto err;
-		}
-	} else {
-		/*
-		 * When denying unencrypted frames, discard
-		 * any non-PAE frames received without encryption.
-		 */
-		if ((ic->ic_flags & IEEE80211_F_DROPUNENC) &&
-		    key == NULL && eh->ether_type != htons(ETHERTYPE_PAE)) {
-			/*
-			 * Drop unencrypted frames.
-			 */
-			ic->ic_stats.is_rx_unencrypted++;
-			IEEE80211_NODE_STAT(ni, rx_unencrypted);
-			goto out;
-		}
-	}
+	error = ieee80211_msdu_check(ic, ni, m, key != NULL);
+	if (error < 0)
+		goto err;
+	if (error > 0)
+		goto out;
 
 	if_statinc(ifp, if_ipackets);
 	IEEE80211_NODE_STAT(ni, rx_data);
@@ -661,7 +774,15 @@ ieee80211_input(struct ieee80211com *ic, struct mbuf *m,
 		ni->ni_rssi = rssi;
 		ni->ni_rstamp = rstamp;
 
-		if (HAS_SEQ(type) && (ic->ic_opmode != IEEE80211_M_STA ||
+		/*
+		 * The sequence number of a QoS Null frame means nothing and
+		 * must not enter the check for duplicates.
+		 */
+		if (HAS_SEQ(type) &&
+		    (type != IEEE80211_FC0_TYPE_DATA ||
+		    (wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK) !=
+		    IEEE80211_FC0_SUBTYPE_QOS_NULL) &&
+		    (ic->ic_opmode != IEEE80211_M_STA ||
 		    !IEEE80211_IS_MULTICAST(wh->i_addr1))) {
 			u_int8_t tid, retry;
 			u_int16_t rxno, orxno;
@@ -2529,7 +2650,7 @@ ieee80211_recv_mgmt_assoc_req(struct ieee80211com *ic, struct mbuf *m0,
 {
 	struct ieee80211_frame *wh;
 	u_int8_t *frm, *efrm;
-	u_int8_t *ssid, *rates, *xrates, *wpa, *wme;
+	u_int8_t *ssid, *rates, *xrates, *wpa, *wme, *htcap;
 	int reassoc, resp;
 	u_int8_t rate;
 	IEEE80211_DEBUGVAR(char ebuf[3 * ETHER_ADDR_LEN]);
@@ -2581,7 +2702,7 @@ ieee80211_recv_mgmt_assoc_req(struct ieee80211com *ic, struct mbuf *m0,
 	if (reassoc)
 		frm += 6;	/* ignore current AP info */
 
-	ssid = rates = xrates = wpa = wme = NULL;
+	ssid = rates = xrates = wpa = wme = htcap = NULL;
 	while (frm + 1 < efrm) {
 		IEEE80211_VERIFY_LENGTH(efrm - frm, frm[1] + 2);
 
@@ -2598,6 +2719,10 @@ ieee80211_recv_mgmt_assoc_req(struct ieee80211com *ic, struct mbuf *m0,
 		/* XXX verify only one of RSN and WPA ie's? */
 		case IEEE80211_ELEMID_RSN:
 			wpa = frm;
+			break;
+		case IEEE80211_ELEMID_HTCAP:
+			if (frm[1] >= sizeof(struct ieee80211_ie_htcap) - 2)
+				htcap = frm;
 			break;
 		case IEEE80211_ELEMID_VENDOR:
 			if (iswpaoui(frm))
@@ -2761,6 +2886,23 @@ ieee80211_recv_mgmt_assoc_req(struct ieee80211com *ic, struct mbuf *m0,
 		ni->ni_flags &= ~IEEE80211_NODE_QOS;
 	}
 
+	/*
+	 * 802.11n needs QoS, and with encryption it needs CCMP.
+	 */
+	ni->ni_flags &= ~IEEE80211_NODE_HT;
+	if (htcap != NULL && wme != NULL && ieee80211_ht_enabled(ic) &&
+	    ((ic->ic_flags & IEEE80211_F_PRIVACY) == 0 || (wpa != NULL &&
+	    rsn.rsn_ucastcipher == IEEE80211_CIPHER_AES_CCM))) {
+		const struct ieee80211_ie_htcap *hc =
+		    (const struct ieee80211_ie_htcap *)htcap;
+
+		ni->ni_htcaps = hc->hc_cap[0] | hc->hc_cap[1] << 8;
+		ni->ni_ampdu_param = hc->hc_ampdu;
+		memcpy(ni->ni_rxmcs, hc->hc_mcs, sizeof(ni->ni_rxmcs));
+		if (ni->ni_rxmcs[0] != 0)
+			ni->ni_flags |= IEEE80211_NODE_HT;
+	}
+
 	ieee80211_node_join(ic, ni, resp);
 }
 
@@ -2905,6 +3047,37 @@ ieee80211_recv_mgmt_assoc_resp(struct ieee80211com *ic, struct mbuf *m0,
 	);
 
 	ieee80211_new_state(ic, IEEE80211_S_RUN, subtype);
+}
+
+/*
+ * Action frames.  A station that wants to send A-MPDUs asks for a Block
+ * Ack agreement; it keeps asking until it gets an answer.
+ */
+static void
+ieee80211_recv_mgmt_action(struct ieee80211com *ic, struct mbuf *m0,
+    struct ieee80211_node *ni)
+{
+	const struct ieee80211_action_addba_req *ba;
+	const struct ieee80211_frame *wh = mtod(m0, struct ieee80211_frame *);
+
+	if (ni == ic->ic_bss || ni->ni_associd == 0 ||
+	    !IEEE80211_ADDR_EQ(wh->i_addr1, ic->ic_myaddr) ||
+	    m0->m_len < (int)(sizeof(*wh) + sizeof(*ba))) {
+		ic->ic_stats.is_rx_mgtdiscard++;
+		return;
+	}
+	ba = (const struct ieee80211_action_addba_req *)(wh + 1);
+	if (ba->ba_category != IEEE80211_ACTION_CAT_BA ||
+	    ba->ba_action != IEEE80211_ACTION_ADDBA_REQ ||
+	    (ni->ni_flags & IEEE80211_NODE_HT) == 0) {
+		ic->ic_stats.is_rx_mgtdiscard++;
+		return;
+	}
+	/* no reordering here yet, so no agreement */
+	(void)ieee80211_send_addba_resp(ic, ni, ba->ba_dialog,
+	    IEEE80211_STATUS_DECLINED,
+	    ba->ba_params[0] | ba->ba_params[1] << 8,
+	    ba->ba_timeout[0] | ba->ba_timeout[1] << 8);
 }
 
 static void
@@ -3063,6 +3236,10 @@ ieee80211_recv_mgmt(struct ieee80211com *ic, struct mbuf *m0,
 
 	case IEEE80211_FC0_SUBTYPE_DISASSOC:
 		ieee80211_recv_mgmt_disassoc(ic, m0, ni, subtype, rssi, rstamp);
+		return;
+
+	case IEEE80211_FC0_SUBTYPE_ACTION:
+		ieee80211_recv_mgmt_action(ic, m0, ni);
 		return;
 
 	default:

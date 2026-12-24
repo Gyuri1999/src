@@ -72,6 +72,8 @@ int	ieee80211_send_probereq(struct ieee80211_node *ni,
 		const u_int8_t bssid[IEEE80211_ADDR_LEN],
 		const u_int8_t *ssid, size_t ssidlen,
 		const void *optie, size_t optielen);
+int	ieee80211_send_addba_resp(struct ieee80211com *, struct ieee80211_node *,
+		int, int, int, int);
 int	ieee80211_send_mgmt(struct ieee80211com *, struct ieee80211_node *,
 		int, int);
 int	ieee80211_classify(struct ieee80211com *, struct mbuf *,
