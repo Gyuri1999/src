@@ -215,13 +215,22 @@ bcmpcie_bridge_init(struct bcmpcie_softc *sc)
 {
 
 	aprint_normal("bcmpcie: reset state: 4008 %08x 4068 %08x 406c %08x "
-	    "0408 %08x 040c %08x 830c %08x\n", rd(sc, 0x4008), rd(sc, 0x4068),
-	    rd(sc, 0x406c), rd(sc, 0x0408), rd(sc, 0x040c), rd(sc, 0x830c));
+	    "0408 %08x 040c %08x 830c %08x 0188 %08x 40ac %08x\n",
+	    rd(sc, 0x4008), rd(sc, 0x4068), rd(sc, 0x406c), rd(sc, 0x0408),
+	    rd(sc, 0x040c), rd(sc, 0x830c), rd(sc, 0x0188), rd(sc, 0x40ac));
 	wr(sc, 0x8314, 0x1e);			/* unmask INTA..INTD */
 	wr(sc, 0x043c, (rd(sc, 0x043c) & ~0x00ffffffU) | 0x060400);
 	wr(sc, 0x400c, 0xa0000000);		/* CPU to PCIe window 0 */
 	wr(sc, 0x4070, 0xbff0a000);		/* its base and limit */
-	wr(sc, 0x402c, 0x0000000d);		/* RC BAR1: RAM at 0, 128 MB */
+	/*
+	 * DMA from the device: burst align, write combining and 64 byte
+	 * read completions, BAR1 with byte swap, 256 MB of RAM at 0.
+	 * Without the access enable in 0x40ac the device can't reach RAM.
+	 */
+	wr(sc, 0x4008, 0x00080c80);
+	wr(sc, 0x0188, (rd(sc, 0x0188) & ~3U) | 2);
+	wr(sc, 0x402c, 0x0000000d);
+	wr(sc, 0x40ac, 0x00000001);
 	wr(sc, 0x0018, 0x00020201);		/* buses 1, 2, 2 */
 	wr(sc, 0x0020, 0xa000a000);		/* memory base and limit */
 	wr(sc, 0x0024, 0x0001fff1);		/* no prefetchable window */
