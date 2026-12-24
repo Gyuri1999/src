@@ -1219,18 +1219,30 @@ bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
 		le16enc(h + 62, bnw_lsig_len(plen, mcs));
 		bnw_plcp_ht(h + 112, plen, mcs);
 		h[18] = mcs;
+		/*
+		 * The fallback rate must be an MCS too.  The microcode takes
+		 * the length for the encryption of an 802.11n frame from the
+		 * fallback PLCP header, and reads it as an 802.11n one unless
+		 * the fallback is CCK.  With 11g OFDM there it gets an eighth
+		 * of the length, and stations drop the frame.
+		 */
+		le16enc(h + 12, bnw_mcs[0].ctl1);
+		h[20] = 0x02;
+		bnw_plcp_ht(h + 54, plen, 0);
+		le16enc(h + 60, bnw_ack_dur(bnw_mcs[0].ref));
+		le16enc(h + 64, bnw_lsig_len(plen, 0));
 	} else {
 		le16enc(h + 8, (bnw_rate_is_ofdm(rate) ? 1 : 0) | 0x00c0);
 		le16enc(h + 10, bnw_phy_ctl1(rate));
 		bnw_plcp(h + 112, plen, rate);
 		h[18] = bnw_rate_is_ofdm(rate) ? (h[112] & 0xf) : h[112];
+		le16enc(h + 12, bnw_phy_ctl1(fb));
+		h[20] = bnw_rate_is_ofdm(fb) ? 0x01 : 0x00;
+		bnw_plcp(h + 54, plen, fb);
+		memcpy(h + 60, wh->i_dur, 2);
 	}
-	le16enc(h + 12, bnw_phy_ctl1(fb));
-	h[20] = bnw_rate_is_ofdm(fb) ? 0x01 : 0x00;
 	h[21] = sc->sc_curchan;
 	memcpy(h + 38, wh->i_addr1, 6);
-	bnw_plcp(h + 54, plen, fb);
-	memcpy(h + 60, wh->i_dur, 2);
 	le16enc(h + 76, (afterdtim ? BNW_MC_COOKIE : BNW_TX_COOKIE) | slot);
 
 	d = (uint32_t *)kva + slot * 4;
@@ -2039,8 +2051,8 @@ bnw_net_attach(struct bnw_softc *sc)
 	ic->ic_ba_rxwin = BNW_BA_RXWIN;
 	ic->ic_sup_mcs[0] = 0xff;			/* one stream */
 	/*
-	 * 802.11n (and WMM, which it needs) is off until hw.bnw0.ht=1:
-	 * stations do not use the frames that we send them at an MCS.
+	 * 802.11n (and WMM, which it needs) is off until hw.bnw0.ht=1,
+	 * while it is being tested.
 	 */
 	sc->sc_ht = 0;
 	sc->sc_htmcs = -1;
