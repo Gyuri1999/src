@@ -44,6 +44,8 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	PCIE_EXT_CFG_INDEX	0x9000
 #define	PCIE_DL_STATUS		0x1048
 #define	 PCIE_DL_LINK_UP	0x2000
+#define	PCIE_INTR_MASK_CLR	0x940c	/* write 1 to unmask; mask at 0x9404 */
+#define	 PCIE_INTR_INTX		0x0000001e	/* INTA to INTD */
 #define	PCIE_REG_SIZE		0xa000
 #define	MISC_PCIE_CTRL		0x0200	/* SoC miscPCIECtrl */
 #define	 MISC_PCIE_CORE_RESET_N	0x00000001
@@ -215,10 +217,10 @@ bcmpcie_bridge_init(struct bcmpcie_softc *sc)
 {
 
 	aprint_normal("bcmpcie: reset state: 4008 %08x 4068 %08x 406c %08x "
-	    "0408 %08x 040c %08x 830c %08x 0188 %08x 40ac %08x\n",
+	    "0408 %08x 040c %08x 9404 %08x 0188 %08x 40ac %08x\n",
 	    rd(sc, 0x4008), rd(sc, 0x4068), rd(sc, 0x406c), rd(sc, 0x0408),
-	    rd(sc, 0x040c), rd(sc, 0x830c), rd(sc, 0x0188), rd(sc, 0x40ac));
-	wr(sc, 0x8314, 0x1e);			/* unmask INTA..INTD */
+	    rd(sc, 0x040c), rd(sc, 0x9404), rd(sc, 0x0188), rd(sc, 0x40ac));
+	wr(sc, PCIE_INTR_MASK_CLR, PCIE_INTR_INTX);
 	wr(sc, 0x043c, (rd(sc, 0x043c) & ~0x00ffffffU) | 0x060400);
 	wr(sc, 0x400c, 0xa0000000);		/* CPU to PCIe window 0 */
 	wr(sc, 0x4070, 0xbff0a000);		/* its base and limit */

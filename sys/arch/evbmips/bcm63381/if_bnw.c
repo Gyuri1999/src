@@ -207,6 +207,7 @@ struct bnw_softc {
 	u_int			sc_nmcstx[BNW_NMCS], sc_nmcsok[BNW_NMCS];
 	u_int			sc_nmcsrx[BNW_NMCS * 2 + 1];
 	u_int			sc_namsdu;
+	int			sc_rxdbm;	/* last frame of a station */
 	struct sysctllog	*sc_sysctllog;
 	struct ieee80211_amrr	sc_amrr;
 	struct bnw_hwkey	sc_hwkey[BNW_NKEYS];
@@ -821,6 +822,8 @@ bnw_rxeof(struct bnw_softc *sc)
 			m_freem(m);
 			goto next;
 		}
+		if (ni->ni_associd != 0)
+			sc->sc_rxdbm = rssi - 95;
 		ieee80211_input(ic, m, ni, rssi, le16dec(b + BNW_RXH_MACTIME));
 		ieee80211_free_node(ni);
 next:
@@ -1960,6 +1963,10 @@ bnw_sysctl_attach(struct bnw_softc *sc)
 	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
 	    CTLTYPE_STRING, "bastats", SYSCTL_DESCR("A-MPDU reordering"),
 	    bnw_sysctl_bastats, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
+	    CTLTYPE_INT, "rxdbm",
+	    SYSCTL_DESCR("signal of the last frame from a station, dBm"),
+	    NULL, 0, &sc->sc_rxdbm, 0, CTL_CREATE, CTL_EOL);
 }
 
 static void
