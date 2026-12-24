@@ -62,6 +62,8 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	 PORT_CTRL_DISABLE	0x03
 #define	SW_IMP_CTRL		0x08		/* page 0 */
 #define	SW_MODE			0x0b		/* page 0 */
+#define	SW_IMP_STATE		0x0e		/* page 0, IMP port state */
+#define	 IMP_STATE_OVR		0x80
 #define	SW_PORT_OVERRIDE(p)	(0x58 + (p))	/* page 0 */
 #define	 OVR_ENABLE		0x40
 #define	 OVR_1000		0x08
@@ -312,6 +314,12 @@ bcmeth_switch_init(struct bcmeth_softc *sc)
 	 * Linux leaves it set, CFE does not.
 	 */
 	SW32(0, 0xa8) |= 0x1200;
+	/*
+	 * The IMP port has no PHY to report its link: force it up, 1000
+	 * full duplex.  CFE leaves it at 0x0a, link down, and then no
+	 * frame passes either.
+	 */
+	SW8(0, SW_IMP_STATE) = IMP_STATE_OVR | OVR_1000 | OVR_FDX | OVR_LINK;
 	SW8(0x34, 0x07) = 0;
 	SW8(0x30, 0x80) = 0x14;
 	for (i = 0; i < 4; i++)
@@ -523,12 +531,44 @@ bcmeth_sysctl_mdio(SYSCTLFN_ARGS)
 	return 0;
 }
 
+/* Switch pages that answer; others give a bus error. */
+static const uint8_t bcmeth_pages[] = {
+	0, 1, 2, 3, 4, 5, 0x0a, 0x30, 0x31, 0x32, 0x34, 0x40 };
+
+static bool
+bcmeth_page_ok(u_int page)
+{
+	u_int i;
+
+	for (i = 0; i < __arraycount(bcmeth_pages); i++)
+		if (bcmeth_pages[i] == page)
+			return true;
+	return false;
+}
+
+/* hw.bcmeth0.poke: write one byte, page << 16 | register << 8 | value. */
+static int
+bcmeth_sysctl_poke(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	int v = 0, error, s;
+
+	node.sysctl_data = &v;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	if (v < 0 || !bcmeth_page_ok((u_int)v >> 16))
+		return EINVAL;
+	s = splnet();
+	SW8((u_int)v >> 16, (v >> 8) & 0xff) = v & 0xff;
+	splx(s);
+	return 0;
+}
+
 /* hw.bcmeth0.page: print a page of registers, byte by byte. */
 static int
 bcmeth_sysctl_page(SYSCTLFN_ARGS)
 {
-	static const uint8_t pages[] = {	/* others may not answer */
-		0, 1, 2, 3, 4, 5, 0x0a, 0x30, 0x31, 0x32, 0x34, 0x40 };
 	struct sysctlnode node = *rnode;
 	int v = 0, error, r, s;
 	u_int i, page;
@@ -537,9 +577,7 @@ bcmeth_sysctl_page(SYSCTLFN_ARGS)
 	error = sysctl_lookup(SYSCTLFN_CALL(&node));
 	if (error || newp == NULL)
 		return error;
-	for (i = 0; i < __arraycount(pages) && pages[i] != (u_int)v; i++)
-		;
-	if (i == __arraycount(pages))
+	if (!bcmeth_page_ok((u_int)v))
 		return EINVAL;
 	page = (u_int)v;
 	for (r = 0; r < 0x100; r += 16) {
@@ -761,6 +799,10 @@ bcmeth_attach(device_t parent, device_t self, void *aux)
 		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
 		    CTLFLAG_READWRITE, CTLTYPE_INT, "page", NULL,
 		    bcmeth_sysctl_page, 0, (void *)sc, 0,
+		    CTL_CREATE, CTL_EOL),
+		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
+		    CTLFLAG_READWRITE, CTLTYPE_INT, "poke", NULL,
+		    bcmeth_sysctl_poke, 0, (void *)sc, 0,
 		    CTL_CREATE, CTL_EOL),
 		(void)sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
 		    CTLFLAG_READWRITE, CTLTYPE_INT, "mirror_to",
