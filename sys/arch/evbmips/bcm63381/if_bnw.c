@@ -1077,9 +1077,9 @@ bnw_phy_ctl1(int rate)
 }
 
 /*
- * hw.bnw0.txant: chains that send data frames.  The same signal from both
- * antennas cancels out at some places; cyclic delay diversity (CDD) delays
- * one of them, as Broadcom's driver does with two chains.
+ * hw.bnw0.txant: chains that send data frames.  Both with the same signal
+ * worked best in tests; cyclic delay diversity (CDD), which Broadcom's
+ * driver uses with two chains, was the worst here.
  */
 #define	BNW_TXANT_0		1
 #define	BNW_TXANT_1		2
@@ -2124,7 +2124,7 @@ bnw_sysctl_attach(struct bnw_softc *sc)
 {
 	const struct sysctlnode *node;
 
-	sc->sc_txant = BNW_TXANT_CDD;
+	sc->sc_txant = BNW_TXANT_BOTH;
 	if (sysctl_createv(&sc->sc_sysctllog, 0, NULL, &node, 0,
 	    CTLTYPE_NODE, device_xname(sc->sc_dev),
 	    SYSCTL_DESCR("BCM43217 wireless"), NULL, 0, NULL, 0,
