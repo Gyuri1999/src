@@ -225,6 +225,7 @@ struct bnw_softc {
 	u_int			sc_nintr, sc_nrx, sc_ntx, sc_ntxack;
 	int			sc_dbgtick;
 	int			sc_txcal;
+	int			sc_txcalchan;	/* calibrated for this channel */
 	struct mbuf		*sc_beacon;	/* access point mode */
 	struct ieee80211_beacon_offsets sc_bo;
 	bool			sc_beacon_dirty;
@@ -1798,6 +1799,14 @@ bnw_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
 	if (nstate == IEEE80211_S_SCAN && sc->sc_running)
 		callout_schedule(&sc->sc_scan_ch, hz / 5);
 	if (nstate == IEEE80211_S_RUN && sc->sc_running) {
+		if (sc->sc_txcalchan != sc->sc_curchan) {
+			int s = splnet();
+
+			/* on failure the transmitter works uncalibrated */
+			sc->sc_txcal = bnw_phy_txcal(sc->sc_phy, 1) == 0;
+			sc->sc_txcalchan = sc->sc_curchan;
+			splx(s);
+		}
 		bnw_newassoc(ic->ic_bss, 1);
 		bnw_updateslot(ic->ic_ifp);
 		if (ic->ic_opmode == IEEE80211_M_HOSTAP) {
@@ -2299,10 +2308,12 @@ bnw_net_attach(struct bnw_softc *sc)
 	ic->ic_ba_rxwin = BNW_BA_RXWIN;
 	ic->ic_sup_mcs[0] = 0xff;			/* one stream */
 	/*
-	 * 802.11n (and WMM, which it needs) is off until hw.bnw0.ht=1,
-	 * while it is being tested.
+	 * 802.11n, and WMM, which it needs.  hw.bnw0.ht=0 turns both off
+	 * for the stations that associate afterwards.
 	 */
-	sc->sc_ht = 0;
+	sc->sc_ht = 1;
+	ic->ic_flags |= IEEE80211_F_WME;
+	ic->ic_flags_ext |= IEEE80211_FEXT_HT;
 	sc->sc_htmcs = -1;
 	ic->ic_sup_rates[IEEE80211_MODE_11B] = ieee80211_std_rateset_11b;
 	ic->ic_sup_rates[IEEE80211_MODE_11G] = ieee80211_std_rateset_11g;

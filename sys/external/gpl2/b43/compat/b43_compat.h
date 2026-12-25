@@ -10,6 +10,8 @@
 #define _B43_COMPAT_H_
 
 #include <sys/param.h>
+#include <sys/cpu.h>
+#include <sys/intr.h>
 #include <sys/types.h>
 #include <sys/systm.h>
 #include <sys/errno.h>
@@ -90,9 +92,12 @@ b43_compat_udelay(unsigned int us)
 /* the b43 PHY operations have a member called "free" */
 #undef malloc
 #undef free
-#define	kzalloc(sz, gfp)	kern_malloc((sz), M_WAITOK | M_ZERO)
+/* also called from a callout, where it must not wait; callers check NULL */
+#define	BNW_MWAIT		(cpu_intr_p() || cpu_softintr_p() ? \
+				    M_NOWAIT : M_WAITOK)
+#define	kzalloc(sz, gfp)	kern_malloc((sz), BNW_MWAIT | M_ZERO)
 #define	kmalloc(sz, gfp)	kern_malloc((sz), M_WAITOK)
-#define	kcalloc(n, sz, gfp)	kern_malloc((n) * (sz), M_WAITOK | M_ZERO)
+#define	kcalloc(n, sz, gfp)	kern_malloc((n) * (sz), BNW_MWAIT | M_ZERO)
 #define	kmalloc_array(n, sz, gfp) kern_malloc((n) * (sz), M_WAITOK)
 #define	kfree(p)	do { void *_p = __UNCONST(p); \
 			    if (_p != NULL) kern_free(_p); } while (0)
