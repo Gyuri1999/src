@@ -212,6 +212,7 @@ struct bnw_softc {
 	u_int			sc_nmcsrx[BNW_NMCS * 2 + 1];
 	u_int			sc_namsdu;
 	int			sc_rxdbm;	/* last frame of a station */
+	int			sc_regaddr;	/* sysctl, bring-up aid */
 	struct sysctllog	*sc_sysctllog;
 	struct ieee80211_amrr	sc_amrr;
 	struct bnw_hwkey	sc_hwkey[BNW_NKEYS];
@@ -1889,6 +1890,80 @@ bnw_sysctl_htmcs(SYSCTLFN_ARGS)
 	return 0;
 }
 
+/*
+ * Bring-up aid: hw.bnw0.regval reads or writes the 16-bit word that
+ * hw.bnw0.reg names: 0x0nnnn a register of the 802.11 core, 0x1nnnn shared
+ * memory (byte offset), 0x2nnnn a scratch register of the microcode.
+ */
+static int
+bnw_sysctl_regval(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	const u_int space = (u_int)sc->sc_regaddr >> 16;
+	const uint16_t off = sc->sc_regaddr & 0xfffe;
+	int error, s, val = 0;
+
+	if (!sc->sc_running)
+		return ENXIO;
+	if (space > 2 || (space == 0 && off >= 0x1000) ||
+	    (space == 1 && off >= 0x2000) || (space == 2 && off >= 0x80))
+		return EINVAL;
+	s = splnet();
+	if (newp != NULL)
+		;
+	else if (space == 0)
+		val = bnw_reg_read2(sc, off);
+	else if (space == 1)
+		val = bnw_shm_read2(sc, SHM_SHARED, off);
+	else
+		val = bnw_shm_read2(sc, SHM_SCRATCH, sc->sc_regaddr & 0x7f);
+	splx(s);
+	node.sysctl_data = &val;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	s = splnet();
+	if (space == 0)
+		bnw_reg_write2(sc, off, val);
+	else if (space == 1)
+		bnw_shm_write2(sc, SHM_SHARED, off, val);
+	else
+		bnw_shm_write2(sc, SHM_SCRATCH, sc->sc_regaddr & 0x7f, val);
+	splx(s);
+	return 0;
+}
+
+/* Bring-up aid: how often each bit of ifsstat (0x690) is set, of 1000. */
+static int
+bnw_sysctl_ifsstat(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	u_int bit[16];
+	char buf[128];
+	uint16_t v;
+	size_t n = 0;
+	int i, j, s;
+
+	if (!sc->sc_running)
+		return ENXIO;
+	memset(bit, 0, sizeof(bit));
+	for (i = 0; i < 1000; i++) {
+		s = splnet();
+		v = bnw_reg_read2(sc, 0x690);
+		splx(s);
+		for (j = 0; j < 16; j++)
+			bit[j] += (v >> j) & 1;
+		DELAY(20);
+	}
+	for (j = 0; j < 16; j++)
+		n += snprintf(buf + n, sizeof(buf) - n, "%u ", bit[j]);
+	node.sysctl_data = buf;
+	node.sysctl_size = strlen(buf) + 1;
+	return sysctl_lookup(SYSCTLFN_CALL(&node));
+}
+
 static int
 bnw_sysctl_httest(SYSCTLFN_ARGS)
 {
@@ -2001,6 +2076,16 @@ bnw_sysctl_attach(struct bnw_softc *sc)
 	    CTLTYPE_INT, "rxdbm",
 	    SYSCTL_DESCR("signal of the last frame from a station, dBm"),
 	    NULL, 0, &sc->sc_rxdbm, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
+	    CTLTYPE_INT, "reg", SYSCTL_DESCR("what regval shows"),
+	    NULL, 0, &sc->sc_regaddr, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
+	    CTLFLAG_READWRITE | CTLFLAG_HEX, CTLTYPE_INT, "regval",
+	    SYSCTL_DESCR("register or microcode memory at reg"),
+	    bnw_sysctl_regval, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
+	    CTLTYPE_STRING, "ifsstat", SYSCTL_DESCR("medium state samples"),
+	    bnw_sysctl_ifsstat, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
 }
 
 static void
