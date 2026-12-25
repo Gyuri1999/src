@@ -301,6 +301,9 @@ wifi_client() {
 	[ -f /etc/wpa_up.conf ] || { echo "rc.router: no /etc/wpa_up.conf"; return 1; }
 	ifconfig $WIFI_IF -mediaopt hostap 2>/dev/null
 	ifconfig $WIFI_IF media autoselect mode 11g || return 1
+	# the channel of the access point stays set and would be the only one
+	# that is scanned
+	ifconfig $WIFI_IF -chan
 	wpa_supplicant -D bsd -i $WIFI_IF -c /etc/wpa_up.conf \
 	    >/tmp/wpa_supplicant.log 2>&1 &
 	echo $! > /var/run/wpa_supplicant.pid
@@ -372,7 +375,7 @@ scan)	# Wi-Fi networks in range, for the dashboard
 		ifconfig $WIFI_IF list scan
 	else
 		ifconfig $WIFI_IF -mediaopt hostap 2>/dev/null
-		ifconfig $WIFI_IF media autoselect mode 11g up
+		ifconfig $WIFI_IF media autoselect mode 11g -chan up
 		sleep 6
 		ifconfig $WIFI_IF list scan
 		ifconfig $WIFI_IF down
