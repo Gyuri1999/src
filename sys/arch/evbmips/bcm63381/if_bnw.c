@@ -1022,7 +1022,9 @@ bnw_txeof(struct bnw_softc *sc)
 		    sc->sc_txagg[slot] != 0)
 			continue;
 		sc->sc_txbusy[slot] = false;
+		struct ifnet *oifp = ifp;	/* bnw0 or bnw1 */
 		if (sc->sc_txni[slot] != NULL) {
+			oifp = sc->sc_txni[slot]->ni_ic->ic_ifp;
 			if (sc->sc_txrc[slot]) {
 				struct bnw_node *bn =
 				    (struct bnw_node *)sc->sc_txni[slot];
@@ -1042,11 +1044,11 @@ bnw_txeof(struct bnw_softc *sc)
 			sc->sc_txni[slot] = NULL;
 		}
 		if ((v0 & 2) || sc->sc_txnoack[slot]) {
-			if_statinc(ifp, if_opackets);
+			if_statinc(oifp, if_opackets);
 			if (v0 & 2)
 				sc->sc_ntxack++;
 		} else
-			if_statinc(ifp, if_oerrors);
+			if_statinc(oifp, if_oerrors);
 		sc->sc_txused--;
 		done = 1;
 	}
@@ -2053,7 +2055,7 @@ bnw_ba_txdone(struct bnw_softc *sc, int slot, bool acked, int ssn,
 	const bool ours = ba->ba_state == BNW_BA_ON &&
 	    ba->ba_gen == sc->sc_txgen[slot];
 	const int mcs = sc->sc_txmcs[slot];
-	struct ifnet *ifp = &sc->sc_if;
+	struct ifnet *ifp = bn->bn_ni.ni_ic->ic_ifp;
 	int n = 0, ok = 0, seq, i;
 	bool last, got;
 
