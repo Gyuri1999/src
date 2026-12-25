@@ -572,8 +572,12 @@ ifsetup(void)
 	char dev[16];
 	int n;
 
-	if (getifaddrs(&ifa) < 0)
-		err(1, "getifaddrs");
+	/* fails with ENOMEM when an interface changes while it reads the list */
+	for (n = 0; getifaddrs(&ifa) < 0; n++) {
+		if (errno != ENOMEM || n == 20)
+			err(1, "getifaddrs");
+		usleep(100000);
+	}
 	for (i = ifa; i != NULL; i = i->ifa_next) {
 		if (strcmp(i->ifa_name, ifname) != 0 || i->ifa_addr == NULL)
 			continue;
