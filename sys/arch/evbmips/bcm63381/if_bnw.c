@@ -225,6 +225,7 @@ struct bnw_softc {
 	u_int			sc_amrrtick;
 	u_int			sc_nintr, sc_nrx, sc_ntx, sc_ntxack;
 	int			sc_dbgtick;
+	int			sc_txcal;
 	struct mbuf		*sc_beacon;	/* access point mode */
 	struct ieee80211_beacon_offsets sc_bo;
 	bool			sc_beacon_dirty;
@@ -2120,6 +2121,31 @@ bnw_sysctl_htstats(SYSCTLFN_ARGS)
 	return sysctl_lookup(SYSCTLFN_CALL(&node));
 }
 
+/* Transmit calibration: 1 = run it now, 0 = take the result out again. */
+static int
+bnw_sysctl_txcal(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	int error, s, val = sc->sc_txcal;
+
+	node.sysctl_data = &val;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	if (val != 0 && val != 1)
+		return EINVAL;
+	if (!sc->sc_running)
+		return ENXIO;
+	s = splnet();
+	error = bnw_phy_txcal(sc->sc_phy, val);
+	splx(s);
+	if (error != 0)
+		return EIO;
+	sc->sc_txcal = val;
+	return 0;
+}
+
 /* Bring-up aid: PHY and radio registers and tables as text. */
 static int
 bnw_sysctl_phydump(SYSCTLFN_ARGS)
@@ -2175,6 +2201,10 @@ bnw_sysctl_attach(struct bnw_softc *sc)
 	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
 	    CTLTYPE_INT, "ampdurx", SYSCTL_DESCR("accept A-MPDUs"),
 	    bnw_sysctl_ampdurx, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
+	    CTLTYPE_INT, "txcal",
+	    SYSCTL_DESCR("transmit calibration: 1 = run now, 0 = none"),
+	    bnw_sysctl_txcal, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
 	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
 	    CTLTYPE_STRING, "phydump",
 	    SYSCTL_DESCR("PHY and radio registers and tables"),

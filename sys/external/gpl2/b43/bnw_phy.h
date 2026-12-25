@@ -40,6 +40,7 @@ int		bnw_phy_chip_init(struct bnw_phy *, const void *, size_t,
 		    const void *, size_t, int);
 int		bnw_phy_set_channel(struct bnw_phy *, int);
 void		bnw_phy_set_txpower(struct bnw_phy *, int);
+int	bnw_phy_txcal(struct bnw_phy *, bool);
 size_t	bnw_phy_dump(struct bnw_phy *, char *, size_t);
 int		bnw_phy_rxtest(struct bnw_phy *, int, unsigned int, uint16_t *);
 int		bnw_phy_rx_start(struct bnw_phy *, int);

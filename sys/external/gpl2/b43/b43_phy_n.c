@@ -1,5 +1,8 @@
 /*	$NetBSD$	*/
-/* bnw(4): build wrapper for the unchanged Linux file dist/phy_n.c */
+/*
+ * bnw(4): build wrapper for the unchanged Linux file dist/phy_n.c, and
+ * the transmit calibration that file has but never runs.
+ */
 #include <sys/cdefs.h>
 #include "b43_compat.h"
 #pragma GCC diagnostic ignored "-Wsign-compare"
@@ -12,3 +15,81 @@
 #pragma GCC diagnostic ignored "-Wpointer-arith"
 #pragma GCC diagnostic ignored "-Wcast-qual"
 #include "dist/phy_n.c"
+
+/*
+ * Transmit I/Q and LO calibration.  Linux sets perical to 2, and for that
+ * value b43_phy_initn() has only a comment, so the chip sends with the
+ * coefficients at zero.  The order follows b43_phy_initn() and brcmsmac's
+ * wlc_phy_cal_perical_nphy_run().  "on" false puts zero back.  The caller
+ * has suspended the MAC.  PHY revision 7 and later only.
+ */
+int
+bnw_nphy_txcal(struct b43_wldev *dev, bool on)
+{
+	/* what b43_nphy_tx_cal_phy_setup() changes and does not put back */
+	static const u16 rfregs[] = {
+		0x078, 0x07a, 0x07d, 0x0e5, 0x0e6, 0x0e7, 0x0ec, 0x0f8, 0x0f9,
+		0x0fa, 0x0fb, 0x340, 0x341, 0x342, 0x343, 0x344, 0x345, 0x346,
+		0x347,
+	};
+	static const u16 loftregs[] = {
+		R2057_TX0_LOFT_FINE_I, R2057_TX0_LOFT_FINE_Q,
+		R2057_TX0_LOFT_COARSE_I, R2057_TX0_LOFT_COARSE_Q,
+		R2057_TX1_LOFT_FINE_I, R2057_TX1_LOFT_FINE_Q,
+		R2057_TX1_LOFT_COARSE_I, R2057_TX1_LOFT_COARSE_Q,
+	};
+	struct b43_phy_n *nphy = dev->phy.n;
+	const bool pwrctrl = nphy->txpwrctrl;
+	u16 rf[ARRAY_SIZE(rfregs)], zero[4] = { 0, 0, 0, 0 }, c[16];
+	struct nphy_txgains target;
+	int core, i, r, err = 0;
+
+	if (dev->phy.rev < 7 || dev->phy.rev >= 19)
+		return -EOPNOTSUPP;
+
+	b43_nphy_tx_power_ctrl(dev, false);
+	if (on) {
+		for (i = 0; i < (int)ARRAY_SIZE(rfregs); i++)
+			rf[i] = b43_phy_read(dev, rfregs[i]);
+		target = b43_nphy_get_tx_gains(dev);
+		err = b43_nphy_cal_tx_iq_lo(dev, target, true, false);
+		/* undo b43_nphy_tx_cal_radio_setup_rev7() */
+		for (core = 0; core < 2; core++) {
+			const u16 *save =
+			    &nphy->tx_rx_cal_radio_saveregs[core * 11];
+
+			r = core ? 0x20 : 0;
+			b43_radio_write(dev, r + R2057_TX0_TX_SSI_MASTER,
+			    save[0]);
+			b43_radio_write(dev, r + R2057_TX0_IQCAL_VCM_HG,
+			    save[1]);
+			b43_radio_write(dev, r + R2057_TX0_IQCAL_IDAC, save[2]);
+			b43_radio_write(dev, r + R2057_TX0_TSSI_VCM, save[3]);
+			b43_radio_write(dev, r + R2057_TX0_TX_SSI_MUX, save[5]);
+			if (dev->phy.radio_rev != 5)
+				b43_radio_write(dev, r + R2057_TX0_TSSIA,
+				    save[6]);
+			b43_radio_write(dev, r + R2057_TX0_TSSIG, save[7]);
+			b43_radio_write(dev, r + R2057_TX0_TSSI_MISC1, save[8]);
+		}
+		for (i = 0; i < (int)ARRAY_SIZE(rfregs); i++)
+			b43_phy_write(dev, rfregs[i], rf[i]);
+	} else {
+		b43_ntab_write_bulk(dev, B43_NTAB16(15, 80), 4, zero);
+		b43_ntab_write_bulk(dev, B43_NTAB16(15, 88), 4, zero);
+		b43_ntab_write_bulk(dev, B43_NTAB16(15, 85), 2, zero);
+		b43_ntab_write_bulk(dev, B43_NTAB16(15, 93), 2, zero);
+	}
+	b43_nphy_tx_pwr_ctrl_coef_setup(dev);
+	b43_nphy_tx_power_ctrl(dev, pwrctrl);
+
+	b43_ntab_read_bulk(dev, B43_NTAB16(15, 80), 16, c);
+	printf("bnw: tx calibration %s: %d, table", on ? "run" : "off", err);
+	for (i = 0; i < 16; i++)
+		printf(" %04x", c[i]);
+	printf(", LO");
+	for (i = 0; i < (int)ARRAY_SIZE(loftregs); i++)
+		printf(" %02x", b43_radio_read(dev, loftregs[i]));
+	printf("\n");
+	return err;
+}

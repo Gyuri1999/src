@@ -28,6 +28,8 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #pragma GCC diagnostic ignored "-Wpointer-arith"
 #pragma GCC diagnostic ignored "-Wcast-qual"
 
+int	bnw_nphy_txcal(struct b43_wldev *, bool);	/* b43_phy_n.c */
+
 struct bnw_phy {
 	struct b43_wldev	wldev;
 	struct b43_wl		wl;
@@ -581,6 +583,19 @@ bnw_phy_chip_init(struct bnw_phy *bp, const void *iv, size_t ivlen,
 	return 0;
 }
 
+/* Transmit calibration on the channel in use, or back to none. */
+int
+bnw_phy_txcal(struct bnw_phy *bp, bool on)
+{
+	struct b43_wldev *dev = &bp->wldev;
+	int err;
+
+	b43_mac_suspend(dev);
+	err = bnw_nphy_txcal(dev, on);
+	b43_mac_enable(dev);
+	return err;
+}
+
 /*
  * The PHY and radio registers and the calibration tables as text, to
  * compare two states: "p" = read now, "pw" = last value written, "r" and
@@ -600,8 +615,8 @@ bnw_phy_dump(struct bnw_phy *bp, char *buf, size_t len)
 	b43_mac_suspend(dev);
 	for (i = 0; i < BNW_NREG && n < len; i++) {
 		a = (i & 0x3ff) | (i & 0xc00) << 2;
-		/* the ports of the tables */
-		if (a >= 0x72 && a <= 0x74)
+		/* the ports of the tables, and registers that give a bus error */
+		if ((a >= 0x72 && a <= 0x74) || a == 0x0a)
 			continue;
 		if (bnw_phyreg_use[i] & BNW_REG_READ)
 			n += snprintf(buf + n, len - n, "p%04x %04x\n", a,
