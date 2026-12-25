@@ -161,15 +161,54 @@ b43dbg(struct b43_wl *wl, const char *fmt, ...)
 
 /* ---- register access ---- */
 
+/*
+ * Which PHY and radio registers the code has used, and the last value
+ * written, for bnw_phy_dump().  Reading one that does not exist is a bus
+ * error, so only those read before are read again.
+ */
+#define	BNW_NREG	0x1000
+#define	BNW_REG_READ	1
+#define	BNW_REG_WRITTEN	2
+#define	BNW_PHY_IDX(a)	(((a) & 0x3ff) | ((a) & 0x3000) >> 2)
+static uint8_t	bnw_phyreg_use[BNW_NREG], bnw_radio_use[0x200];
+static uint16_t	bnw_phyreg_val[BNW_NREG], bnw_radio_val[0x200];
+static uint16_t	bnw_phyreg_cur, bnw_radio_cur;
+
 u16
 b43_read16(struct b43_wldev *dev, u16 offset)
 {
-	return bnw_reg_read2(dev->wl->bnw_sc, offset);
+	const u16 v = bnw_reg_read2(dev->wl->bnw_sc, offset);
+
+	if (offset == B43_MMIO_PHY_DATA)
+		bnw_phyreg_use[BNW_PHY_IDX(bnw_phyreg_cur)] |= BNW_REG_READ;
+	else if (offset == B43_MMIO_RADIO_DATA_LOW && (bnw_radio_cur & 0x200))
+		bnw_radio_use[bnw_radio_cur & 0x1ff] |= BNW_REG_READ;
+	return v;
 }
 
 void
 b43_write16(struct b43_wldev *dev, u16 offset, u16 value)
 {
+	int i;
+
+	switch (offset) {
+	case B43_MMIO_PHY_CONTROL:
+		bnw_phyreg_cur = value;
+		break;
+	case B43_MMIO_PHY_DATA:
+		i = BNW_PHY_IDX(bnw_phyreg_cur);
+		bnw_phyreg_use[i] |= BNW_REG_WRITTEN;
+		bnw_phyreg_val[i] = value;
+		break;
+	case B43_MMIO_RADIO_CONTROL:
+		bnw_radio_cur = value;
+		break;
+	case B43_MMIO_RADIO_DATA_LOW:
+		i = bnw_radio_cur & 0x1ff;
+		bnw_radio_use[i] |= BNW_REG_WRITTEN;
+		bnw_radio_val[i] = value;
+		break;
+	}
 	bnw_reg_write2(dev->wl->bnw_sc, offset, value);
 }
 
@@ -540,6 +579,52 @@ bnw_phy_chip_init(struct bnw_phy *bp, const void *iv, size_t ivlen,
 	b43_phy_txpower_check(dev, B43_TXPWR_IGNORE_TIME |
 	    B43_TXPWR_IGNORE_TSSI);
 	return 0;
+}
+
+/*
+ * The PHY and radio registers and the calibration tables as text, to
+ * compare two states: "p" = read now, "pw" = last value written, "r" and
+ * "rw" the same for the radio, "t" = table.  Returns the length.
+ */
+size_t
+bnw_phy_dump(struct bnw_phy *bp, char *buf, size_t len)
+{
+	static const struct { uint8_t t, wide; uint16_t n; } tab[] = {
+		{ 7, 0, 0x80 }, { 8, 0, 0x20 }, { 9, 0, 0x20 },
+		{ 15, 0, 0x80 }, { 26, 1, 0x240 }, { 27, 1, 0x240 },
+	};
+	struct b43_wldev *dev = &bp->wldev;
+	size_t n = 0;
+	int i, j, a;
+
+	b43_mac_suspend(dev);
+	for (i = 0; i < BNW_NREG && n < len; i++) {
+		a = (i & 0x3ff) | (i & 0xc00) << 2;
+		/* the ports of the tables */
+		if (a >= 0x72 && a <= 0x74)
+			continue;
+		if (bnw_phyreg_use[i] & BNW_REG_READ)
+			n += snprintf(buf + n, len - n, "p%04x %04x\n", a,
+			    b43_phy_read(dev, a));
+		else if (bnw_phyreg_use[i] & BNW_REG_WRITTEN)
+			n += snprintf(buf + n, len - n, "pw%04x %04x\n", a,
+			    bnw_phyreg_val[i]);
+	}
+	for (i = 0; i < 0x200 && n < len; i++) {
+		if (bnw_radio_use[i] & BNW_REG_READ)
+			n += snprintf(buf + n, len - n, "r%03x %04x\n", i,
+			    b43_radio_read(dev, i));
+		else if (bnw_radio_use[i] & BNW_REG_WRITTEN)
+			n += snprintf(buf + n, len - n, "rw%03x %04x\n", i,
+			    bnw_radio_val[i]);
+	}
+	for (i = 0; i < (int)__arraycount(tab); i++)
+		for (j = 0; j < tab[i].n && n < len; j++)
+			n += snprintf(buf + n, len - n, "t%02d.%03x %08x\n",
+			    tab[i].t, j, b43_ntab_read(dev, tab[i].wide ?
+			    B43_NTAB32(tab[i].t, j) : B43_NTAB16(tab[i].t, j)));
+	b43_mac_enable(dev);
+	return MIN(n, len - 1);
 }
 
 /* Upper limit for the transmit power in dBm; 0: only the regulations'. */
