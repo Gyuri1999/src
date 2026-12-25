@@ -5480,9 +5480,14 @@ static int b43_nphy_cal_tx_iq_lo(struct b43_wldev *dev,
 			b43_phy_write(dev, B43_NPHY_IQLOCAL_CMD, cmd);
 			for (i = 0; i < 2000; i++) {
 				tmp = b43_phy_read(dev, B43_NPHY_IQLOCAL_CMD);
-				if (tmp & 0xC000)
+				if (!(tmp & 0xC000))
 					break;
 				udelay(10);
+			}
+			if (tmp & 0xC000) {
+				b43err(dev->wl, "tx calibration timeout\n");
+				error = -EIO;
+				break;
 			}
 
 			b43_ntab_read_bulk(dev, B43_NTAB16(15, 96), length,

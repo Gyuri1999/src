@@ -2,12 +2,16 @@
 /*
  * bnw(4): build wrapper for the Linux file dist/phy_n.c, and the transmit
  * calibration that file has but never runs.  dist/phy_n.c differs from
- * Linux in three places, corrected after brcmsmac; with them wrong the
+ * Linux in four places, corrected after brcmsmac; with them wrong the
  * calibration can not work:
  *  - b43_nphy_gen_load_samples(): the angle was cut to 16 bits, always 0,
  *    and converted to fixed point once more than cordic_calc_iq() wants;
  *  - b43_nphy_load_samples(): the mask for I was shifted, not the value;
- *  - b43_nphy_cal_tx_iq_lo(): the result was not copied from 96 to 80.
+ *  - b43_nphy_cal_tx_iq_lo(): it did not wait for a command to finish
+ *    (the test of the busy bits was the wrong way round);
+ *  - and the result was not copied from 96 to 80.
+ * Linux also never sets txcal_bbmult, the level of the tone, and does not
+ * choose a gain for the calibration; bnw_nphy_txcal() does that.
  */
 #include <sys/cdefs.h>
 #include "b43_compat.h"
@@ -46,6 +50,8 @@ bnw_nphy_txcal(struct b43_wldev *dev, bool on)
 	};
 	struct b43_phy_n *nphy = dev->phy.n;
 	const bool pwrctrl = nphy->txpwrctrl;
+	const u32 *gaintbl = b43_nphy_get_tx_gain_table(dev);
+	u16 gain0[2], dac0[2], papd0[2], bbmult0;
 	u16 rf[ARRAY_SIZE(rfregs)], zero[4] = { 0, 0, 0, 0 }, c[16];
 	static u16 loft0[ARRAY_SIZE(loftregs)];	/* before the first run */
 	static bool loft0_valid;
@@ -64,6 +70,33 @@ bnw_nphy_txcal(struct b43_wldev *dev, bool on)
 	if (on) {
 		for (i = 0; i < (int)ARRAY_SIZE(rfregs); i++)
 			rf[i] = b43_phy_read(dev, rfregs[i]);
+		/*
+		 * Gain for the calibration, as wlc_phy_precal_txgain_nphy():
+		 * entry 10 of the gain table for radio revisions 3, 4 and 6,
+		 * entry 0 for the others.  Put back below.
+		 */
+		b43_ntab_read_bulk(dev, B43_NTAB16(7, 0x110), 2, gain0);
+		bbmult0 = b43_ntab_read(dev, B43_NTAB16(15, 87));
+		dac0[0] = b43_phy_read(dev, B43_NPHY_AFECTL_DACGAIN1);
+		dac0[1] = b43_phy_read(dev, B43_NPHY_AFECTL_DACGAIN2);
+		papd0[0] = b43_phy_read(dev, B43_NPHY_PAPD_EN0);
+		papd0[1] = b43_phy_read(dev, B43_NPHY_PAPD_EN1);
+		if (gaintbl != NULL) {
+			const int radio = dev->phy.radio_rev;
+			const u32 g = gaintbl[(radio == 3 || radio == 4 ||
+			    radio == 6) ? 10 : 0];
+			u16 rg[2];
+
+			rg[0] = rg[1] = (g >> 16) & 0xffff;
+			b43_phy_write(dev, B43_NPHY_AFECTL_DACGAIN1,
+			    (g >> 8) & 7);
+			b43_phy_write(dev, B43_NPHY_AFECTL_DACGAIN2,
+			    (g >> 8) & 7);
+			b43_ntab_write_bulk(dev, B43_NTAB16(7, 0x110), 2, rg);
+			b43_ntab_write(dev, B43_NTAB16(15, 87),
+			    (g & 0xff) << 8 | (g & 0xff));
+		}
+		nphy->txcal_bbmult = b43_ntab_read(dev, B43_NTAB16(15, 87));
 		target = b43_nphy_get_tx_gains(dev);
 		err = b43_nphy_cal_tx_iq_lo(dev, target, true, false);
 		/* undo b43_nphy_tx_cal_radio_setup_rev7() */
@@ -87,7 +120,14 @@ bnw_nphy_txcal(struct b43_wldev *dev, bool on)
 		}
 		for (i = 0; i < (int)ARRAY_SIZE(rfregs); i++)
 			b43_phy_write(dev, rfregs[i], rf[i]);
-	} else {
+		b43_ntab_write_bulk(dev, B43_NTAB16(7, 0x110), 2, gain0);
+		b43_ntab_write(dev, B43_NTAB16(15, 87), bbmult0);
+		b43_phy_write(dev, B43_NPHY_AFECTL_DACGAIN1, dac0[0]);
+		b43_phy_write(dev, B43_NPHY_AFECTL_DACGAIN2, dac0[1]);
+		b43_phy_write(dev, B43_NPHY_PAPD_EN0, papd0[0]);
+		b43_phy_write(dev, B43_NPHY_PAPD_EN1, papd0[1]);
+	}
+	if (!on || err) {
 		b43_ntab_write_bulk(dev, B43_NTAB16(15, 80), 4, zero);
 		b43_ntab_write_bulk(dev, B43_NTAB16(15, 88), 4, zero);
 		b43_ntab_write_bulk(dev, B43_NTAB16(15, 85), 2, zero);
@@ -102,7 +142,7 @@ bnw_nphy_txcal(struct b43_wldev *dev, bool on)
 	printf("bnw: tx calibration %s: %d, table", on ? "run" : "off", err);
 	for (i = 0; i < 16; i++)
 		printf(" %04x", c[i]);
-	printf(", LO");
+	printf(", level %04x, LO", nphy->txcal_bbmult);
 	for (i = 0; i < (int)ARRAY_SIZE(loftregs); i++)
 		printf(" %02x", b43_radio_read(dev, loftregs[i]));
 	printf("\n");
