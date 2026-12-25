@@ -30,7 +30,6 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <sys/endian.h>
 #include <sys/intr.h>
 #include <sys/kernel.h>
-#include <sys/kmem.h>
 #include <sys/mbuf.h>
 #include <sys/socket.h>
 #include <sys/sockio.h>
@@ -2146,34 +2145,6 @@ bnw_sysctl_txcal(SYSCTLFN_ARGS)
 	return 0;
 }
 
-/* Bring-up aid: PHY and radio registers and tables as text. */
-static int
-bnw_sysctl_phydump(SYSCTLFN_ARGS)
-{
-	struct sysctlnode node = *rnode;
-	struct bnw_softc *sc = node.sysctl_data;
-	const size_t len = 48 * 1024;
-	char *buf;
-	int error, s;
-
-	if (!sc->sc_running)
-		return ENXIO;
-	if (oldp == NULL) {
-		/* only the size is asked for */
-		*oldlenp = len;
-		return 0;
-	}
-	buf = kmem_zalloc(len, KM_SLEEP);
-	s = splnet();
-	(void)bnw_phy_dump(sc->sc_phy, buf, len);
-	splx(s);
-	node.sysctl_data = buf;
-	node.sysctl_size = strlen(buf) + 1;
-	error = sysctl_lookup(SYSCTLFN_CALL(&node));
-	kmem_free(buf, len);
-	return error;
-}
-
 static void
 bnw_sysctl_attach(struct bnw_softc *sc)
 {
@@ -2205,10 +2176,6 @@ bnw_sysctl_attach(struct bnw_softc *sc)
 	    CTLTYPE_INT, "txcal",
 	    SYSCTL_DESCR("transmit calibration: 1 = run now, 0 = none"),
 	    bnw_sysctl_txcal, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
-	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
-	    CTLTYPE_STRING, "phydump",
-	    SYSCTL_DESCR("PHY and radio registers and tables"),
-	    bnw_sysctl_phydump, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
 	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
 	    CTLTYPE_STRING, "bastats", SYSCTL_DESCR("A-MPDU reordering"),
 	    bnw_sysctl_bastats, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
