@@ -1,7 +1,13 @@
 /*	$NetBSD$	*/
 /*
- * bnw(4): build wrapper for the unchanged Linux file dist/phy_n.c, and
- * the transmit calibration that file has but never runs.
+ * bnw(4): build wrapper for the Linux file dist/phy_n.c, and the transmit
+ * calibration that file has but never runs.  dist/phy_n.c differs from
+ * Linux in three places, corrected after brcmsmac; with them wrong the
+ * calibration can not work:
+ *  - b43_nphy_gen_load_samples(): the angle was cut to 16 bits, always 0,
+ *    and converted to fixed point once more than cordic_calc_iq() wants;
+ *  - b43_nphy_load_samples(): the mask for I was shifted, not the value;
+ *  - b43_nphy_cal_tx_iq_lo(): the result was not copied from 96 to 80.
  */
 #include <sys/cdefs.h>
 #include "b43_compat.h"
@@ -41,6 +47,8 @@ bnw_nphy_txcal(struct b43_wldev *dev, bool on)
 	struct b43_phy_n *nphy = dev->phy.n;
 	const bool pwrctrl = nphy->txpwrctrl;
 	u16 rf[ARRAY_SIZE(rfregs)], zero[4] = { 0, 0, 0, 0 }, c[16];
+	static u16 loft0[ARRAY_SIZE(loftregs)];	/* before the first run */
+	static bool loft0_valid;
 	struct nphy_txgains target;
 	int core, i, r, err = 0;
 
@@ -48,6 +56,11 @@ bnw_nphy_txcal(struct b43_wldev *dev, bool on)
 		return -EOPNOTSUPP;
 
 	b43_nphy_tx_power_ctrl(dev, false);
+	if (!loft0_valid) {
+		for (i = 0; i < (int)ARRAY_SIZE(loftregs); i++)
+			loft0[i] = b43_radio_read(dev, loftregs[i]);
+		loft0_valid = true;
+	}
 	if (on) {
 		for (i = 0; i < (int)ARRAY_SIZE(rfregs); i++)
 			rf[i] = b43_phy_read(dev, rfregs[i]);
@@ -79,6 +92,8 @@ bnw_nphy_txcal(struct b43_wldev *dev, bool on)
 		b43_ntab_write_bulk(dev, B43_NTAB16(15, 88), 4, zero);
 		b43_ntab_write_bulk(dev, B43_NTAB16(15, 85), 2, zero);
 		b43_ntab_write_bulk(dev, B43_NTAB16(15, 93), 2, zero);
+		for (i = 0; i < (int)ARRAY_SIZE(loftregs); i++)
+			b43_radio_write(dev, loftregs[i], loft0[i]);
 	}
 	b43_nphy_tx_pwr_ctrl_coef_setup(dev);
 	b43_nphy_tx_power_ctrl(dev, pwrctrl);

@@ -4,6 +4,9 @@
 # 2057 radio code, GPL-2.0).  Files are copied unchanged into dist/; a few
 # headers are cut out of larger Linux files into dist/gen-*.h.
 #
+# dist/phy_n.c has local corrections since then, listed at the top of
+# b43_phy_n.c: put them back after a new import.
+#
 # usage: b43-import.sh /path/to/linux
 #
 set -e
