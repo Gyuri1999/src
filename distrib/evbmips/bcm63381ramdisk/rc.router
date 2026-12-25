@@ -127,6 +127,7 @@ start_mqtt() {
 }
 
 WIFI_IF=bnw0
+WIFI_AP2=bnw1	# access point of the repeater
 VPN_IF=wg0
 
 # Speed limits per device, from /etc/limits.conf ("address down up" in
@@ -288,12 +289,13 @@ wifi_down() {
 	[ -f /tmp/uplink ] && [ "`cat /tmp/uplink`" = $WIFI_IF ] && \
 	    uplink $WAN_IF
 	ifconfig bridge0 destroy 2>/dev/null
+	ifconfig $WIFI_AP2 down 2>/dev/null
 	ifconfig $WIFI_IF down 2>/dev/null
 }
 
 # Client of another Wi-Fi network (/etc/wpa_up.conf, written by the
 # dashboard): the Internet comes from there and goes out of the LAN ports.
-# One radio: no access point of our own at the same time.
+# With WIFI_MODE=repeater there is also an access point of our own.
 wifi_client() {
 	wifi_down
 	[ -f /etc/wpa_up.conf ] || { echo "rc.router: no /etc/wpa_up.conf"; return 1; }
@@ -309,21 +311,31 @@ wifi_client() {
 		uplink $WIFI_IF
 		echo "rc.router: Wi-Fi client, Internet from $WIFI_IF"
 	fi
+	[ "$WIFI_MODE" != repeater ] || wifi_ap $WIFI_AP2
 }
 
 wifi_up() {
-	[ "$WIFI_MODE" = client ] && { wifi_client; return; }
+	case "$WIFI_MODE" in
+	client|repeater) wifi_client; return ;;
+	esac
 	wifi_down
+	wifi_ap $WIFI_IF
+}
+
+# Access point on interface $1, bridged with the LAN.  On bnw1 the channel
+# is that of the network bnw0 is in, whatever is configured, and it is on
+# the air only while bnw0 is connected.
+wifi_ap() {
 	# passphrase: /etc/wifi.psk (written by the dashboard), or /tmp/wifi.psk
 	WIFI_PSK=
 	[ -f /tmp/wifi.psk ] && WIFI_PSK=`cat /tmp/wifi.psk`
 	[ -f /etc/wifi.psk ] && WIFI_PSK=`cat /etc/wifi.psk`
-	ifconfig $WIFI_IF ssid "$WIFI_SSID" media autoselect mode 11g \
+	ifconfig $1 ssid "$WIFI_SSID" media autoselect mode 11g \
 	    mediaopt hostap chan $WIFI_CHAN || return 1
 	if [ -n "$WIFI_PSK" ]; then
 		# hostapd brings the interface up and does the WPA2 handshake
 		(umask 077; cat > /tmp/hostapd.conf) <<EOF
-interface=$WIFI_IF
+interface=$1
 driver=bsd
 ssid=$WIFI_SSID
 wpa=2
@@ -334,15 +346,15 @@ EOF
 		hostapd $HOSTAPD_FLAGS /tmp/hostapd.conf >/tmp/hostapd.log 2>&1 &
 		echo $! > /var/run/hostapd.pid
 		sleep 3
-		ifconfig $WIFI_IF up	# hostapd leaves it down
+		ifconfig $1 up	# hostapd leaves it down
 		sec=WPA2
 	else
-		ifconfig $WIFI_IF up
+		ifconfig $1 up
 		sec=open
 	fi
 	ifconfig bridge0 create
-	brconfig bridge0 add $LAN_IF add $WIFI_IF up
-	echo "rc.router: Wi-Fi $WIFI_SSID ($sec) on channel $WIFI_CHAN, bridged with $LAN_IF"
+	brconfig bridge0 add $LAN_IF add $1 up
+	echo "rc.router: Wi-Fi $WIFI_SSID ($sec) on $1, bridged with $LAN_IF"
 }
 
 case "$1" in
@@ -353,7 +365,8 @@ wifi)	case "$2" in
 	esac
 	exit 0 ;;
 scan)	# Wi-Fi networks in range, for the dashboard
-	if [ -f /var/run/hostapd.pid ]; then
+	if [ -f /var/run/hostapd.pid ] && [ ! -f /var/run/wpa_supplicant.pid ]
+	then
 		echo "AP-MODE"		# the radio is busy as access point
 	elif [ -f /var/run/wpa_supplicant.pid ]; then
 		ifconfig $WIFI_IF list scan
@@ -390,7 +403,7 @@ apply)	# after a restore of the settings; the LAN address stays as it is
 	exit 0 ;;
 lan1)	start_lan1
 	# the Wi-Fi client serves either everything or lan1: start it again
-	[ "$WIFI_ON" = yes ] && [ "$WIFI_MODE" = client ] && wifi_client
+	[ "$WIFI_ON" = yes ] && [ "$WIFI_MODE" != ap ] && wifi_up
 	exit 0 ;;
 '')	;;
 *)	echo "usage: rc.router [dhcp|dns|web|mqtt|npf|name|wifi on|wifi off]"; exit 1 ;;

@@ -1074,7 +1074,7 @@ api_wifi(int fd, struct kv *f)
 	const char *psk = kv_get(f, "psk"), *p;
 	const char *mode = kv_get(f, "mode"), *upssid = kv_get(f, "upssid");
 	const char *uppsk = kv_get(f, "uppsk");
-	bool client;
+	bool client, repeater;
 	char s[8];
 	size_t l;
 	long chan;
@@ -1082,10 +1082,12 @@ api_wifi(int fd, struct kv *f)
 	/* what the page asked for, without the values that are secret */
 	if (mode == NULL)
 		mode = "ap";
-	client = strcmp(mode, "client") == 0;
+	repeater = strcmp(mode, "repeater") == 0;
+	client = repeater || strcmp(mode, "client") == 0;
 	fprintf(stderr, "wifi: on=%s mode=%s psk=%s uppsk=%s\n",
 	    on == NULL ? "-" : strcmp(on, "yes") == 0 ? "yes" :
-	    strcmp(on, "no") == 0 ? "no" : "?", client ? "client" : "ap",
+	    strcmp(on, "no") == 0 ? "no" : "?",
+	    repeater ? "repeater" : client ? "client" : "ap",
 	    psk != NULL && *psk != '\0' ? "given" : "none",
 	    uppsk != NULL && *uppsk != '\0' ? "given" : "none");
 	if (!client && strcmp(mode, "ap") != 0) {
@@ -1127,7 +1129,7 @@ api_wifi(int fd, struct kv *f)
 			return;
 		}
 		free(b.p);
-	} else if (!client && strcmp(on, "yes") == 0 &&
+	} else if ((!client || repeater) && strcmp(on, "yes") == 0 &&
 	    access(pskfile, F_OK) != 0) {
 		reply_err(fd, 400, "nopsk");
 		return;
@@ -1166,7 +1168,8 @@ api_wifi(int fd, struct kv *f)
 	}
 	kv_load(&conf, conffile);
 	kv_set(&conf, "WIFI_ON", on);
-	kv_set(&conf, "WIFI_MODE", client ? "client" : "ap");
+	kv_set(&conf, "WIFI_MODE", repeater ? "repeater" :
+	    client ? "client" : "ap");
 	kv_set(&conf, "WIFI_SSID", ssid);
 	snprintf(s, sizeof(s), "%ld", chan);
 	kv_set(&conf, "WIFI_CHAN", s);

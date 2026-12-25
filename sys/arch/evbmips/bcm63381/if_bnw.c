@@ -212,6 +212,15 @@ struct bnw_softc {
 	struct ieee80211com	sc_ic;
 	int			(*sc_newstate)(struct ieee80211com *,
 				    enum ieee80211_state, int);
+	/*
+	 * bnw1: an access point next to bnw0 as a station (repeater), on
+	 * the channel and with the address of bnw0.  sc_apon: it is on the
+	 * air, that is, both are in the RUN state.
+	 */
+	struct ethercom		sc_apec;
+#define	sc_apif			sc_apec.ec_if
+	struct ieee80211com	sc_apic;
+	bool			sc_apon;
 	pci_intr_handle_t	sc_pih;
 	bool			sc_intr_ok;
 	void			*sc_ih;
@@ -266,6 +275,7 @@ struct bnw_softc {
 	int			sc_txcal;
 	int			sc_txcalchan;	/* calibrated for this channel */
 	struct mbuf		*sc_beacon;	/* access point mode */
+	struct ieee80211com	*sc_bcnic;	/* whose beacon it is */
 	struct ieee80211_beacon_offsets sc_bo;
 	bool			sc_beacon_dirty;
 	void			(*sc_set_tim)(struct ieee80211_node *, int);
@@ -276,6 +286,17 @@ static void	bnw_attach(device_t, device_t, void *);
 
 CFATTACH_DECL_NEW(bnw, sizeof(struct bnw_softc),
     bnw_match, bnw_attach, NULL, NULL);
+
+static void	bnw_ap_on(struct bnw_softc *);
+static void	bnw_ap_off(struct bnw_softc *);
+static int	bnw_ap_init(struct ifnet *);
+static void	bnw_ap_stop(struct ifnet *, int);
+
+static inline struct ieee80211com *
+bnw_ifp2ic(struct bnw_softc *sc, const struct ifnet *ifp)
+{
+	return ifp == &sc->sc_apif ? &sc->sc_apic : &sc->sc_ic;
+}
 
 static inline uint32_t
 bnw_rd4(struct bnw_softc *sc, bus_size_t o)
@@ -780,10 +801,45 @@ bnw_set_chan(struct bnw_softc *sc, struct ieee80211_channel *c)
 		sc->sc_curchan = chan;
 }
 
+/*
+ * Station and access point at once: whose frame is it?  Both have the same
+ * address, so go by the direction and by the sender.
+ */
+static struct ieee80211com *
+bnw_rx_ic(struct bnw_softc *sc, const struct ieee80211_frame_min *wh)
+{
+	const uint8_t type = wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK;
+
+	if (!sc->sc_apon)
+		return &sc->sc_ic;
+	if (type == IEEE80211_FC0_TYPE_DATA) {
+		switch (wh->i_fc[1] & IEEE80211_FC1_DIR_MASK) {
+		case IEEE80211_FC1_DIR_TODS:
+			return &sc->sc_apic;
+		case IEEE80211_FC1_DIR_FROMDS:
+			return &sc->sc_ic;
+		}
+	} else if (type == IEEE80211_FC0_TYPE_MGT) {
+		switch (wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK) {
+		case IEEE80211_FC0_SUBTYPE_ASSOC_REQ:
+		case IEEE80211_FC0_SUBTYPE_REASSOC_REQ:
+		case IEEE80211_FC0_SUBTYPE_PROBE_REQ:
+			return &sc->sc_apic;
+		case IEEE80211_FC0_SUBTYPE_ASSOC_RESP:
+		case IEEE80211_FC0_SUBTYPE_REASSOC_RESP:
+		case IEEE80211_FC0_SUBTYPE_PROBE_RESP:
+		case IEEE80211_FC0_SUBTYPE_BEACON:
+			return &sc->sc_ic;
+		}
+	}
+	return IEEE80211_ADDR_EQ(wh->i_addr2, sc->sc_ic.ic_bss->ni_bssid) ?
+	    &sc->sc_ic : &sc->sc_apic;
+}
+
 static void
 bnw_rxeof(struct bnw_softc *sc)
 {
-	struct ieee80211com *ic = &sc->sc_ic;
+	struct ieee80211com *ic;
 	struct ifnet *ifp = &sc->sc_if;
 	struct ieee80211_node *ni;
 	struct mbuf *m;
@@ -822,7 +878,7 @@ bnw_rxeof(struct bnw_softc *sc)
 		    IEEE80211_FC0_SUBTYPE_PS_POLL &&
 		    (fc0 & IEEE80211_FC0_SUBTYPE_MASK) !=
 		    IEEE80211_FC0_SUBTYPE_BAR &&
-		    ic->ic_opmode != IEEE80211_M_MONITOR)
+		    sc->sc_ic.ic_opmode != IEEE80211_M_MONITOR)
 			goto next;
 		/* the QoS header is 26 bytes: keep the IP header aligned */
 		align = (fc0 & (IEEE80211_FC0_TYPE_MASK |
@@ -850,7 +906,8 @@ bnw_rxeof(struct bnw_softc *sc)
 		memcpy(mtod(m, void *), b + BNW_RX_FRAMEOFF + pad +
 		    BNW_PLCP_LEN, flen);
 		m->m_len = m->m_pkthdr.len = flen - IEEE80211_CRC_LEN;
-		m_set_rcvif(m, ifp);
+		ic = bnw_rx_ic(sc, mtod(m, struct ieee80211_frame_min *));
+		m_set_rcvif(m, ic->ic_ifp);
 		/* N-PHY: received power of the two chains in dBm */
 		rssi = MAX((int8_t)b[6], (int8_t)b[7]) + 95;
 		rssi = MAX(0, MIN(rssi, 127));
@@ -890,6 +947,19 @@ next:
 	}
 	bnw_reg_write4(sc, D11_DMA_RX + DMA64_RXINDEX,
 	    ((sc->sc_rxidx + BNW_NSLOTS - 1) % BNW_NSLOTS) * 16);
+}
+
+/* One ring for both interfaces; each goes first in turn. */
+static void
+bnw_start_both(struct bnw_softc *sc)
+{
+	const bool apfirst = sc->sc_apon && (sc->sc_ntx & 1) != 0;
+
+	if (apfirst)
+		bnw_start(&sc->sc_apif);
+	bnw_start(&sc->sc_if);
+	if (sc->sc_apon && !apfirst)
+		bnw_start(&sc->sc_apif);
 }
 
 static void
@@ -983,7 +1053,8 @@ bnw_txeof(struct bnw_softc *sc)
 	if (done) {
 		sc->sc_tx_timer = sc->sc_txused ? 5 : 0;
 		ifp->if_flags &= ~IFF_OACTIVE;
-		bnw_start(ifp);
+		sc->sc_apif.if_flags &= ~IFF_OACTIVE;
+		bnw_start_both(sc);
 	}
 }
 
@@ -1009,6 +1080,8 @@ bnw_softintr(void *arg)
 		/* a PS-Poll puts the frame it releases on the send queue */
 		if (!IFQ_IS_EMPTY(&sc->sc_if.if_snd))
 			bnw_start(&sc->sc_if);
+		if (sc->sc_apon && !IFQ_IS_EMPTY(&sc->sc_apif.if_snd))
+			bnw_start(&sc->sc_apif);
 		bnw_ba_run(sc);		/* a station may have woken up */
 		if (sc->sc_beacon_dirty)
 			bnw_beacon_upload(sc);
@@ -1066,6 +1139,9 @@ bnw_tick(void *arg)
 			bnw_amrr_node(sc, sc->sc_ic.ic_bss);
 		else
 			ieee80211_iterate_nodes(&sc->sc_ic.ic_sta,
+			    bnw_amrr_node, sc);
+		if (sc->sc_apon)
+			ieee80211_iterate_nodes(&sc->sc_apic.ic_sta,
 			    bnw_amrr_node, sc);
 		splx(s);
 	}
@@ -1303,8 +1379,8 @@ static void
 bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
     struct ieee80211_key *k)
 {
-	struct ieee80211com *ic = &sc->sc_ic;
-	struct ifnet *ifp = &sc->sc_if;
+	struct ieee80211com *ic = ni != NULL ? ni->ni_ic : &sc->sc_ic;
+	struct ifnet *ifp = ic->ic_ifp;
 	struct ieee80211_frame *wh;
 	uint8_t *h;
 	uint32_t macctl;
@@ -1470,7 +1546,7 @@ bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
 	sc->sc_txidx = (slot + 1) % BNW_NSLOTS;
 	bnw_reg_write4(sc, D11_DMA_TX + DMA64_TXINDEX, sc->sc_txidx * 16);
 	sc->sc_tx_timer = 5;
-	ifp->if_timer = 1;
+	sc->sc_if.if_timer = 1;
 }
 
 /*
@@ -1525,9 +1601,9 @@ bnw_ba_allowed(struct bnw_softc *sc, struct ieee80211_node *ni)
 	if (sc->sc_ampdutx == 0 || sc->sc_httest != 0 ||
 	    (ni->ni_flags & (IEEE80211_NODE_HT | IEEE80211_NODE_QOS)) !=
 	    (IEEE80211_NODE_HT | IEEE80211_NODE_QOS) || ni->ni_associd == 0 ||
-	    sc->sc_ic.ic_opmode != IEEE80211_M_HOSTAP)
+	    ni->ni_ic->ic_opmode != IEEE80211_M_HOSTAP)
 		return false;
-	if ((sc->sc_ic.ic_flags & IEEE80211_F_PRIVACY) == 0)
+	if ((ni->ni_ic->ic_flags & IEEE80211_F_PRIVACY) == 0)
 		return true;
 	return !(k->wk_flags & IEEE80211_KEY_SWCRYPT) &&
 	    k->wk_cipher->ic_cipher == IEEE80211_CIPHER_AES_CCM &&
@@ -1597,7 +1673,7 @@ bnw_ba_tick(struct bnw_softc *sc, struct bnw_node *bn)
 	if (ba->ba_state == BNW_BA_ON) {
 		if (!bnw_ba_allowed(sc, ni)) {
 			bnw_ba_reset(sc, bn, true);
-			ieee80211_send_delba(&sc->sc_ic, ni, 0,
+			ieee80211_send_delba(ni->ni_ic, ni, 0,
 			    IEEE80211_DELBA_REASON_END);
 		}
 		return;
@@ -1617,7 +1693,7 @@ bnw_ba_tick(struct bnw_softc *sc, struct bnw_node *bn)
 	 * Until the answer, frames go out one by one from this number on;
 	 * the station passes them up in order either way.
 	 */
-	ieee80211_send_addba_req(&sc->sc_ic, ni, ++ba->ba_dialog, 0,
+	ieee80211_send_addba_req(ni->ni_ic, ni, ++ba->ba_dialog, 0,
 	    BNW_BA_TXWIN, BA_MASK(ni->ni_txseqs[0]));
 }
 
@@ -1673,7 +1749,7 @@ bnw_ba_newkey(struct ieee80211_node *ni)
 
 	if (bn->bn_ba.ba_state == BNW_BA_ON) {
 		bnw_ba_reset(sc, bn, true);
-		ieee80211_send_delba(&sc->sc_ic, ni, 0,
+		ieee80211_send_delba(ni->ni_ic, ni, 0,
 		    IEEE80211_DELBA_REASON_END);
 	}
 	splx(s);
@@ -1701,8 +1777,8 @@ bnw_ba_fill(struct bnw_softc *sc, struct bnw_node *bn)
 {
 	struct bnw_txba *ba = &bn->bn_ba;
 	struct ieee80211_node *ni = &bn->bn_ni;
-	struct ieee80211com *ic = &sc->sc_ic;
-	struct ifnet *ifp = &sc->sc_if;
+	struct ieee80211com *ic = ni->ni_ic;
+	struct ifnet *ifp = ic->ic_ifp;
 	struct ieee80211_frame *wh;
 	struct mbuf *m;
 	int i;
@@ -1762,7 +1838,7 @@ bnw_ba_send_bar(struct bnw_softc *sc, struct bnw_node *bn)
 	bar->i_fc[1] = IEEE80211_FC1_DIR_NODS;
 	le16enc(bar->i_dur, 10 + 192 + 32 * 8);	/* Block Ack at 1 Mb/s */
 	IEEE80211_ADDR_COPY(bar->i_ra, bn->bn_ni.ni_macaddr);
-	IEEE80211_ADDR_COPY(bar->i_ta, sc->sc_ic.ic_myaddr);
+	IEEE80211_ADDR_COPY(bar->i_ta, bn->bn_ni.ni_ic->ic_myaddr);
 	le16enc(bar->i_ctl, 0x0004);		/* compressed bitmap, TID 0 */
 	le16enc(bar->i_seq, ba->ba_start << IEEE80211_SEQ_SEQ_SHIFT);
 	m->m_pkthdr.len = m->m_len = sizeof(*bar);
@@ -1778,7 +1854,7 @@ bnw_ba_slot(struct bnw_softc *sc, struct bnw_node *bn, int slot, int seq,
     int mcs, int mark, int ndelim, int total)
 {
 	struct bnw_txba *ba = &bn->bn_ba;
-	struct ieee80211com *ic = &sc->sc_ic;
+	struct ieee80211com *ic = bn->bn_ni.ni_ic;
 	const struct ieee80211_key *k = &bn->bn_ni.ni_ucastkey;
 	struct mbuf *m = ba->ba_m[BA_IDX(seq)];
 	const int len = m->m_pkthdr.len;
@@ -1926,7 +2002,7 @@ static void
 bnw_ba_sleep(struct bnw_softc *sc, struct bnw_node *bn)
 {
 	struct bnw_txba *ba = &bn->bn_ba;
-	struct ieee80211com *ic = &sc->sc_ic;
+	struct ieee80211com *ic = bn->bn_ni.ni_ic;
 	struct mbuf *m;
 
 	for (;;) {
@@ -1947,6 +2023,8 @@ bnw_ba_run(struct bnw_softc *sc)
 	struct bnw_node *bn;
 
 	TAILQ_FOREACH(bn, &sc->sc_balist, bn_balist) {
+		if (bn->bn_ni.ni_ic != &sc->sc_ic && !sc->sc_apon)
+			continue;	/* bnw1 waits for bnw0 */
 		if (bn->bn_ni.ni_flags & IEEE80211_NODE_PWR_MGT) {
 			bnw_ba_sleep(sc, bn);
 			continue;
@@ -2027,7 +2105,7 @@ static void
 bnw_start(struct ifnet *ifp)
 {
 	struct bnw_softc *sc = ifp->if_softc;
-	struct ieee80211com *ic = &sc->sc_ic;
+	struct ieee80211com *ic = bnw_ifp2ic(sc, ifp);
 	struct ieee80211_node *ni;
 	struct ieee80211_frame *wh;
 	struct ether_header *eh;
@@ -2038,6 +2116,21 @@ bnw_start(struct ifnet *ifp)
 
 	if ((ifp->if_flags & (IFF_RUNNING | IFF_OACTIVE)) != IFF_RUNNING)
 		return;
+	if (ic == &sc->sc_apic && !sc->sc_apon) {
+		/* off the air: nobody would hear it, or on another channel */
+		for (;;) {
+			IF_DEQUEUE(&ic->ic_mgtq, m);
+			if (m == NULL)
+				break;
+			ni = M_GETCTX(m, struct ieee80211_node *);
+			M_CLEARCTX(m);
+			if (ni != NULL)
+				ieee80211_free_node(ni);
+			m_freem(m);
+		}
+		IFQ_PURGE(&ifp->if_snd);
+		return;
+	}
 	for (;;) {
 		if (sc->sc_txused >= BNW_NSLOTS - 1 ||
 		    sc->sc_txbusy[sc->sc_txidx]) {
@@ -2172,6 +2265,13 @@ bnw_watchdog(struct ifnet *ifp)
 	struct bnw_softc *sc = ifp->if_softc;
 
 	ifp->if_timer = 0;
+	if (ifp == &sc->sc_apif) {
+		if (ifp->if_flags & IFF_RUNNING) {
+			ieee80211_watchdog(&sc->sc_apic);
+			ifp->if_timer = 1;
+		}
+		return;
+	}
 	if (!sc->sc_running)
 		return;
 	if (sc->sc_tx_timer > 0 && --sc->sc_tx_timer == 0) {
@@ -2186,6 +2286,7 @@ bnw_watchdog(struct ifnet *ifp)
 		}
 		bnw_txflush(sc);
 		ifp->if_flags &= ~IFF_OACTIVE;
+		sc->sc_apif.if_flags &= ~IFF_OACTIVE;
 	}
 	ieee80211_watchdog(&sc->sc_ic);
 	ifp->if_timer = 1;
@@ -2199,6 +2300,12 @@ bnw_init(struct ifnet *ifp)
 	struct ieee80211com *ic = &sc->sc_ic;
 
 	bnw_stop(ifp, 0);
+	if (ic->ic_opmode != IEEE80211_M_STA &&
+	    (sc->sc_apif.if_flags & IFF_RUNNING) != 0) {
+		aprint_error_dev(sc->sc_dev, "not a station any more: %s "
+		    "stops\n", sc->sc_apif.if_xname);
+		bnw_ap_stop(&sc->sc_apif, 1);
+	}
 
 	IEEE80211_ADDR_COPY(ic->ic_myaddr, CLLADDR(ifp->if_sadl));
 	bnw_dma_start(sc);
@@ -2240,6 +2347,7 @@ bnw_stop(struct ifnet *ifp, int disable)
 	ifp->if_timer = 0;
 	if (!sc->sc_running)
 		return;
+	bnw_ap_off(sc);
 	sc->sc_running = false;
 	bnw_reg_write4(sc, D11_IRQ_MASK, 0);
 	bnw_phy_mac_suspend(sc->sc_phy);
@@ -2254,11 +2362,12 @@ bnw_stop(struct ifnet *ifp, int disable)
 static void
 bnw_beacon_upload(struct bnw_softc *sc)
 {
-	struct ieee80211com *ic = &sc->sc_ic;
+	struct ieee80211com *ic = sc->sc_bcnic;
 	uint8_t buf[0x200];
 	int len;
 
-	if (sc->sc_beacon == NULL || !sc->sc_running)
+	if (sc->sc_beacon == NULL || !sc->sc_running ||
+	    (ic == &sc->sc_apic && !sc->sc_apon))
 		return;
 	ieee80211_beacon_update(ic, ic->ic_bss, &sc->sc_bo, sc->sc_beacon, 0);
 	len = MIN(sc->sc_beacon->m_pkthdr.len, (int)sizeof(buf) - 6);
@@ -2290,7 +2399,11 @@ bnw_key_alloc(struct ieee80211com *ic, const struct ieee80211_key *k,
 	struct bnw_softc *sc = ic->ic_ifp->if_softc;
 	int i;
 
-	if (k >= &ic->ic_nw_keys[0] &&
+	/*
+	 * The chip decrypts group frames of our access point with slots
+	 * 0-3.  bnw1 only sends with its group keys: any other slot does.
+	 */
+	if (ic == &sc->sc_ic && k >= &ic->ic_nw_keys[0] &&
 	    k < &ic->ic_nw_keys[IEEE80211_WEP_NKID])
 		i = k - ic->ic_nw_keys;
 	else {
@@ -2453,7 +2566,9 @@ bnw_updateslot(struct ifnet *ifp)
 
 	if (sc->sc_running)
 		bnw_phy_set_slot(sc->sc_phy,
-		    (sc->sc_ic.ic_flags & IEEE80211_F_SHSLOT) != 0);
+		    (sc->sc_ic.ic_flags & IEEE80211_F_SHSLOT) != 0 &&
+		    (!sc->sc_apon ||
+		    (sc->sc_apic.ic_flags & IEEE80211_F_SHSLOT) != 0));
 }
 
 static int
@@ -2464,12 +2579,14 @@ bnw_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
 	int error;
 
 	callout_stop(&sc->sc_scan_ch);
+	/* it follows us to the next channel, see below */
+	bnw_ap_off(sc);
 	if (nstate != IEEE80211_S_INIT && sc->sc_running) {
 		bnw_set_chan(sc, ic->ic_curchan);
 		bnw_phy_set_addrs(sc->sc_phy, ic->ic_myaddr,
 		    nstate == IEEE80211_S_SCAN ? zero : ic->ic_bss->ni_bssid);
 	}
-	if (sc->sc_beacon != NULL) {
+	if (sc->sc_beacon != NULL && sc->sc_bcnic == ic) {
 		m_freem(sc->sc_beacon);
 		sc->sc_beacon = NULL;
 	}
@@ -2488,6 +2605,7 @@ bnw_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
 		bnw_newassoc(ic->ic_bss, 1);
 		bnw_updateslot(ic->ic_ifp);
 		if (ic->ic_opmode == IEEE80211_M_HOSTAP) {
+			sc->sc_bcnic = ic;
 			sc->sc_beacon = ieee80211_beacon_alloc(ic, ic->ic_bss,
 			    &sc->sc_bo);
 			if (sc->sc_beacon == NULL)
@@ -2496,15 +2614,134 @@ bnw_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
 			    ic->ic_bss->ni_intval);
 			bnw_beacon_upload(sc);
 		}
+		bnw_ap_on(sc);
 	}
 	return error;
+}
+
+/*
+ * bnw1.  The microcode does both roles in access point mode: it answers
+ * whatever is sent to our address, passes up group frames from the BSSID
+ * in its address filter (that of the network bnw0 is in), and does not
+ * take over the clock from beacons.  There is one radio, so bnw1 is on the
+ * air only while bnw0 is associated, and on that channel.
+ */
+static void
+bnw_ap_on(struct bnw_softc *sc)
+{
+	struct ieee80211com *ic = &sc->sc_apic;
+	struct ieee80211_channel *c;
+	int i;
+
+	if (sc->sc_apon || !sc->sc_running ||
+	    sc->sc_ic.ic_opmode != IEEE80211_M_STA ||
+	    sc->sc_ic.ic_state != IEEE80211_S_RUN ||
+	    (sc->sc_apif.if_flags & IFF_RUNNING) == 0 ||
+	    ic->ic_state != IEEE80211_S_RUN)
+		return;
+	c = &ic->ic_channels[sc->sc_curchan];
+	ic->ic_curchan = ic->ic_ibss_chan = ic->ic_des_chan = c;
+	ic->ic_bss->ni_chan = c;
+
+	if (sc->sc_beacon != NULL)
+		m_freem(sc->sc_beacon);
+	sc->sc_bcnic = ic;
+	sc->sc_beacon = ieee80211_beacon_alloc(ic, ic->ic_bss, &sc->sc_bo);
+	if (sc->sc_beacon == NULL) {
+		aprint_error_ifnet(&sc->sc_apif, "no beacon\n");
+		return;
+	}
+	ic->ic_flags |= IEEE80211_F_TIMUPDATE;
+	/* bnw0 may have been down in between */
+	for (i = BNW_NGROUPKEYS; i < BNW_NKEYS; i++)
+		if (sc->sc_hwkey[i].hk_algo != 0)
+			bnw_key_write(sc, i);
+	sc->sc_apon = true;
+	bnw_phy_beacon_interval(sc->sc_phy, ic->ic_bss->ni_intval);
+	bnw_beacon_upload(sc);
+	bnw_updateslot(&sc->sc_apif);
+	bnw_phy_set_opmode(sc->sc_phy, 1,
+	    (sc->sc_if.if_flags & IFF_PROMISC) != 0, 1);
+	aprint_normal_ifnet(&sc->sc_apif, "on the air, channel %d\n",
+	    sc->sc_curchan);
+}
+
+static void
+bnw_ap_off(struct bnw_softc *sc)
+{
+	if (!sc->sc_apon)
+		return;
+	sc->sc_apon = false;
+	if (sc->sc_running) {
+		bnw_phy_set_opmode(sc->sc_phy, 0,
+		    (sc->sc_if.if_flags & IFF_PROMISC) != 0, 1);
+		bnw_updateslot(&sc->sc_if);
+	}
+	aprint_normal_ifnet(&sc->sc_apif, "off the air\n");
+}
+
+static int
+bnw_ap_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
+{
+	struct bnw_softc *sc = ic->ic_ifp->if_softc;
+	int error;
+
+	/* at the end, the stations are told first */
+	if (nstate != IEEE80211_S_INIT)
+		bnw_ap_off(sc);
+	error = (*sc->sc_newstate)(ic, nstate, arg);
+	bnw_ap_off(sc);
+	if (sc->sc_beacon != NULL && sc->sc_bcnic == ic) {
+		m_freem(sc->sc_beacon);
+		sc->sc_beacon = NULL;
+	}
+	if (nstate == IEEE80211_S_RUN) {
+		bnw_newassoc(ic->ic_bss, 1);
+		bnw_ap_on(sc);
+	}
+	return error;
+}
+
+static int
+bnw_ap_init(struct ifnet *ifp)
+{
+	struct bnw_softc *sc = ifp->if_softc;
+	struct ieee80211com *ic = &sc->sc_apic;
+
+	bnw_ap_stop(ifp, 0);
+	if (ic->ic_opmode != IEEE80211_M_HOSTAP)
+		return EINVAL;
+	if (sc->sc_ic.ic_opmode != IEEE80211_M_STA)
+		return EBUSY;		/* bnw0 is the access point */
+	IEEE80211_ADDR_COPY(ic->ic_myaddr, CLLADDR(ifp->if_sadl));
+	/* no scan of its own */
+	ic->ic_des_chan = &ic->ic_channels[MIN(sc->sc_curchan, 11)];
+	ifp->if_flags |= IFF_RUNNING;
+	ifp->if_flags &= ~IFF_OACTIVE;
+	ifp->if_timer = 1;
+	return ieee80211_new_state(ic, IEEE80211_S_SCAN, -1);
+}
+
+static void
+bnw_ap_stop(struct ifnet *ifp, int disable)
+{
+	struct bnw_softc *sc = ifp->if_softc;
+	struct bnw_node *bn, *next;
+
+	ieee80211_new_state(&sc->sc_apic, IEEE80211_S_INIT, -1);
+	TAILQ_FOREACH_SAFE(bn, &sc->sc_balist, bn_balist, next)
+		if (bn->bn_ni.ni_ic == &sc->sc_apic)
+			bnw_ba_reset(sc, bn, false);
+	ifp->if_flags &= ~(IFF_RUNNING | IFF_OACTIVE);
+	ifp->if_timer = 0;
 }
 
 static int
 bnw_ioctl(struct ifnet *ifp, u_long cmd, void *data)
 {
 	struct bnw_softc *sc = ifp->if_softc;
-	struct ieee80211com *ic = &sc->sc_ic;
+	struct ieee80211com *ic = bnw_ifp2ic(sc, ifp);
+	const bool ap = ic == &sc->sc_apic;
 	int s, error = 0;
 
 	s = splnet();
@@ -2514,14 +2751,15 @@ bnw_ioctl(struct ifnet *ifp, u_long cmd, void *data)
 			break;
 		if (ifp->if_flags & IFF_UP) {
 			if ((ifp->if_flags & IFF_RUNNING) == 0)
-				error = bnw_init(ifp);
-			else
+				error = (*ifp->if_init)(ifp);
+			else if (!ap)
 				bnw_phy_set_opmode(sc->sc_phy,
-				    ic->ic_opmode == IEEE80211_M_HOSTAP,
+				    ic->ic_opmode == IEEE80211_M_HOSTAP ||
+				    sc->sc_apon,
 				    (ifp->if_flags & IFF_PROMISC) != 0 ||
 				    ic->ic_opmode == IEEE80211_M_MONITOR, 1);
 		} else if (ifp->if_flags & IFF_RUNNING)
-			bnw_stop(ifp, 1);
+			(*ifp->if_stop)(ifp, 1);
 		break;
 	case SIOCADDMULTI:
 	case SIOCDELMULTI:
@@ -2536,8 +2774,8 @@ bnw_ioctl(struct ifnet *ifp, u_long cmd, void *data)
 	if (error == ENETRESET) {
 		if ((ifp->if_flags & (IFF_UP | IFF_RUNNING)) ==
 		    (IFF_UP | IFF_RUNNING) &&
-		    ic->ic_roaming != IEEE80211_ROAMING_MANUAL)
-			error = bnw_init(ifp);
+		    (ap || ic->ic_roaming != IEEE80211_ROAMING_MANUAL))
+			error = (*ifp->if_init)(ifp);
 		else
 			error = 0;
 	}
@@ -2554,7 +2792,7 @@ bnw_media_change(struct ifnet *ifp)
 	if (error != ENETRESET)
 		return error;
 	if ((ifp->if_flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING))
-		return bnw_init(ifp);
+		return (*ifp->if_init)(ifp);
 	return 0;
 }
 
@@ -2564,7 +2802,8 @@ bnw_sysctl_ht(SYSCTLFN_ARGS)
 {
 	struct sysctlnode node = *rnode;
 	struct bnw_softc *sc = node.sysctl_data;
-	struct ieee80211com *ic = &sc->sc_ic;
+	struct ieee80211com *ic;
+	int i;
 	struct mbuf *m;
 	int error, s, val = sc->sc_ht;
 
@@ -2576,13 +2815,17 @@ bnw_sysctl_ht(SYSCTLFN_ARGS)
 		return EINVAL;
 	s = splnet();
 	sc->sc_ht = val;
-	if (val) {
-		ic->ic_flags |= IEEE80211_F_WME;
-		ic->ic_flags_ext |= IEEE80211_FEXT_HT;
-	} else {
-		ic->ic_flags &= ~IEEE80211_F_WME;
-		ic->ic_flags_ext &= ~IEEE80211_FEXT_HT;
+	for (i = 0; i < 2; i++) {
+		ic = i == 0 ? &sc->sc_ic : &sc->sc_apic;
+		if (val) {
+			ic->ic_flags |= IEEE80211_F_WME;
+			ic->ic_flags_ext |= IEEE80211_FEXT_HT;
+		} else {
+			ic->ic_flags &= ~IEEE80211_F_WME;
+			ic->ic_flags_ext &= ~IEEE80211_FEXT_HT;
+		}
 	}
+	ic = sc->sc_bcnic;
 	if (sc->sc_beacon != NULL && ic->ic_state == IEEE80211_S_RUN &&
 	    (m = ieee80211_beacon_alloc(ic, ic->ic_bss, &sc->sc_bo)) != NULL) {
 		m_freem(sc->sc_beacon);
@@ -2759,7 +3002,8 @@ bnw_sysctl_ampdurx(SYSCTLFN_ARGS)
 		return error;
 	if (val != 0 && val != 1)
 		return EINVAL;
-	sc->sc_ic.ic_ba_rxwin = val ? BNW_BA_RXWIN : 0;
+	sc->sc_ic.ic_ba_rxwin = sc->sc_apic.ic_ba_rxwin =
+	    val ? BNW_BA_RXWIN : 0;
 	return 0;
 }
 
@@ -2941,13 +3185,69 @@ bnw_sysctl_attach(struct bnw_softc *sc)
 }
 
 static void
+bnw_ic_attach(struct bnw_softc *sc, struct ieee80211com *ic, struct ifnet *ifp)
+{
+	const bool ap = ic == &sc->sc_apic;
+	int i;
+
+	ic->ic_ifp = ifp;
+	ic->ic_phytype = IEEE80211_T_OFDM;
+	ic->ic_opmode = ap ? IEEE80211_M_HOSTAP : IEEE80211_M_STA;
+	ic->ic_state = IEEE80211_S_INIT;
+	ic->ic_caps = IEEE80211_C_HOSTAP | IEEE80211_C_MONITOR |
+	    IEEE80211_C_SHPREAMBLE |
+	    IEEE80211_C_SHSLOT | IEEE80211_C_WPA | IEEE80211_C_AES_CCM |
+	    IEEE80211_C_WME | IEEE80211_C_HT;
+	ic->ic_wme.wme_update = bnw_wme_update;
+	ic->ic_htcaps = IEEE80211_HTCAP_SMPS_OFF;	/* 20 MHz, long GI */
+	ic->ic_ampdu_params = BNW_AMPDU_PARAMS;
+	ic->ic_ba_rxwin = BNW_BA_RXWIN;
+	ic->ic_sup_mcs[0] = 0xff;			/* one stream */
+	/*
+	 * 802.11n, and WMM, which it needs.  hw.bnw0.ht=0 turns both off
+	 * for the stations that associate afterwards.
+	 */
+	ic->ic_flags |= IEEE80211_F_WME;
+	ic->ic_flags_ext |= IEEE80211_FEXT_HT;
+	ic->ic_sup_rates[IEEE80211_MODE_11B] = ieee80211_std_rateset_11b;
+	ic->ic_sup_rates[IEEE80211_MODE_11G] = ieee80211_std_rateset_11g;
+	/* the imported 2057 rev 14 channel table ends at channel 11 */
+	for (i = 1; i <= 11; i++) {
+		ic->ic_channels[i].ic_freq =
+		    ieee80211_ieee2mhz(i, IEEE80211_CHAN_2GHZ);
+		ic->ic_channels[i].ic_flags = IEEE80211_CHAN_CCK |
+		    IEEE80211_CHAN_OFDM | IEEE80211_CHAN_DYN |
+		    IEEE80211_CHAN_2GHZ;
+	}
+
+	if_initialize(ifp);
+	ieee80211_ifattach(ic);
+	ifp->if_percpuq = if_percpuq_create(ifp);
+	if_register(ifp);
+	sc->sc_newstate = ic->ic_newstate;
+	ic->ic_newstate = ap ? bnw_ap_newstate : bnw_newstate;
+	ic->ic_newassoc = bnw_newassoc;
+	ic->ic_node_alloc = bnw_node_alloc;
+	ic->ic_crypto.cs_key_alloc = bnw_key_alloc;
+	ic->ic_crypto.cs_key_delete = bnw_key_delete;
+	ic->ic_crypto.cs_key_set = bnw_key_set;
+	ic->ic_updateslot = bnw_updateslot;
+	ic->ic_ba_tx_resp = bnw_ba_resp;
+	ic->ic_ba_tx_stop = bnw_ba_stop;
+	ic->ic_ba_tx_newkey = bnw_ba_newkey;
+	sc->sc_set_tim = ic->ic_set_tim;
+	ic->ic_set_tim = bnw_set_tim;
+	ieee80211_media_init(ic, bnw_media_change, ieee80211_media_status);
+}
+
+static void
 bnw_net_attach(struct bnw_softc *sc)
 {
 	struct ieee80211com *ic = &sc->sc_ic;
 	struct ifnet *ifp = &sc->sc_if, *eth;
 	char intrbuf[PCI_INTRSTR_LEN];
 	pcireg_t cmd, irqmask;
-	int i, error;
+	int error;
 
 	if ((error = bnw_dma_alloc(sc, &sc->sc_rxseg, &sc->sc_rxkva)) != 0 ||
 	    (error = bnw_dma_alloc(sc, &sc->sc_txseg, &sc->sc_txkva)) != 0 ||
@@ -3016,59 +3316,28 @@ bnw_net_attach(struct bnw_softc *sc)
 	strlcpy(ifp->if_xname, device_xname(sc->sc_dev), IFNAMSIZ);
 	IFQ_SET_READY(&ifp->if_snd);
 
-	ic->ic_ifp = ifp;
-	ic->ic_phytype = IEEE80211_T_OFDM;
-	ic->ic_opmode = IEEE80211_M_STA;
-	ic->ic_state = IEEE80211_S_INIT;
-	ic->ic_caps = IEEE80211_C_HOSTAP | IEEE80211_C_MONITOR |
-	    IEEE80211_C_SHPREAMBLE |
-	    IEEE80211_C_SHSLOT | IEEE80211_C_WPA | IEEE80211_C_AES_CCM |
-	    IEEE80211_C_WME | IEEE80211_C_HT;
-	ic->ic_wme.wme_update = bnw_wme_update;
-	ic->ic_htcaps = IEEE80211_HTCAP_SMPS_OFF;	/* 20 MHz, long GI */
-	ic->ic_ampdu_params = BNW_AMPDU_PARAMS;
-	ic->ic_ba_rxwin = BNW_BA_RXWIN;
-	ic->ic_sup_mcs[0] = 0xff;			/* one stream */
-	/*
-	 * 802.11n, and WMM, which it needs.  hw.bnw0.ht=0 turns both off
-	 * for the stations that associate afterwards.
-	 */
 	sc->sc_ht = 1;
 	sc->sc_ampdutx = BNW_BA_TXMAX;
-	ic->ic_flags |= IEEE80211_F_WME;
-	ic->ic_flags_ext |= IEEE80211_FEXT_HT;
 	sc->sc_htmcs = -1;
-	ic->ic_sup_rates[IEEE80211_MODE_11B] = ieee80211_std_rateset_11b;
-	ic->ic_sup_rates[IEEE80211_MODE_11G] = ieee80211_std_rateset_11g;
-	/* the imported 2057 rev 14 channel table ends at channel 11 */
-	for (i = 1; i <= 11; i++) {
-		ic->ic_channels[i].ic_freq =
-		    ieee80211_ieee2mhz(i, IEEE80211_CHAN_2GHZ);
-		ic->ic_channels[i].ic_flags = IEEE80211_CHAN_CCK |
-		    IEEE80211_CHAN_OFDM | IEEE80211_CHAN_DYN |
-		    IEEE80211_CHAN_2GHZ;
-	}
-
-	if_initialize(ifp);
-	ieee80211_ifattach(ic);
-	ifp->if_percpuq = if_percpuq_create(ifp);
-	if_register(ifp);
-	sc->sc_newstate = ic->ic_newstate;
-	ic->ic_newstate = bnw_newstate;
-	ic->ic_newassoc = bnw_newassoc;
-	ic->ic_node_alloc = bnw_node_alloc;
-	ic->ic_crypto.cs_key_alloc = bnw_key_alloc;
-	ic->ic_crypto.cs_key_delete = bnw_key_delete;
-	ic->ic_crypto.cs_key_set = bnw_key_set;
 	sc->sc_amrr.amrr_min_success_threshold = 1;
 	sc->sc_amrr.amrr_max_success_threshold = 10;
-	ic->ic_updateslot = bnw_updateslot;
-	ic->ic_ba_tx_resp = bnw_ba_resp;
-	ic->ic_ba_tx_stop = bnw_ba_stop;
-	ic->ic_ba_tx_newkey = bnw_ba_newkey;
-	sc->sc_set_tim = ic->ic_set_tim;
-	ic->ic_set_tim = bnw_set_tim;
-	ieee80211_media_init(ic, bnw_media_change, ieee80211_media_status);
+	bnw_ic_attach(sc, ic, ifp);
+	sc->sc_bcnic = ic;
+
+	/* the access point of a repeater */
+	IEEE80211_ADDR_COPY(sc->sc_apic.ic_myaddr, ic->ic_myaddr);
+	ifp = &sc->sc_apif;
+	ifp->if_softc = sc;
+	ifp->if_init = bnw_ap_init;
+	ifp->if_ioctl = bnw_ioctl;
+	ifp->if_start = bnw_start;
+	ifp->if_watchdog = bnw_watchdog;
+	ifp->if_stop = bnw_ap_stop;
+	ifp->if_flags = IFF_SIMPLEX | IFF_BROADCAST | IFF_MULTICAST;
+	snprintf(ifp->if_xname, IFNAMSIZ, "bnw%d",
+	    device_unit(sc->sc_dev) + 1);
+	IFQ_SET_READY(&ifp->if_snd);
+	bnw_ic_attach(sc, &sc->sc_apic, ifp);
 	ieee80211_announce(ic);
 	bnw_sysctl_attach(sc);
 }
