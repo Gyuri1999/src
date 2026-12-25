@@ -121,6 +121,7 @@ struct ieee80211_node {
 	u_int8_t		ni_rxmcs[10];	/* 11n: MCS it can receive */
 	struct ieee80211_rx_ba	*ni_rxba[IEEE80211_BA_NTID]; /* 11n */
 	u_int16_t		ni_txseqs[17];	/* tx seq per-tid */
+#define	IEEE80211_NONQOS_TID	16	/* management and non-QoS frames */
 	u_int16_t		ni_rxseqs[17];	/* rx seq previous per-tid*/
 	u_int32_t		ni_rxfragstamp;	/* time stamp of last rx frag */
 	struct mbuf		*ni_rxfrag[3];	/* rx frag reassembly */

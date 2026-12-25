@@ -86,6 +86,10 @@ int	ieee80211_input_frame(struct ieee80211com *, struct mbuf *,
 		struct ieee80211_node *, int, u_int32_t, bool);
 void	ieee80211_input_pwrsave(struct ieee80211com *, struct ieee80211_node *,
 		u_int8_t);
+int	ieee80211_send_addba_req(struct ieee80211com *, struct ieee80211_node *,
+		int, int, int, int);
+int	ieee80211_send_delba(struct ieee80211com *, struct ieee80211_node *,
+		int, int);
 int	ieee80211_send_addba_resp(struct ieee80211com *, struct ieee80211_node *,
 		int, int, int, int);
 int	ieee80211_send_mgmt(struct ieee80211com *, struct ieee80211_node *,

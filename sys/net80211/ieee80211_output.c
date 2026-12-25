@@ -151,8 +151,9 @@ ieee80211_send_setup(struct ieee80211com *ic,
 	*(u_int16_t *)&wh->i_dur[0] = 0;
 	/* NB: use non-QoS tid */
 	*(u_int16_t *)&wh->i_seq[0] =
-	    htole16(ni->ni_txseqs[0] << IEEE80211_SEQ_SEQ_SHIFT);
-	ni->ni_txseqs[0]++;
+	    htole16(ni->ni_txseqs[IEEE80211_NONQOS_TID] <<
+	    IEEE80211_SEQ_SEQ_SHIFT);
+	ni->ni_txseqs[IEEE80211_NONQOS_TID]++;
 #undef WH4
 }
 
@@ -670,8 +671,9 @@ ieee80211_encap(struct ieee80211com *ic, struct mbuf *m,
 		ni->ni_txseqs[tid]++;
 	} else {
 		*(u_int16_t *)wh->i_seq =
-		    htole16(ni->ni_txseqs[0] << IEEE80211_SEQ_SEQ_SHIFT);
-		ni->ni_txseqs[0]++;
+		    htole16(ni->ni_txseqs[IEEE80211_NONQOS_TID] <<
+		    IEEE80211_SEQ_SEQ_SHIFT);
+		ni->ni_txseqs[IEEE80211_NONQOS_TID]++;
 	}
 
 	/* check if xmit fragmentation is required */
@@ -1469,6 +1471,80 @@ ieee80211_send_addba_resp(struct ieee80211com *ic, struct ieee80211_node *ni,
 	ba->ba_params[1] = params >> 8;
 	ba->ba_timeout[0] = timeout & 0xff;
 	ba->ba_timeout[1] = timeout >> 8;
+	m->m_pkthdr.len = m->m_len = sizeof(*ba);
+
+	ieee80211_ref_node(ni);
+	error = ieee80211_mgmt_output(ic, ni, m,
+	    IEEE80211_FC0_SUBTYPE_ACTION, 0);
+	if (error != 0)
+		ieee80211_free_node(ni);
+	return error;
+}
+
+/*
+ * Ask a station for a Block Ack agreement for what we send to it.
+ */
+int
+ieee80211_send_addba_req(struct ieee80211com *ic, struct ieee80211_node *ni,
+    int dialog, int tid, int win, int ssn)
+{
+	struct ieee80211_action_addba_req *ba;
+	struct mbuf *m;
+	u_int8_t *frm;
+	int error;
+	const int params = IEEE80211_BA_PARAM_IMMEDIATE |
+	    tid << IEEE80211_BA_PARAM_TID_S | win << IEEE80211_BA_PARAM_SIZE_S;
+
+	m = ieee80211_getmgtframe(&frm, sizeof(*ba));
+	if (m == NULL) {
+		ic->ic_stats.is_tx_nobuf++;
+		return ENOMEM;
+	}
+	ba = (struct ieee80211_action_addba_req *)frm;
+	memset(ba, 0, sizeof(*ba));
+	ba->ba_category = IEEE80211_ACTION_CAT_BA;
+	ba->ba_action = IEEE80211_ACTION_ADDBA_REQ;
+	ba->ba_dialog = dialog;
+	ba->ba_params[0] = params & 0xff;
+	ba->ba_params[1] = params >> 8;
+	ba->ba_ssn[0] = (ssn << IEEE80211_SEQ_SEQ_SHIFT) & 0xff;
+	ba->ba_ssn[1] = (ssn << IEEE80211_SEQ_SEQ_SHIFT) >> 8;
+	m->m_pkthdr.len = m->m_len = sizeof(*ba);
+
+	ieee80211_ref_node(ni);
+	error = ieee80211_mgmt_output(ic, ni, m,
+	    IEEE80211_FC0_SUBTYPE_ACTION, 0);
+	if (error != 0)
+		ieee80211_free_node(ni);
+	return error;
+}
+
+/*
+ * End the agreement for what we send to a station.
+ */
+int
+ieee80211_send_delba(struct ieee80211com *ic, struct ieee80211_node *ni,
+    int tid, int reason)
+{
+	struct ieee80211_action_delba *ba;
+	struct mbuf *m;
+	u_int8_t *frm;
+	int error;
+	const int params = IEEE80211_DELBA_INITIATOR |
+	    tid << IEEE80211_DELBA_TID_S;
+
+	m = ieee80211_getmgtframe(&frm, sizeof(*ba));
+	if (m == NULL) {
+		ic->ic_stats.is_tx_nobuf++;
+		return ENOMEM;
+	}
+	ba = (struct ieee80211_action_delba *)frm;
+	ba->ba_category = IEEE80211_ACTION_CAT_BA;
+	ba->ba_action = IEEE80211_ACTION_DELBA;
+	ba->ba_params[0] = params & 0xff;
+	ba->ba_params[1] = params >> 8;
+	ba->ba_reason[0] = reason & 0xff;
+	ba->ba_reason[1] = reason >> 8;
 	m->m_pkthdr.len = m->m_len = sizeof(*ba);
 
 	ieee80211_ref_node(ni);

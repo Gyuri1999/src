@@ -196,6 +196,15 @@ struct ieee80211com {
 	u_int8_t		ic_sup_mcs[10];	/* MCS it can receive */
 	u_int8_t		ic_ba_rxwin;	/* Block Ack window, 0: none */
 	struct callout		ic_ba_ch;
+	/*
+	 * Block Ack for what the driver sends, NULL if it does not: the
+	 * station's answer (dialog, status, window), the end of the
+	 * agreement, and a new key, which makes queued frames useless.
+	 */
+	void			(*ic_ba_tx_resp)(struct ieee80211_node *,
+				    int, int, int, int);
+	void			(*ic_ba_tx_stop)(struct ieee80211_node *, int);
+	void			(*ic_ba_tx_newkey)(struct ieee80211_node *);
 	struct ieee80211_ba_stats {
 		u_int32_t	bs_agreed, bs_declined;
 		u_int32_t	bs_inorder;	/* passed up at once */

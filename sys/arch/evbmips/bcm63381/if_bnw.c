@@ -141,6 +141,11 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #define	BNW_BA_RXWIN		16
 #define	BNW_AMPDU_PARAMS	(1 | 6 << 2)
 #define	BNW_NMCS		8	/* one spatial stream */
+/* sent A-MPDUs */
+#define	BNW_BA_TXWIN		64	/* window, a power of two */
+#define	BNW_BA_TXMAX		32	/* frames in one */
+#define	BNW_BA_TXQLEN		128	/* frames that wait for the window */
+#define	BNW_BA_TXTRIES		10
 #define	BNW_ALGO_AES		3	/* b43 B43_SEC_ALGO_AES */
 
 /* copy of a chip key slot; the chip forgets them at every bnw_init() */
@@ -149,6 +154,27 @@ struct bnw_hwkey {
 	uint8_t		hk_algo;	/* 0: nothing in the chip */
 	uint8_t		hk_key[16];
 	uint8_t		hk_mac[IEEE80211_ADDR_LEN];
+};
+
+/* Block Ack agreement for what we send to a station */
+struct bnw_txba {
+	enum { BNW_BA_OFF, BNW_BA_ASKED, BNW_BA_ON } ba_state;
+	uint8_t			ba_dialog, ba_tries;
+	uint8_t			ba_wait;	/* seconds until the next try */
+	uint8_t			ba_win;
+	uint8_t			ba_inflight;	/* A-MPDUs in the ring */
+	bool			ba_want;	/* there is traffic */
+	bool			ba_bar, ba_tim;
+	uint16_t		ba_gen;		/* counts agreements */
+	uint16_t		ba_start, ba_next;	/* sequence numbers */
+	struct mbuf		*ba_m[BNW_BA_TXWIN];
+	uint8_t			ba_try[BNW_BA_TXWIN];
+	uint8_t			ba_st[BNW_BA_TXWIN];
+#define	BNW_BA_FREE	0
+#define	BNW_BA_WAIT	1		/* to be sent */
+#define	BNW_BA_SENT	2		/* in the ring */
+#define	BNW_BA_DONE	3		/* but an earlier one is not */
+	struct ifqueue		ba_txq;
 };
 
 struct bnw_node {
@@ -160,6 +186,8 @@ struct bnw_node {
 	/* by MCS: frames, those acknowledged at once, their share in 1/256 */
 	uint16_t		bn_htcnt[8], bn_htok[8];
 	uint16_t		bn_htprob[8];	/* 0: not known */
+	struct bnw_txba		bn_ba;
+	TAILQ_ENTRY(bnw_node)	bn_balist;	/* while BNW_BA_ON */
 };
 
 struct bnw_softc {
@@ -205,6 +233,17 @@ struct bnw_softc {
 	struct ieee80211_node	*sc_txni[BNW_NSLOTS];
 	bool			sc_txrc[BNW_NSLOTS];	/* counts for AMRR */
 	int8_t			sc_txmcs[BNW_NSLOTS];	/* -1: not 802.11n */
+	uint8_t			sc_txagg[BNW_NSLOTS];	/* in an A-MPDU */
+#define	BNW_AGG_MORE	1
+#define	BNW_AGG_LAST	2
+	uint16_t		sc_txseq[BNW_NSLOTS], sc_txgen[BNW_NSLOTS];
+	TAILQ_HEAD(, bnw_node)	sc_balist;
+	int			sc_ampdutx;	/* sysctl */
+	struct {
+		u_int		asked, agreed, refused;
+		u_int		ampdus, frames, again, lost;
+		u_int		noba, supr, bar, qdrop, nostat;
+	} sc_bs;
 	/* 802.11n; frames sent, sent without a retry, received, by MCS */
 	int			sc_ht, sc_htmcs;	/* sysctl */
 	int			sc_httest;	/* sysctl, BNW_HTTEST_* */
@@ -623,6 +662,9 @@ bnw_file_load(struct bnw_softc *sc, const char *name, uint8_t **bufp,
 #define	BNW_RXH_MACTIME		20
 #define	BNW_PLCP_LEN		6
 #define	BNW_TXH_LEN		118
+#define	BNW_TXH_AMPDU_FIRST	0x0200		/* in the first word */
+#define	BNW_TXH_AMPDU_MIDDLE	0x0400
+#define	BNW_TXH_AMPDU_LAST	0x0600		/* also a single frame */
 #define	BNW_TX_COOKIE		0x2000		/* (FIFO + 1) << 12 */
 #define	BNW_MC_COOKIE		0x5000
 
@@ -631,6 +673,9 @@ bnw_file_load(struct bnw_softc *sc, const char *name, uint8_t **bufp,
 static void	bnw_start(struct ifnet *);
 static void	bnw_stop(struct ifnet *, int);
 static void	bnw_beacon_upload(struct bnw_softc *);
+static void	bnw_ba_run(struct bnw_softc *);
+static void	bnw_ba_tick(struct bnw_softc *, struct bnw_node *);
+static void	bnw_ba_txdone(struct bnw_softc *, int, bool, int, uint64_t);
 
 static int
 bnw_dma_alloc(struct bnw_softc *sc, bus_dma_segment_t *seg, uint8_t **kvap)
@@ -851,14 +896,49 @@ static void
 bnw_txeof(struct bnw_softc *sc)
 {
 	struct ifnet *ifp = &sc->sc_if;
-	uint32_t v0;
-	int slot, done = 0;
+	uint32_t v0, v1, w0 = 0, w1;
+	uint64_t bitmap;
+	int slot, i, done = 0;
 
 	while ((v0 = bnw_reg_read4(sc, D11_XMITSTAT0)) & 1) {
-		(void)bnw_reg_read4(sc, D11_XMITSTAT1);
-		if (v0 & 0x60)		/* intermediate, or for an A-MPDU */
-			continue;
+		v1 = bnw_reg_read4(sc, D11_XMITSTAT1);
 		slot = (v0 >> 16) & 0xfff;
+		if (v0 & 0x60) {
+			/*
+			 * For an A-MPDU, under the cookie of its first frame.
+			 * If a Block Ack came, a second status follows with
+			 * the rest of its bitmap.
+			 */
+			if ((v0 & 0x40) == 0 ||
+			    ((v0 >> 16) & 0xf000) != BNW_TX_COOKIE ||
+			    slot >= BNW_NSLOTS || !sc->sc_txbusy[slot] ||
+			    sc->sc_txagg[slot] == 0)
+				continue;
+			bitmap = 0;
+			if (v0 & 2) {
+				for (i = 0; i < 20; i++) {
+					w0 = bnw_reg_read4(sc, D11_XMITSTAT0);
+					if (w0 & 1)
+						break;
+					DELAY(1);
+				}
+				if (w0 & 1) {
+					w1 = bnw_reg_read4(sc, D11_XMITSTAT1);
+					bitmap = (uint64_t)w1 << 32 |
+					    (w0 & 0xffffff00) |
+					    (w0 & 0x1e) << 3 |
+					    (v0 >> 12 & 0xf);
+				} else {
+					sc->sc_bs.nostat++;
+					bitmap = v0 >> 12 & 0xf;
+				}
+			} else if (v0 & 0x1c)
+				sc->sc_bs.supr++;
+			bnw_ba_txdone(sc, slot, (v0 & 2) != 0,
+			    (v1 & 0xffff) >> IEEE80211_SEQ_SEQ_SHIFT, bitmap);
+			done = 1;
+			continue;
+		}
 		if (((v0 >> 16) & 0xf000) == BNW_MC_COOKIE) {
 			if (slot < BNW_NSLOTS && sc->sc_mcbusy[slot]) {
 				sc->sc_mcbusy[slot] = false;
@@ -868,7 +948,8 @@ bnw_txeof(struct bnw_softc *sc)
 			continue;
 		}
 		if (((v0 >> 16) & 0xf000) != BNW_TX_COOKIE ||
-		    slot >= BNW_NSLOTS || !sc->sc_txbusy[slot])
+		    slot >= BNW_NSLOTS || !sc->sc_txbusy[slot] ||
+		    sc->sc_txagg[slot] != 0)
 			continue;
 		sc->sc_txbusy[slot] = false;
 		if (sc->sc_txni[slot] != NULL) {
@@ -928,6 +1009,7 @@ bnw_softintr(void *arg)
 		/* a PS-Poll puts the frame it releases on the send queue */
 		if (!IFQ_IS_EMPTY(&sc->sc_if.if_snd))
 			bnw_start(&sc->sc_if);
+		bnw_ba_run(sc);		/* a station may have woken up */
 		if (sc->sc_beacon_dirty)
 			bnw_beacon_upload(sc);
 		bnw_reg_write4(sc, D11_IRQ_MASK, BNW_IRQ_MASK);
@@ -1202,6 +1284,20 @@ bnw_ht_choose(struct bnw_node *bn)
 	bn->bn_mcs = best;
 }
 
+static void
+bnw_tx_desc(uint8_t *kva, bus_addr_t pa, int slot, int len)
+{
+	uint32_t *d = (uint32_t *)kva + slot * 4, ctl0;
+
+	ctl0 = DMA64_CTL0_FRAMESTART | DMA64_CTL0_FRAMEEND | DMA64_CTL0_IRQ;
+	if (slot == BNW_NSLOTS - 1)
+		ctl0 |= DMA64_CTL0_TABLEEND;
+	d[0] = htole32(ctl0);
+	d[1] = htole32(BNW_TXH_LEN + len);
+	d[2] = htole32(pa + BNW_RINGSIZE + slot * BNW_BUFSIZE);
+	d[3] = htole32(DMA64_ADDRHI_CMT);
+}
+
 /* Queue one frame; takes the mbuf and the node reference. */
 static void
 bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
@@ -1210,7 +1306,6 @@ bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
 	struct ieee80211com *ic = &sc->sc_ic;
 	struct ifnet *ifp = &sc->sc_if;
 	struct ieee80211_frame *wh;
-	uint32_t *d, ctl0;
 	uint8_t *h;
 	uint32_t macctl;
 	uint8_t *kva = sc->sc_txkva;
@@ -1350,15 +1445,7 @@ bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
 	memcpy(h + 38, wh->i_addr1, 6);
 	le16enc(h + 76, (afterdtim ? BNW_MC_COOKIE : BNW_TX_COOKIE) | slot);
 
-	d = (uint32_t *)kva + slot * 4;
-	ctl0 = DMA64_CTL0_FRAMESTART | DMA64_CTL0_FRAMEEND | DMA64_CTL0_IRQ;
-	if (slot == BNW_NSLOTS - 1)
-		ctl0 |= DMA64_CTL0_TABLEEND;
-	d[0] = htole32(ctl0);
-	d[1] = htole32(BNW_TXH_LEN + len);
-	d[2] = htole32(pa + BNW_RINGSIZE +
-	    slot * BNW_BUFSIZE);
-	d[3] = htole32(DMA64_ADDRHI_CMT);
+	bnw_tx_desc(kva, pa, slot, len);
 
 	if (afterdtim) {
 		if (ni != NULL)
@@ -1375,6 +1462,7 @@ bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
 	}
 	sc->sc_txbusy[slot] = true;
 	sc->sc_txnoack[slot] = mcast;
+	sc->sc_txagg[slot] = 0;
 	sc->sc_txni[slot] = ni;
 	if (++sc->sc_txused > sc->sc_txmax)
 		sc->sc_txmax = sc->sc_txused;
@@ -1385,6 +1473,556 @@ bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
 	ifp->if_timer = 1;
 }
 
+/*
+ * A-MPDU transmission (hw.bnw0.ampdutx: most frames in one, 0 = off).
+ *
+ * One Block Ack agreement for each station, for best effort (TID 0), which
+ * is nearly all traffic.  Frames wait in ba_txq as they came; within the
+ * window they get their sequence number and CCMP header, and stay in ba_m
+ * until the station has acknowledged them.  An A-MPDU is a run of transmit
+ * slots, marked first, middle and last as in brcmsmac.  The chip sends it
+ * once and reports, for the first slot, the bitmap of the Block Ack; what
+ * is missing goes into the next A-MPDU.  Two of them may be in the ring.
+ */
+#define	BA_MASK(n)	((n) & 0xfff)
+#define	BA_IDX(seq)	((seq) & (BNW_BA_TXWIN - 1))
+
+/*
+ * Empty delimiters after a frame of len octets with the FCS, so that the
+ * next one does not start sooner than the station (or 8 us, as brcmsmac)
+ * allows.  Density in units of the A-MPDU parameters: 1 is 1/4 us.
+ */
+static int
+bnw_ba_ndelim(int len, int mcs, int density)
+{
+	const int min = howmany((1 << (MAX(density, 6) - 1)) *
+	    bnw_mcs[mcs].ndbps, 128);
+
+	len = roundup(len, 4) + 4;
+	return len < min ? howmany(min - len, 4) : 0;
+}
+
+/* longest A-MPDU: what the station takes, and 4 ms on the air */
+static int
+bnw_ba_maxlen(int mcs, int param)
+{
+	return MIN((8192 << (param & IEEE80211_AMPDU_PARAM_MAXLEN)) - 1,
+	    bnw_mcs[mcs].ndbps * 125);
+}
+
+/* SIFS and a Block Ack at the control rate, in microseconds */
+static int
+bnw_ba_dur(int ref)
+{
+	return 10 + (ref >= 48 ? 32 : ref >= 24 ? 44 : 68) + 6;
+}
+
+static bool
+bnw_ba_allowed(struct bnw_softc *sc, struct ieee80211_node *ni)
+{
+	const struct ieee80211_key *k = &ni->ni_ucastkey;
+
+	if (sc->sc_ampdutx == 0 || sc->sc_httest != 0 ||
+	    (ni->ni_flags & (IEEE80211_NODE_HT | IEEE80211_NODE_QOS)) !=
+	    (IEEE80211_NODE_HT | IEEE80211_NODE_QOS) || ni->ni_associd == 0 ||
+	    sc->sc_ic.ic_opmode != IEEE80211_M_HOSTAP)
+		return false;
+	if ((sc->sc_ic.ic_flags & IEEE80211_F_PRIVACY) == 0)
+		return true;
+	return !(k->wk_flags & IEEE80211_KEY_SWCRYPT) &&
+	    k->wk_cipher->ic_cipher == IEEE80211_CIPHER_AES_CCM &&
+	    k->wk_keyix < BNW_NKEYS && sc->sc_hwkey[k->wk_keyix].hk_algo != 0;
+}
+
+/* the frame with this number needs nothing more */
+static void
+bnw_ba_done(struct bnw_txba *ba, int seq)
+{
+	const int i = BA_IDX(seq);
+
+	if (ba->ba_m[i] != NULL)
+		m_freem(ba->ba_m[i]);
+	ba->ba_m[i] = NULL;
+	ba->ba_st[i] = BNW_BA_DONE;
+	while (ba->ba_start != ba->ba_next &&
+	    ba->ba_st[BA_IDX(ba->ba_start)] == BNW_BA_DONE) {
+		ba->ba_st[BA_IDX(ba->ba_start)] = BNW_BA_FREE;
+		ba->ba_start = BA_MASK(ba->ba_start + 1);
+	}
+}
+
+/*
+ * Forget the agreement.  With requeue the station is still there: frames
+ * that have no sequence number yet go back to the send queue.
+ */
+static void
+bnw_ba_reset(struct bnw_softc *sc, struct bnw_node *bn, bool requeue)
+{
+	struct bnw_txba *ba = &bn->bn_ba;
+	struct mbuf *m;
+	int i;
+
+	if (ba->ba_state == BNW_BA_ON) {
+		TAILQ_REMOVE(&sc->sc_balist, bn, bn_balist);
+		for (i = 0; i < BNW_BA_TXWIN; i++) {
+			if (ba->ba_m[i] != NULL)
+				m_freem(ba->ba_m[i]);
+			ba->ba_m[i] = NULL;
+			ba->ba_st[i] = BNW_BA_FREE;
+		}
+		for (;;) {
+			IF_DEQUEUE(&ba->ba_txq, m);
+			if (m == NULL)
+				break;
+			if (requeue)
+				IF_ENQUEUE(&sc->sc_if.if_snd, m);
+			else
+				m_freem(m);
+		}
+	}
+	ba->ba_state = BNW_BA_OFF;
+	ba->ba_gen++;		/* statuses still to come are not for us */
+	ba->ba_inflight = 0;
+	ba->ba_bar = ba->ba_tim = ba->ba_want = false;
+	ba->ba_wait = 2;
+}
+
+/* Once a second: ask for an agreement, or end one that is not wanted. */
+static void
+bnw_ba_tick(struct bnw_softc *sc, struct bnw_node *bn)
+{
+	struct bnw_txba *ba = &bn->bn_ba;
+	struct ieee80211_node *ni = &bn->bn_ni;
+
+	if (ba->ba_state == BNW_BA_ON) {
+		if (!bnw_ba_allowed(sc, ni)) {
+			bnw_ba_reset(sc, bn, true);
+			ieee80211_send_delba(&sc->sc_ic, ni, 0,
+			    IEEE80211_DELBA_REASON_END);
+		}
+		return;
+	}
+	if (ba->ba_wait > 0 && --ba->ba_wait > 0)
+		return;
+	ba->ba_state = BNW_BA_OFF;	/* no answer */
+	if (!ba->ba_want || ba->ba_tries >= 4 || !bnw_ba_allowed(sc, ni) ||
+	    (ni->ni_flags & IEEE80211_NODE_PWR_MGT))
+		return;
+	ba->ba_want = false;
+	ba->ba_tries++;
+	ba->ba_wait = 2;
+	ba->ba_state = BNW_BA_ASKED;
+	sc->sc_bs.asked++;
+	/*
+	 * Until the answer, frames go out one by one from this number on;
+	 * the station passes them up in order either way.
+	 */
+	ieee80211_send_addba_req(&sc->sc_ic, ni, ++ba->ba_dialog, 0,
+	    BNW_BA_TXWIN, BA_MASK(ni->ni_txseqs[0]));
+}
+
+static void
+bnw_ba_resp(struct ieee80211_node *ni, int tid, int dialog, int status,
+    int win)
+{
+	struct bnw_softc *sc = ni->ni_ic->ic_ifp->if_softc;
+	struct bnw_node *bn = (struct bnw_node *)ni;
+	struct bnw_txba *ba = &bn->bn_ba;
+	int s = splnet();
+
+	if (tid == 0 && ba->ba_state == BNW_BA_ASKED &&
+	    dialog == ba->ba_dialog) {
+		if (status != 0) {
+			sc->sc_bs.refused++;
+			ba->ba_state = BNW_BA_OFF;
+		} else {
+			sc->sc_bs.agreed++;
+			ba->ba_state = BNW_BA_ON;
+			ba->ba_tries = 0;
+			ba->ba_win = win > 0 ? MIN(win, BNW_BA_TXWIN) :
+			    BNW_BA_TXWIN;
+			ba->ba_start = ba->ba_next = BA_MASK(ni->ni_txseqs[0]);
+			ba->ba_txq.ifq_maxlen = BNW_BA_TXQLEN;
+			TAILQ_INSERT_TAIL(&sc->sc_balist, bn, bn_balist);
+		}
+	}
+	splx(s);
+}
+
+/* net80211: the station ended it (TID), or is leaving or new (-1) */
+static void
+bnw_ba_stop(struct ieee80211_node *ni, int tid)
+{
+	struct bnw_softc *sc = ni->ni_ic->ic_ifp->if_softc;
+	int s;
+
+	if (tid > 0)
+		return;
+	s = splnet();
+	bnw_ba_reset(sc, (struct bnw_node *)ni, tid == 0);
+	splx(s);
+}
+
+/* frames in the window have the packet numbers of the old key */
+static void
+bnw_ba_newkey(struct ieee80211_node *ni)
+{
+	struct bnw_softc *sc = ni->ni_ic->ic_ifp->if_softc;
+	struct bnw_node *bn = (struct bnw_node *)ni;
+	int s = splnet();
+
+	if (bn->bn_ba.ba_state == BNW_BA_ON) {
+		bnw_ba_reset(sc, bn, true);
+		ieee80211_send_delba(&sc->sc_ic, ni, 0,
+		    IEEE80211_DELBA_REASON_END);
+	}
+	splx(s);
+}
+
+/* The next sequence number went to a frame that is not in the window. */
+static void
+bnw_ba_skip(struct bnw_txba *ba)
+{
+	const int seq = ba->ba_next;
+
+	ba->ba_next = BA_MASK(seq + 1);
+	bnw_ba_done(ba, seq);
+}
+
+static int
+bnw_ba_used(const struct bnw_txba *ba)
+{
+	return BA_MASK(ba->ba_next - ba->ba_start);
+}
+
+/* Give waiting frames their place in the window. */
+static void
+bnw_ba_fill(struct bnw_softc *sc, struct bnw_node *bn)
+{
+	struct bnw_txba *ba = &bn->bn_ba;
+	struct ieee80211_node *ni = &bn->bn_ni;
+	struct ieee80211com *ic = &sc->sc_ic;
+	struct ifnet *ifp = &sc->sc_if;
+	struct ieee80211_frame *wh;
+	struct mbuf *m;
+	int i;
+
+	while (bnw_ba_used(ba) < ba->ba_win) {
+		IF_DEQUEUE(&ba->ba_txq, m);
+		if (m == NULL)
+			break;
+		bpf_mtap(ifp, m, BPF_D_OUT);
+		m = ieee80211_encap(ic, m, ni);
+		if (m != NULL) {
+			bpf_mtap3(ic->ic_rawbpf, m, BPF_D_OUT);
+			wh = mtod(m, struct ieee80211_frame *);
+			if ((wh->i_fc[1] & IEEE80211_FC1_WEP) &&
+			    ieee80211_crypto_encap(ic, ni, m) == NULL) {
+				m_freem(m);
+				m = NULL;
+			}
+		}
+		if (m != NULL && m->m_pkthdr.len > BNW_BUFSIZE - BNW_TXH_LEN -
+		    IEEE80211_CRC_LEN) {
+			m_freem(m);
+			m = NULL;
+		}
+		if (m == NULL) {
+			if_statinc(ifp, if_oerrors);
+			if (BA_MASK(ni->ni_txseqs[0]) != ba->ba_next) {
+				bnw_ba_skip(ba);
+				ba->ba_bar = true;
+			}
+			continue;
+		}
+		i = BA_IDX(ba->ba_next);
+		ba->ba_m[i] = m;
+		ba->ba_st[i] = BNW_BA_WAIT;
+		ba->ba_try[i] = 0;
+		ba->ba_next = BA_MASK(ba->ba_next + 1);
+	}
+}
+
+/* Tell the station not to wait for frames that we gave up. */
+static void
+bnw_ba_send_bar(struct bnw_softc *sc, struct bnw_node *bn)
+{
+	struct bnw_txba *ba = &bn->bn_ba;
+	struct ieee80211_frame_bar *bar;
+	struct mbuf *m;
+
+	if (sc->sc_txused >= BNW_NSLOTS - 1 || sc->sc_txbusy[sc->sc_txidx])
+		return;
+	MGETHDR(m, M_DONTWAIT, MT_DATA);
+	if (m == NULL)
+		return;
+	bar = mtod(m, struct ieee80211_frame_bar *);
+	bar->i_fc[0] = IEEE80211_FC0_VERSION_0 | IEEE80211_FC0_TYPE_CTL |
+	    IEEE80211_FC0_SUBTYPE_BAR;
+	bar->i_fc[1] = IEEE80211_FC1_DIR_NODS;
+	le16enc(bar->i_dur, 10 + 192 + 32 * 8);	/* Block Ack at 1 Mb/s */
+	IEEE80211_ADDR_COPY(bar->i_ra, bn->bn_ni.ni_macaddr);
+	IEEE80211_ADDR_COPY(bar->i_ta, sc->sc_ic.ic_myaddr);
+	le16enc(bar->i_ctl, 0x0004);		/* compressed bitmap, TID 0 */
+	le16enc(bar->i_seq, ba->ba_start << IEEE80211_SEQ_SEQ_SHIFT);
+	m->m_pkthdr.len = m->m_len = sizeof(*bar);
+	ba->ba_bar = false;
+	sc->sc_bs.bar++;
+	ieee80211_ref_node(&bn->bn_ni);
+	bnw_tx(sc, m, &bn->bn_ni, NULL);
+}
+
+/* Copy one frame of an A-MPDU to a transmit slot. */
+static void
+bnw_ba_slot(struct bnw_softc *sc, struct bnw_node *bn, int slot, int seq,
+    int mcs, int mark, int ndelim, int total)
+{
+	struct bnw_txba *ba = &bn->bn_ba;
+	struct ieee80211com *ic = &sc->sc_ic;
+	const struct ieee80211_key *k = &bn->bn_ni.ni_ucastkey;
+	struct mbuf *m = ba->ba_m[BA_IDX(seq)];
+	const int len = m->m_pkthdr.len;
+	uint8_t *h = BNW_BUF(sc->sc_txkva, slot);
+	struct ieee80211_frame *wh =
+	    (struct ieee80211_frame *)(h + BNW_TXH_LEN);
+	const bool first = total != 0;
+	int plen = len + IEEE80211_CRC_LEN, hl;
+	uint32_t macctl;
+
+	m_copydata(m, 0, len, wh);
+	if (ba->ba_try[BA_IDX(seq)] != 0)
+		wh->i_fc[1] |= IEEE80211_FC1_RETRY;
+	le16enc(wh->i_dur, bnw_ba_dur(bnw_mcs[mcs].ref));
+
+	memset(h, 0, BNW_TXH_LEN);
+	macctl = 0x1 /* wants an answer */ | mark |
+	    (first ? 0x8 /* start of MSDU */ : 0);
+	if (wh->i_fc[1] & IEEE80211_FC1_WEP) {
+		hl = ieee80211_hdrspace(ic, wh);
+		macctl |= (uint32_t)k->wk_keyix << 20 | BNW_ALGO_AES << 16;
+		memcpy(h + 22, (uint8_t *)wh + hl, 8);
+		plen += IEEE80211_WEP_MICLEN;
+	}
+	le32enc(h + 0, macctl);
+	h[4] = wh->i_fc[0];
+	h[5] = wh->i_fc[1];
+	le16enc(h + 8, 2 | bnw_txant_phyctl(sc));
+	le16enc(h + 10, bnw_mcs[mcs].ctl1 | bnw_txant_ctl1(sc));
+	le16enc(h + 12, bnw_mcs[mcs].ctl1 | bnw_txant_ctl1(sc));
+	h[18] = mcs;
+	h[20] = 0x02;
+	h[21] = sc->sc_curchan;
+	memcpy(h + 38, wh->i_addr1, 6);
+	h[51] = ndelim;
+	/*
+	 * The microcode takes the length of this frame, for its delimiter
+	 * and its encryption, from the fallback PLCP header; the main one
+	 * of the first frame is for the whole A-MPDU.
+	 */
+	bnw_plcp_ht(h + 54, plen, mcs);
+	bnw_plcp_ht(h + 112, first ? total : plen, mcs);
+	if (first)
+		h[115] |= 0x08;		/* aggregation */
+	le16enc(h + 60, bnw_ba_dur(bnw_mcs[mcs].ref));
+	le16enc(h + 62, bnw_lsig_len(first ? total : plen, mcs));
+	le16enc(h + 64, bnw_lsig_len(first ? total : plen, mcs));
+	le16enc(h + 76, BNW_TX_COOKIE | slot);
+
+	bnw_tx_desc(sc->sc_txkva, sc->sc_txseg.ds_addr, slot, len);
+
+	sc->sc_txbusy[slot] = true;
+	sc->sc_txnoack[slot] = false;
+	sc->sc_txrc[slot] = false;
+	sc->sc_txmcs[slot] = mcs;
+	sc->sc_txni[slot] = ieee80211_ref_node(&bn->bn_ni);
+	sc->sc_txagg[slot] = mark == BNW_TXH_AMPDU_LAST ? BNW_AGG_LAST :
+	    BNW_AGG_MORE;
+	sc->sc_txseq[slot] = seq;
+	sc->sc_txgen[slot] = ba->ba_gen;
+	ba->ba_st[BA_IDX(seq)] = BNW_BA_SENT;
+}
+
+/* Build one A-MPDU; false if there is nothing to send now. */
+static bool
+bnw_ba_send(struct bnw_softc *sc, struct bnw_node *bn)
+{
+	struct bnw_txba *ba = &bn->bn_ba;
+	struct ieee80211_node *ni = &bn->bn_ni;
+	uint16_t seqs[BNW_BA_TXMAX];
+	uint8_t nd[BNW_BA_TXMAX];
+	const int density = (ni->ni_ampdu_param &
+	    IEEE80211_AMPDU_PARAM_SPACING) >> 2;
+	int i, l, n, seq, mcs, max, total, pad, maxlen, waiting = 0;
+	bool wep;
+
+	if (ba->ba_inflight >= 2)
+		return false;
+	bnw_ba_fill(sc, bn);
+	if (ba->ba_bar)
+		bnw_ba_send_bar(sc, bn);
+	for (seq = ba->ba_start; seq != ba->ba_next; seq = BA_MASK(seq + 1))
+		if (ba->ba_st[BA_IDX(seq)] == BNW_BA_WAIT)
+			waiting++;
+	/* keep some slots for other frames */
+	max = MIN(MIN(sc->sc_ampdutx, BNW_BA_TXMAX),
+	    BNW_NSLOTS - 5 - sc->sc_txused);
+	for (i = 0; i < max; i++)
+		if (sc->sc_txbusy[(sc->sc_txidx + i) % BNW_NSLOTS])
+			max = i;
+	if (waiting == 0 || max <= 0)
+		return false;
+	/* while one is on its way, wait until the next is worth it */
+	if (ba->ba_inflight > 0 && waiting < (sc->sc_ampdutx + 1) / 2)
+		return false;
+
+	mcs = sc->sc_htmcs >= 0 ? MIN(sc->sc_htmcs, bn->bn_maxmcs) :
+	    bnw_ht_next(bn);
+	maxlen = bnw_ba_maxlen(mcs, ni->ni_ampdu_param);
+	total = pad = n = 0;
+	for (seq = ba->ba_start; seq != ba->ba_next && n < max;
+	    seq = BA_MASK(seq + 1)) {
+		i = BA_IDX(seq);
+		if (ba->ba_st[i] != BNW_BA_WAIT)
+			continue;
+		wep = (mtod(ba->ba_m[i], struct ieee80211_frame *)->i_fc[1] &
+		    IEEE80211_FC1_WEP) != 0;
+		l = ba->ba_m[i]->m_pkthdr.len + IEEE80211_CRC_LEN +
+		    (wep ? IEEE80211_WEP_MICLEN : 0);
+		if (n > 0 && total + pad + 4 + l > maxlen)
+			break;
+		/* no padding or empty delimiters after the last one */
+		total += pad + 4 + l;
+		nd[n] = bnw_ba_ndelim(l, mcs, density);
+		pad = roundup(l, 4) - l + nd[n] * 4;
+		seqs[n++] = seq;
+	}
+	for (i = 0; i < n; i++) {
+		bnw_ba_slot(sc, bn, sc->sc_txidx, seqs[i], mcs,
+		    i == n - 1 ? BNW_TXH_AMPDU_LAST :
+		    i == 0 ? BNW_TXH_AMPDU_FIRST : BNW_TXH_AMPDU_MIDDLE,
+		    i == n - 1 ? 0 : nd[i], i == 0 ? total : 0);
+		sc->sc_txidx = (sc->sc_txidx + 1) % BNW_NSLOTS;
+	}
+	/* the chip must not start before all of it is there */
+	bnw_reg_write4(sc, D11_DMA_TX + DMA64_TXINDEX, sc->sc_txidx * 16);
+	sc->sc_txused += n;
+	if (sc->sc_txused > sc->sc_txmax)
+		sc->sc_txmax = sc->sc_txused;
+	sc->sc_ntx += n;
+	sc->sc_nmcstx[mcs] += n;
+	sc->sc_bs.ampdus++;
+	sc->sc_bs.frames += n;
+	ba->ba_inflight++;
+	sc->sc_tx_timer = 5;
+	sc->sc_if.if_timer = 1;
+	return true;
+}
+
+/*
+ * The station sleeps: new frames go to net80211's queue for it; those in
+ * the window stay, but it has to know that there is something.
+ */
+static void
+bnw_ba_sleep(struct bnw_softc *sc, struct bnw_node *bn)
+{
+	struct bnw_txba *ba = &bn->bn_ba;
+	struct ieee80211com *ic = &sc->sc_ic;
+	struct mbuf *m;
+
+	for (;;) {
+		IF_DEQUEUE(&ba->ba_txq, m);
+		if (m == NULL)
+			break;
+		ieee80211_pwrsave(ic, &bn->bn_ni, m);
+	}
+	if (!ba->ba_tim && ba->ba_start != ba->ba_next) {
+		ba->ba_tim = true;
+		(*ic->ic_set_tim)(&bn->bn_ni, 1);
+	}
+}
+
+static void
+bnw_ba_run(struct bnw_softc *sc)
+{
+	struct bnw_node *bn;
+
+	TAILQ_FOREACH(bn, &sc->sc_balist, bn_balist) {
+		if (bn->bn_ni.ni_flags & IEEE80211_NODE_PWR_MGT) {
+			bnw_ba_sleep(sc, bn);
+			continue;
+		}
+		bn->bn_ba.ba_tim = false;
+		while (bnw_ba_send(sc, bn))
+			continue;
+	}
+	/* another station first the next time */
+	if ((bn = TAILQ_FIRST(&sc->sc_balist)) != NULL) {
+		TAILQ_REMOVE(&sc->sc_balist, bn, bn_balist);
+		TAILQ_INSERT_TAIL(&sc->sc_balist, bn, bn_balist);
+	}
+}
+
+/*
+ * The chip is done with the A-MPDU that starts at this slot.  Without a
+ * Block Ack (acked false) none of its frames arrived, as far as we know.
+ */
+static void
+bnw_ba_txdone(struct bnw_softc *sc, int slot, bool acked, int ssn,
+    uint64_t bitmap)
+{
+	struct bnw_node *bn = (struct bnw_node *)sc->sc_txni[slot];
+	struct bnw_txba *ba = &bn->bn_ba;
+	const bool ours = ba->ba_state == BNW_BA_ON &&
+	    ba->ba_gen == sc->sc_txgen[slot];
+	const int mcs = sc->sc_txmcs[slot];
+	struct ifnet *ifp = &sc->sc_if;
+	int n = 0, ok = 0, seq, i;
+	bool last, got;
+
+	do {
+		last = sc->sc_txagg[slot] == BNW_AGG_LAST;
+		seq = sc->sc_txseq[slot];
+		i = BA_IDX(seq);
+		got = acked && BA_MASK(seq - ssn) < 64 &&
+		    (bitmap >> BA_MASK(seq - ssn) & 1) != 0;
+		n++;
+		if (got)
+			ok++;
+		if (ours && ba->ba_st[i] == BNW_BA_SENT) {
+			if (got) {
+				if_statinc(ifp, if_opackets);
+				bnw_ba_done(ba, seq);
+			} else if (++ba->ba_try[i] >= BNW_BA_TXTRIES) {
+				if_statinc(ifp, if_oerrors);
+				sc->sc_bs.lost++;
+				ba->ba_bar = true;
+				bnw_ba_done(ba, seq);
+			} else {
+				sc->sc_bs.again++;
+				ba->ba_st[i] = BNW_BA_WAIT;
+			}
+		}
+		sc->sc_txbusy[slot] = false;
+		sc->sc_txagg[slot] = 0;
+		sc->sc_txused--;
+		if (!last)
+			ieee80211_free_node(sc->sc_txni[slot]);
+		sc->sc_txni[slot] = NULL;
+		slot = (slot + 1) % BNW_NSLOTS;
+	} while (!last);
+
+	if (!acked)
+		sc->sc_bs.noba++;
+	sc->sc_ntxack += ok;
+	sc->sc_nmcsok[mcs] += ok;
+	bn->bn_htcnt[mcs] += n;
+	bn->bn_htok[mcs] += ok;
+	if (ours)
+		ba->ba_inflight--;
+	ieee80211_free_node(&bn->bn_ni);
+}
+/* end of A-MPDU transmission */
+
 static void
 bnw_start(struct ifnet *ifp)
 {
@@ -1394,6 +2032,7 @@ bnw_start(struct ifnet *ifp)
 	struct ieee80211_frame *wh;
 	struct ether_header *eh;
 	struct ieee80211_key *k;
+	struct bnw_txba *ba;
 	struct mbuf *m;
 	int hl;
 
@@ -1442,8 +2081,36 @@ bnw_start(struct ifnet *ifp)
 				if_statinc(ifp, if_oerrors);
 				continue;
 			}
+			ba = NULL;
+			if (ni != ic->ic_bss &&
+			    M_WME_GETAC(m) == WME_AC_BE &&
+			    (ni->ni_flags & IEEE80211_NODE_QOS) &&
+			    mtod(m, struct ether_header *)->ether_type !=
+			    htons(ETHERTYPE_PAE))
+				ba = &((struct bnw_node *)ni)->bn_ba;
+			if (ba != NULL && ba->ba_state == BNW_BA_ON) {
+				if ((ni->ni_flags & IEEE80211_NODE_PWR_MGT) ==
+				    0 || bnw_ba_used(ba) >= ba->ba_win) {
+					if (IF_QFULL(&ba->ba_txq)) {
+						sc->sc_bs.qdrop++;
+						if_statinc(ifp, if_oerrors);
+						m_freem(m);
+					} else
+						IF_ENQUEUE(&ba->ba_txq, m);
+					ieee80211_free_node(ni);
+					continue;
+				}
+				/*
+				 * The answer to a PS-Poll: send it alone, and
+				 * only leave its number out of the window.
+				 */
+			} else if (ba != NULL)
+				ba->ba_want = true;
 			bpf_mtap(ifp, m, BPF_D_OUT);
 			m = ieee80211_encap(ic, m, ni);
+			if (ba != NULL && ba->ba_state == BNW_BA_ON &&
+			    BA_MASK(ni->ni_txseqs[0]) != ba->ba_next)
+				bnw_ba_skip(ba);
 			if (m == NULL) {
 				ieee80211_free_node(ni);
 				if_statinc(ifp, if_oerrors);
@@ -1476,18 +2143,23 @@ bnw_start(struct ifnet *ifp)
 		}
 		bnw_tx(sc, m, ni, k);
 	}
+	bnw_ba_run(sc);
 }
 
 static void
 bnw_txflush(struct bnw_softc *sc)
 {
+	struct bnw_node *bn;
 	int i;
 
+	while ((bn = TAILQ_FIRST(&sc->sc_balist)) != NULL)
+		bnw_ba_reset(sc, bn, false);
 	for (i = 0; i < BNW_NSLOTS; i++) {
 		if (sc->sc_txni[i] != NULL)
 			ieee80211_free_node(sc->sc_txni[i]);
 		sc->sc_txni[i] = NULL;
 		sc->sc_txbusy[i] = false;
+		sc->sc_txagg[i] = 0;
 		sc->sc_mcbusy[i] = false;
 	}
 	sc->sc_txused = sc->sc_mcused = 0;
@@ -1508,6 +2180,10 @@ bnw_watchdog(struct ifnet *ifp)
 		    bnw_reg_read4(sc, D11_DMA_TX + DMA64_TXSTATUS),
 		    bnw_reg_read4(sc, D11_IRQ_REASON));
 		if_statinc(ifp, if_oerrors);
+		if (!TAILQ_EMPTY(&sc->sc_balist)) {
+			aprint_error_dev(sc->sc_dev, "A-MPDUs off\n");
+			sc->sc_ampdutx = 0;
+		}
 		bnw_txflush(sc);
 		ifp->if_flags &= ~IFF_OACTIVE;
 	}
@@ -1702,6 +2378,7 @@ bnw_amrr_node(void *arg, struct ieee80211_node *ni)
 	    bn->bn_amn.amn_success_threshold == 0)
 		return;
 	if (ni->ni_flags & IEEE80211_NODE_HT) {
+		bnw_ba_tick(sc, bn);
 		old = bn->bn_mcs;
 		bnw_ht_choose(bn);
 		if (bn->bn_mcs != old && (sc->sc_if.if_flags & IFF_DEBUG))
@@ -1732,6 +2409,7 @@ bnw_newassoc(struct ieee80211_node *ni, int isnew)
 		for (i = 0; i < BNW_NMCS - 1 &&
 		    (ni->ni_rxmcs[0] & (2 << i)) != 0; i++)
 			continue;
+		bn->bn_ba.ba_tries = 0;
 		bn->bn_maxmcs = i;
 		bn->bn_mcs = MIN(3, i);
 		memset(bn->bn_htcnt, 0, sizeof(bn->bn_htcnt));
@@ -2103,6 +2781,42 @@ bnw_sysctl_bastats(SYSCTLFN_ARGS)
 	return sysctl_lookup(SYSCTLFN_CALL(&node));
 }
 
+/* hw.bnw0.ampdutx: most frames in an A-MPDU we send, 0 = none */
+static int
+bnw_sysctl_ampdutx(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	int error, val = sc->sc_ampdutx;
+
+	node.sysctl_data = &val;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	if (val < 0 || val > BNW_BA_TXMAX)
+		return EINVAL;
+	sc->sc_ampdutx = val;
+	return 0;
+}
+
+static int
+bnw_sysctl_batxstats(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	char buf[320];
+
+	snprintf(buf, sizeof(buf), "asked %u agreed %u refused %u ampdus %u "
+	    "frames %u again %u lost %u noba %u supr %u bar %u qdrop %u "
+	    "nostat %u", sc->sc_bs.asked, sc->sc_bs.agreed, sc->sc_bs.refused,
+	    sc->sc_bs.ampdus, sc->sc_bs.frames, sc->sc_bs.again,
+	    sc->sc_bs.lost, sc->sc_bs.noba, sc->sc_bs.supr, sc->sc_bs.bar,
+	    sc->sc_bs.qdrop, sc->sc_bs.nostat);
+	node.sysctl_data = buf;
+	node.sysctl_size = strlen(buf) + 1;
+	return sysctl_lookup(SYSCTLFN_CALL(&node));
+}
+
 /* counters by MCS: "sent/acknowledged at once" and "received" */
 static int
 bnw_sysctl_htstats(SYSCTLFN_ARGS)
@@ -2182,6 +2896,13 @@ bnw_sysctl_attach(struct bnw_softc *sc)
 	    CTLTYPE_INT, "ampdurx", SYSCTL_DESCR("accept A-MPDUs"),
 	    bnw_sysctl_ampdurx, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
 	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
+	    CTLTYPE_INT, "ampdutx",
+	    SYSCTL_DESCR("most frames in a sent A-MPDU, 0 = off"),
+	    bnw_sysctl_ampdutx, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
+	    CTLTYPE_STRING, "batxstats", SYSCTL_DESCR("sent A-MPDUs"),
+	    bnw_sysctl_batxstats, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
 	    CTLTYPE_INT, "txcal",
 	    SYSCTL_DESCR("transmit calibration: 1 = run now, 0 = none"),
 	    bnw_sysctl_txcal, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
@@ -2238,6 +2959,7 @@ bnw_net_attach(struct bnw_softc *sc)
 	pci_conf_write(sc->sc_pc, sc->sc_tag, PCI_COMMAND_STATUS_REG,
 	    (cmd & 0xffff) | PCI_COMMAND_MASTER_ENABLE);
 
+	TAILQ_INIT(&sc->sc_balist);
 	callout_init(&sc->sc_scan_ch, 0);
 	callout_setfunc(&sc->sc_scan_ch, bnw_next_scan, sc);
 	callout_init(&sc->sc_tick_ch, 0);
@@ -2340,6 +3062,9 @@ bnw_net_attach(struct bnw_softc *sc)
 	sc->sc_amrr.amrr_min_success_threshold = 1;
 	sc->sc_amrr.amrr_max_success_threshold = 10;
 	ic->ic_updateslot = bnw_updateslot;
+	ic->ic_ba_tx_resp = bnw_ba_resp;
+	ic->ic_ba_tx_stop = bnw_ba_stop;
+	ic->ic_ba_tx_newkey = bnw_ba_newkey;
 	sc->sc_set_tim = ic->ic_set_tim;
 	ic->ic_set_tim = bnw_set_tim;
 	ieee80211_media_init(ic, bnw_media_change, ieee80211_media_status);

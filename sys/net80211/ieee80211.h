@@ -391,6 +391,7 @@ struct ieee80211_action_delba {
 
 #define	IEEE80211_DELBA_INITIATOR	0x0800
 #define	IEEE80211_DELBA_TID_S		12
+#define	IEEE80211_DELBA_REASON_END	38
 
 struct ieee80211_action_addba_resp {
 	u_int8_t	ba_category;

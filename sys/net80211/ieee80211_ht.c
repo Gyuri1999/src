@@ -1,7 +1,7 @@
 /*	$NetBSD$	*/
 
 /*
- * 802.11n: reception of A-MPDUs.
+ * 802.11n: reception of A-MPDUs, and the action frames for both directions.
  *
  * A station that wants to send A-MPDUs asks for a Block Ack agreement for one
  * traffic class (TID).  The hardware acknowledges the frames of an A-MPDU one
@@ -238,6 +238,8 @@ ieee80211_ba_stop_all(struct ieee80211_node *ni)
 
 	for (tid = 0; tid < IEEE80211_BA_NTID; tid++)
 		ba_stop(ni, tid);
+	if (ni->ni_ic->ic_ba_tx_stop != NULL)
+		ni->ni_ic->ic_ba_tx_stop(ni, -1);
 }
 
 /*
@@ -259,6 +261,8 @@ ieee80211_ba_newkey(struct ieee80211_node *ni)
 		}
 		ba->ba_count = 0;
 	}
+	if (ni->ni_ic->ic_ba_tx_newkey != NULL)
+		ni->ni_ic->ic_ba_tx_newkey(ni);
 }
 
 static void
@@ -335,11 +339,29 @@ ieee80211_ba_recv_action(struct ieee80211com *ic, const struct mbuf *m,
 		ba_addba_req(ic, ni,
 		    (const struct ieee80211_action_addba_req *)frm);
 		return true;
+	case IEEE80211_ACTION_ADDBA_RESP: {
+		const struct ieee80211_action_addba_resp *resp =
+		    (const struct ieee80211_action_addba_resp *)frm;
+
+		if (len < (int)sizeof(*resp))
+			return false;
+		params = resp->ba_params[0] | resp->ba_params[1] << 8;
+		if (ic->ic_ba_tx_resp != NULL)
+			ic->ic_ba_tx_resp(ni, (params & IEEE80211_BA_PARAM_TID)
+			    >> IEEE80211_BA_PARAM_TID_S, resp->ba_dialog,
+			    (resp->ba_status[0] | resp->ba_status[1] << 8) != 0
+			    || !(params & IEEE80211_BA_PARAM_IMMEDIATE),
+			    params >> IEEE80211_BA_PARAM_SIZE_S);
+		return true;
+	}
 	case IEEE80211_ACTION_DELBA:
 		if (len < (int)sizeof(struct ieee80211_action_delba))
 			return false;
 		params = frm[2] | frm[3] << 8;
 		tid = params >> IEEE80211_DELBA_TID_S;
+		if ((params & IEEE80211_DELBA_INITIATOR) == 0 &&
+		    ic->ic_ba_tx_stop != NULL)
+			ic->ic_ba_tx_stop(ni, tid);
 		/* only the sender of the data ends this kind of agreement */
 		if ((params & IEEE80211_DELBA_INITIATOR) == 0 ||
 		    tid >= IEEE80211_BA_NTID ||
