@@ -314,6 +314,8 @@ wifi_client() {
 		uplink $WIFI_IF
 		echo "rc.router: Wi-Fi client, Internet from $WIFI_IF"
 	fi
+	# wpa_supplicant does not bring it up, and does not scan before
+	ifconfig $WIFI_IF up
 	[ "$WIFI_MODE" != repeater ] || wifi_ap $WIFI_AP2
 }
 
