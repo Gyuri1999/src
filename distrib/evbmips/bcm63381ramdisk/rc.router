@@ -254,7 +254,11 @@ vpn_up() {
 # of another network.  npf and dhcpcd get a copy of their configuration
 # with that interface in place of wan0.
 uplink() {
-	dhcpcd -x >/dev/null 2>&1
+	# one dhcpcd for each interface: without a name -x finds none of them,
+	# and the one of the WAN port would take the default route back
+	for i in $WAN_IF $WIFI_IF; do
+		[ -f /var/run/dhcpcd/$i.pid ] && dhcpcd -x $i >/dev/null 2>&1
+	done
 	sleep 1
 	echo $1 > /tmp/uplink
 	# see dhcpcd-hook: routes that keep the LAN reachable
