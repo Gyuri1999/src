@@ -212,6 +212,9 @@ struct bnw_softc {
 	u_int			sc_nmcsrx[BNW_NMCS * 2 + 1];
 	u_int			sc_namsdu;
 	int			sc_rxdbm;	/* last frame of a station */
+	int			sc_rxchain[2];	/* the same for each chain */
+	int			sc_txant;	/* BNW_TXANT_*, sysctl */
+	int			sc_txpower;	/* limit in dBm, 0 = none */
 	int			sc_regaddr;	/* sysctl, bring-up aid */
 	struct sysctllog	*sc_sysctllog;
 	struct ieee80211_amrr	sc_amrr;
@@ -827,8 +830,11 @@ bnw_rxeof(struct bnw_softc *sc)
 			m_freem(m);
 			goto next;
 		}
-		if (ni->ni_associd != 0)
+		if (ni->ni_associd != 0) {
 			sc->sc_rxdbm = rssi - 95;
+			sc->sc_rxchain[0] = (int8_t)b[6];
+			sc->sc_rxchain[1] = (int8_t)b[7];
+		}
 		ieee80211_input(ic, m, ni, rssi, le16dec(b + BNW_RXH_MACTIME));
 		ieee80211_free_node(ni);
 next:
@@ -1070,6 +1076,29 @@ bnw_phy_ctl1(int rate)
 	}
 }
 
+/*
+ * hw.bnw0.txant: chains that send data frames.  The same signal from both
+ * antennas cancels out at some places; cyclic delay diversity (CDD) delays
+ * one of them, as Broadcom's driver does with two chains.
+ */
+#define	BNW_TXANT_0		1
+#define	BNW_TXANT_1		2
+#define	BNW_TXANT_BOTH		3
+#define	BNW_TXANT_CDD		4
+
+static uint16_t
+bnw_txant_phyctl(const struct bnw_softc *sc)
+{
+	return MIN(sc->sc_txant, BNW_TXANT_BOTH) << 6;
+}
+
+/* transmission mode for PHY TX control word 1, not for CCK */
+static uint16_t
+bnw_txant_ctl1(const struct bnw_softc *sc)
+{
+	return sc->sc_txant == BNW_TXANT_CDD ? 0x0008 : 0;
+}
+
 /* hw.bnw0.httest: to find why stations do not use what we send at an MCS */
 #define	BNW_HTTEST_LEGACY	1	/* 24 Mb/s 11g to 802.11n stations */
 #define	BNW_HTTEST_SWCRYPT	2	/* and encrypt for them in software */
@@ -1284,8 +1313,9 @@ bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
 	h[4] = wh->i_fc[0];
 	h[5] = wh->i_fc[1];
 	if (mcs >= 0) {
-		le16enc(h + 8, 2 | 0x00c0);	/* 802.11n, mixed mode */
-		le16enc(h + 10, bnw_mcs[mcs].ctl1);
+		/* 802.11n, mixed mode */
+		le16enc(h + 8, 2 | bnw_txant_phyctl(sc));
+		le16enc(h + 10, bnw_mcs[mcs].ctl1 | bnw_txant_ctl1(sc));
 		le16enc(h + 62, bnw_lsig_len(plen, mcs));
 		bnw_plcp_ht(h + 112, plen, mcs);
 		h[18] = mcs;
@@ -1296,17 +1326,20 @@ bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
 		 * the fallback is CCK.  With 11g OFDM there it gets an eighth
 		 * of the length, and stations drop the frame.
 		 */
-		le16enc(h + 12, bnw_mcs[0].ctl1);
+		le16enc(h + 12, bnw_mcs[0].ctl1 | bnw_txant_ctl1(sc));
 		h[20] = 0x02;
 		bnw_plcp_ht(h + 54, plen, 0);
 		le16enc(h + 60, bnw_ack_dur(bnw_mcs[0].ref));
 		le16enc(h + 64, bnw_lsig_len(plen, 0));
 	} else {
-		le16enc(h + 8, (bnw_rate_is_ofdm(rate) ? 1 : 0) | 0x00c0);
-		le16enc(h + 10, bnw_phy_ctl1(rate));
+		le16enc(h + 8, (bnw_rate_is_ofdm(rate) ? 1 : 0) |
+		    bnw_txant_phyctl(sc));
+		le16enc(h + 10, bnw_phy_ctl1(rate) |
+		    (bnw_rate_is_ofdm(rate) ? bnw_txant_ctl1(sc) : 0));
 		bnw_plcp(h + 112, plen, rate);
 		h[18] = bnw_rate_is_ofdm(rate) ? (h[112] & 0xf) : h[112];
-		le16enc(h + 12, bnw_phy_ctl1(fb));
+		le16enc(h + 12, bnw_phy_ctl1(fb) |
+		    (bnw_rate_is_ofdm(fb) ? bnw_txant_ctl1(sc) : 0));
 		h[20] = bnw_rate_is_ofdm(fb) ? 0x01 : 0x00;
 		bnw_plcp(h + 54, plen, fb);
 		memcpy(h + 60, wh->i_dur, 2);
@@ -1906,7 +1939,11 @@ bnw_sysctl_regval(SYSCTLFN_ARGS)
 
 	if (!sc->sc_running)
 		return ENXIO;
-	if (space > 2 || (space == 0 && off >= 0x1000) ||
+	/* other core registers may not exist: bus error */
+	if (space == 0 && !(off >= 0x680 && off <= 0x69e) && off != 0x490 &&
+	    off != 0x3e0 && off != 0x3fc && off != 0x3fe)
+		return EINVAL;
+	if (space > 2 ||
 	    (space == 1 && off >= 0x2000) || (space == 2 && off >= 0x80))
 		return EINVAL;
 	s = splnet();
@@ -1930,6 +1967,45 @@ bnw_sysctl_regval(SYSCTLFN_ARGS)
 		bnw_shm_write2(sc, SHM_SHARED, off, val);
 	else
 		bnw_shm_write2(sc, SHM_SCRATCH, sc->sc_regaddr & 0x7f, val);
+	splx(s);
+	return 0;
+}
+
+static int
+bnw_sysctl_txant(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	int error, val = sc->sc_txant;
+
+	node.sysctl_data = &val;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	if (val < BNW_TXANT_0 || val > BNW_TXANT_CDD)
+		return EINVAL;
+	sc->sc_txant = val;
+	return 0;
+}
+
+static int
+bnw_sysctl_txpower(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	int error, s, val = sc->sc_txpower;
+
+	node.sysctl_data = &val;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	if (val != 0 && (val < 8 || val > 20))
+		return EINVAL;
+	if (!sc->sc_running)
+		return ENXIO;
+	s = splnet();
+	sc->sc_txpower = val;
+	bnw_phy_set_txpower(sc->sc_phy, val);
 	splx(s);
 	return 0;
 }
@@ -2048,6 +2124,7 @@ bnw_sysctl_attach(struct bnw_softc *sc)
 {
 	const struct sysctlnode *node;
 
+	sc->sc_txant = BNW_TXANT_CDD;
 	if (sysctl_createv(&sc->sc_sysctllog, 0, NULL, &node, 0,
 	    CTLTYPE_NODE, device_xname(sc->sc_dev),
 	    SYSCTL_DESCR("BCM43217 wireless"), NULL, 0, NULL, 0,
@@ -2076,6 +2153,21 @@ bnw_sysctl_attach(struct bnw_softc *sc)
 	    CTLTYPE_INT, "rxdbm",
 	    SYSCTL_DESCR("signal of the last frame from a station, dBm"),
 	    NULL, 0, &sc->sc_rxdbm, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
+	    CTLTYPE_INT, "rxdbm0", SYSCTL_DESCR("the same, chain 0"),
+	    NULL, 0, &sc->sc_rxchain[0], 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
+	    CTLTYPE_INT, "rxdbm1", SYSCTL_DESCR("the same, chain 1"),
+	    NULL, 0, &sc->sc_rxchain[1], 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
+	    CTLTYPE_INT, "txant",
+	    SYSCTL_DESCR("data frames from chain: 1 = 0, 2 = 1, 3 = both, "
+	    "4 = both with CDD"),
+	    bnw_sysctl_txant, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
+	    CTLTYPE_INT, "txpower",
+	    SYSCTL_DESCR("transmit power limit in dBm, 0 = regulations"),
+	    bnw_sysctl_txpower, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
 	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
 	    CTLTYPE_INT, "reg", SYSCTL_DESCR("what regval shows"),
 	    NULL, 0, &sc->sc_regaddr, 0, CTL_CREATE, CTL_EOL);

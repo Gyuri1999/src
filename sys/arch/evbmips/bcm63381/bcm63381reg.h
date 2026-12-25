@@ -115,6 +115,7 @@
 /* Data is the low half of this word: write = TX, read = RX. */
 #define	UART_FIFO		0x14
 #define	 UART_FIFO_DATA(v)	((v) & 0xff)
+#define	 UART_FIFO_ANYERR	0x0700	/* framing, parity, break */
 
 #define	BCM63381_UART_FIFO_SIZE	16
 #define	BCM63381_UART_BAUD	115200	/* left programmed by CFE/Linux */

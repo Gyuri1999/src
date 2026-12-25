@@ -536,7 +536,21 @@ bnw_phy_chip_init(struct bnw_phy *bp, const void *iv, size_t ivlen,
 	b43_mac_phy_clock_set(dev, true);
 	b43_write16(dev, B43_MMIO_POWERUP_DELAY, 0xE74);
 	b43_set_status(dev, B43_STAT_INITIALIZED);
+	/* as b43_op_config(): limits of the regulations and of each rate */
+	b43_phy_txpower_check(dev, B43_TXPWR_IGNORE_TIME |
+	    B43_TXPWR_IGNORE_TSSI);
 	return 0;
+}
+
+/* Upper limit for the transmit power in dBm; 0: only the regulations'. */
+void
+bnw_phy_set_txpower(struct bnw_phy *bp, int dbm)
+{
+	struct b43_wldev *dev = &bp->wldev;
+
+	dev->phy.desired_txpower = dbm;
+	b43_phy_txpower_check(dev, B43_TXPWR_IGNORE_TIME |
+	    B43_TXPWR_IGNORE_TSSI);
 }
 
 int
@@ -552,6 +566,9 @@ bnw_phy_set_channel(struct bnw_phy *bp, int chan)
 	b43_mac_suspend(dev);
 	err = b43_switch_channel(dev, chan);
 	b43_mac_enable(dev);
+	if (err == 0)
+		b43_phy_txpower_check(dev, B43_TXPWR_IGNORE_TIME |
+		    B43_TXPWR_IGNORE_TSSI);
 	return err;
 }
 

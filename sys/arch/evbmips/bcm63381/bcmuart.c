@@ -255,6 +255,12 @@ bcmuart_intr(void *arg)
 	put = sc->sc_rput;
 	while (UART_MCTL_RXFIFOFILL(mctl = RD(sc->sc_va, UART_MCTL)) > 0) {
 		d = RD(sc->sc_va, UART_FIFO);
+		/*
+		 * An unpowered adapter holds the line low: breaks without
+		 * end.  Echoing them would keep the CPU busy for good.
+		 */
+		if ((d & UART_FIFO_ANYERR) != 0)
+			continue;
 		if (((put + 1) & (BCMUART_RBUF_SIZE - 1)) == sc->sc_rget) {
 			sc->sc_rovfl++;
 			continue;
