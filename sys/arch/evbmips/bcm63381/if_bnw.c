@@ -3034,6 +3034,7 @@ bnw_net_attach(struct bnw_softc *sc)
 	 * for the stations that associate afterwards.
 	 */
 	sc->sc_ht = 1;
+	sc->sc_ampdutx = BNW_BA_TXMAX;
 	ic->ic_flags |= IEEE80211_F_WME;
 	ic->ic_flags_ext |= IEEE80211_FEXT_HT;
 	sc->sc_htmcs = -1;
