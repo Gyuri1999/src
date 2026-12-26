@@ -3305,6 +3305,24 @@ bnw_sysctl_rxgain(SYSCTLFN_ARGS)
 }
 
 static int
+bnw_sysctl_ucstat(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	char buf[320];
+	int s;
+
+	if (!sc->sc_running)
+		return ENXIO;
+	s = splnet();
+	bnw_phy_ucstat(sc->sc_phy, buf, sizeof(buf));
+	splx(s);
+	node.sysctl_data = buf;
+	node.sysctl_size = strlen(buf) + 1;
+	return sysctl_lookup(SYSCTLFN_CALL(&node));
+}
+
+static int
 bnw_sysctl_rxgainregs(SYSCTLFN_ARGS)
 {
 	struct sysctlnode node = *rnode;
@@ -3415,6 +3433,9 @@ bnw_sysctl_attach(struct bnw_softc *sc)
 	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
 	    CTLTYPE_STRING, "rxgainregs", SYSCTL_DESCR("receive gains in use"),
 	    bnw_sysctl_rxgainregs, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
+	    CTLTYPE_STRING, "ucstat", SYSCTL_DESCR("microcode counters"),
+	    bnw_sysctl_ucstat, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
 	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
 	    CTLTYPE_STRING, "rxset", SYSCTL_DESCR("change receive gains"),
 	    bnw_sysctl_rxset, 0, (void *)sc, 128, CTL_CREATE, CTL_EOL);

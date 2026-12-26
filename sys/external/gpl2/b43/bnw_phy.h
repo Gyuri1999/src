@@ -44,6 +44,7 @@ int	bnw_phy_txcal(struct bnw_phy *, bool);
 int		bnw_phy_rxgain(struct bnw_phy *, int);
 int		bnw_phy_rxset(struct bnw_phy *, int, u_int, u_int, bool);
 int		bnw_phy_rxshow(struct bnw_phy *, char *, size_t);
+void		bnw_phy_ucstat(struct bnw_phy *, char *, size_t);
 int		bnw_phy_rxtest(struct bnw_phy *, int, unsigned int, uint16_t *);
 int		bnw_phy_rx_start(struct bnw_phy *, int);
 void		bnw_phy_rx_stop(struct bnw_phy *);

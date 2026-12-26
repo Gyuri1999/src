@@ -903,6 +903,32 @@ bnw_phy_beacon_set(struct bnw_phy *bp, const uint8_t *d, size_t len)
 	return 0;
 }
 
+/* Counters of the microcode, 16 bits each: what the receiver makes of the air. */
+void
+bnw_phy_ucstat(struct bnw_phy *bp, char *buf, size_t len)
+{
+	static const struct {
+		uint8_t		i;
+		const char	*n;
+	} c[] = {
+		{ 23, "glitch" }, { 24, "strt" }, { 22, "badplcp" },
+		{ 21, "badfcs" }, { 20, "invhdr" }, { 18, "long" },
+		{ 19, "short" }, { 25, "data-me" }, { 26, "mgmt-me" },
+		{ 28, "rts-me" }, { 30, "ack-me" }, { 31, "data-other" },
+		{ 45, "ovfl" }, { 0, "tx" }, { 2, "txcts" }, { 3, "txack" },
+		{ 42, "rsptmout" }, { 15, "phyerr" },
+	};
+	struct b43_wldev *dev = &bp->wldev;
+	size_t n = 0;
+	unsigned int i;
+
+	buf[0] = '\0';
+	for (i = 0; i < ARRAY_SIZE(c) && n < len; i++)
+		n += snprintf(buf + n, len - n, "%s%s %u", i ? " " : "",
+		    c[i].n, b43_shm_read16(dev, B43_SHM_SHARED,
+		    0xe0 + c[i].i * 2));
+}
+
 /* Diagnostics: microcode statistics and the response rate maps. */
 void
 bnw_phy_debug(struct bnw_phy *bp, const char *name)

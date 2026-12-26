@@ -3028,6 +3028,15 @@ api_tool(int fd, struct kv *f)
 		argv[n++] = __UNCONST("/etc/rc.router");
 		argv[n++] = __UNCONST("rxgain");
 		argv[n++] = __UNCONST(target);
+	} else if (strcmp(tool, "wmm") == 0) {
+		if (strcmp(target, "0") != 0 && strcmp(target, "1") != 0) {
+			reply_err(fd, 400, "target");
+			return;
+		}
+		argv[n++] = __UNCONST("/bin/sh");
+		argv[n++] = __UNCONST("/etc/rc.router");
+		argv[n++] = __UNCONST("wmm");
+		argv[n++] = __UNCONST(target);
 	} else if (strcmp(tool, "rxset") == 0) {
 		if (*target == '\0' || strlen(target) > 120 ||
 		    strspn(target, "0123456789abcdeft.=,") != strlen(target)) {
