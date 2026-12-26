@@ -29,7 +29,9 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #pragma GCC diagnostic ignored "-Wcast-qual"
 
 int	bnw_nphy_txcal(struct b43_wldev *, bool);	/* b43_phy_n.c */
-int	bnw_nphy_rxgain(struct b43_wldev *, int, char *, size_t);
+int	bnw_nphy_rxgain(struct b43_wldev *, int);
+int	bnw_nphy_rxset(struct b43_wldev *, int, u16, u16, bool);
+int	bnw_nphy_rxshow(struct b43_wldev *, char *, size_t);
 
 struct bnw_phy {
 	struct b43_wldev	wldev;
@@ -558,15 +560,43 @@ bnw_phy_txcal(struct bnw_phy *bp, bool on)
 	return err;
 }
 
-/* Set of receive gains, -1: only show the values in use in buf. */
+/* Receive gains: choose a set, change one value, show all. */
 int
-bnw_phy_rxgain(struct bnw_phy *bp, int mode, char *buf, size_t len)
+bnw_phy_rxgain(struct bnw_phy *bp, int mode)
 {
 	struct b43_wldev *dev = &bp->wldev;
 	int err;
 
 	b43_mac_suspend(dev);
-	err = bnw_nphy_rxgain(dev, mode, buf, len);
+	err = bnw_nphy_rxgain(dev, mode);
+	b43_mac_enable(dev);
+	return err;
+}
+
+int
+bnw_phy_rxset(struct bnw_phy *bp, int table, u_int off, u_int val, bool check)
+{
+	struct b43_wldev *dev = &bp->wldev;
+	int err;
+
+	if (off > 0xffff || val > 0xffff)
+		return -EINVAL;
+	if (check)
+		return bnw_nphy_rxset(dev, table, off, val, true);
+	b43_mac_suspend(dev);
+	err = bnw_nphy_rxset(dev, table, off, val, false);
+	b43_mac_enable(dev);
+	return err;
+}
+
+int
+bnw_phy_rxshow(struct bnw_phy *bp, char *buf, size_t len)
+{
+	struct b43_wldev *dev = &bp->wldev;
+	int err;
+
+	b43_mac_suspend(dev);
+	err = bnw_nphy_rxshow(dev, buf, len);
 	b43_mac_enable(dev);
 	return err;
 }

@@ -3228,7 +3228,6 @@ bnw_sysctl_rxgain(SYSCTLFN_ARGS)
 {
 	struct sysctlnode node = *rnode;
 	struct bnw_softc *sc = node.sysctl_data;
-	char buf[256];
 	int error, s, val = sc->sc_rxgain;
 
 	node.sysctl_data = &val;
@@ -3240,7 +3239,7 @@ bnw_sysctl_rxgain(SYSCTLFN_ARGS)
 	if (!sc->sc_running)
 		return ENXIO;
 	s = splnet();
-	error = bnw_phy_rxgain(sc->sc_phy, val, buf, sizeof(buf));
+	error = bnw_phy_rxgain(sc->sc_phy, val);
 	splx(s);
 	if (error != 0)
 		return EIO;
@@ -3253,20 +3252,72 @@ bnw_sysctl_rxgainregs(SYSCTLFN_ARGS)
 {
 	struct sysctlnode node = *rnode;
 	struct bnw_softc *sc = node.sysctl_data;
-	char buf[256];
+	char buf[512];
 	int error, s;
 
 	if (!sc->sc_running)
 		return ENXIO;
 	buf[0] = '\0';
 	s = splnet();
-	error = bnw_phy_rxgain(sc->sc_phy, -1, buf, sizeof(buf));
+	error = bnw_phy_rxshow(sc->sc_phy, buf, sizeof(buf));
 	splx(s);
 	if (error != 0)
 		return EIO;
 	node.sysctl_data = buf;
 	node.sysctl_size = strlen(buf) + 1;
 	return sysctl_lookup(SYSCTLFN_CALL(&node));
+}
+
+/*
+ * Bring-up aid: change single receive gain values, all in hex, as in
+ * "283=3640,t0.8=9" (register 0x283; table 0, offset 8).  hw.bnw0.rxgain
+ * puts them back.  All are checked before the first is written.
+ */
+static int
+bnw_sysctl_rxset(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	char buf[128], *p, *e;
+	u_long table, off, val;
+	int error, pass, s;
+
+	buf[0] = '\0';
+	node.sysctl_data = buf;
+	node.sysctl_size = sizeof(buf);
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	if (!sc->sc_running)
+		return ENXIO;
+	for (pass = 0; pass < 2; pass++) {
+		for (p = buf;; p = e + 1) {
+			table = 0;
+			if (*p == 't') {
+				table = strtoul(p + 1, &e, 16) + 1;
+				if (*e != '.' || table > 4)
+					return EINVAL;
+				p = e + 1;
+			}
+			off = strtoul(p, &e, 16);
+			if (e == p || *e != '=')
+				return EINVAL;
+			p = e + 1;
+			val = strtoul(p, &e, 16);
+			if (e == p || (*e != ',' && *e != '\0') ||
+			    off > 0xffff || val > 0xffff)
+				return EINVAL;
+			s = splnet();
+			error = bnw_phy_rxset(sc->sc_phy, (int)table - 1, off,
+			    val, pass == 0);
+			splx(s);
+			if (error != 0)
+				return pass == 0 ? EINVAL : EIO;
+			if (*e == '\0')
+				break;
+		}
+	}
+	return 0;
 }
 
 static void
@@ -3307,6 +3358,9 @@ bnw_sysctl_attach(struct bnw_softc *sc)
 	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
 	    CTLTYPE_STRING, "rxgainregs", SYSCTL_DESCR("receive gains in use"),
 	    bnw_sysctl_rxgainregs, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
+	    CTLTYPE_STRING, "rxset", SYSCTL_DESCR("change receive gains"),
+	    bnw_sysctl_rxset, 0, (void *)sc, 128, CTL_CREATE, CTL_EOL);
 	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
 	    CTLTYPE_INT, "ampdurx", SYSCTL_DESCR("accept A-MPDUs"),
 	    bnw_sysctl_ampdurx, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);

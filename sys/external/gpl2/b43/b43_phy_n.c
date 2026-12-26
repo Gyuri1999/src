@@ -157,58 +157,93 @@ bnw_nphy_txcal(struct b43_wldev *dev, bool on)
  *  0  as Linux: what was there before
  *  1  wlc_phy_workarounds_nphy_gainctrl_2057_rev6(), also its default
  *  2  wlc_phy_workarounds_nphy_gainctrl_2057_rev5()
- * The caller has suspended the MAC.  buf gets the values in the chip.
+ * For the caller the MAC is suspended.
  */
-int
-bnw_nphy_rxgain(struct b43_wldev *dev, int mode, char *buf, size_t len)
+static const u16 bnw_rxgain_regs[] = {
+	0x01c, 0x032, 0x02b, 0x041, 0x02c, 0x042, 0x027, 0x03d,
+	0x037, 0x2ad, 0x038, 0x2ae, 0x280, 0x283, 0x289, 0x300, 0x301,
+};
+#define	BNW_NRXGAIN	ARRAY_SIZE(bnw_rxgain_regs)
+static u16 bnw_rxgain_reg0[BNW_NRXGAIN];
+static u8 bnw_rxgain_tab0[2][34];	/* tables 0, 1: 8 to 0x29 */
+static u8 bnw_rxgain_bits0[2][10];	/* tables 2, 3: 0x20 to 0x29 */
+static bool bnw_rxgain_valid;
+
+/*
+ * The clip 1 thresholds are not in the chip during a carrier search, but
+ * in clip_state, and are written back at its end.
+ */
+static u16
+bnw_rxgain_read(struct b43_wldev *dev, u16 reg)
 {
-	static const u16 regs[] = {
-		0x01c, 0x032, 0x02b, 0x041, 0x037, 0x2ad, 0x038, 0x2ae,
-		0x280, 0x283, 0x289, 0x300, 0x301,
-	};
-	static const u8 lna1_r6[4] = { 9, 14, 19, 24 };
-	static const u8 lna1_r5[4] = { 8, 13, 17, 22 };
-	static const u8 lna2_r5[4] = { 0xfe, 7, 11, 15 };	/* -2 */
-	static const u8 tia_r5[10] = { 0xfc, 0xff, 2, 5, 5, 5, 5, 5, 5, 5 };
-	static const u8 tiab_r5[10] = { 0, 1, 2, 3, 3, 3, 3, 3, 3, 3 };
-	static u16 reg0[ARRAY_SIZE(regs)];
-	static u8 gain0[2][34], bits0[2][10];	/* 8 to 0x29; 0x20 to 0x29 */
-	static bool valid;
-	u8 g[34];
-	size_t n = 0;
+
+	if (reg == 0x02c || reg == 0x042)
+		return dev->phy.n->clip_state[reg == 0x042];
+	return b43_phy_read(dev, reg);
+}
+
+static void
+bnw_rxgain_write(struct b43_wldev *dev, u16 reg, u16 val)
+{
+
+	if (reg == 0x02c || reg == 0x042)
+		dev->phy.n->clip_state[reg == 0x042] = val;
+	else
+		b43_phy_write(dev, reg, val);
+}
+
+static int
+bnw_rxgain_begin(struct b43_wldev *dev)
+{
 	int c, i;
 
 	if (dev->phy.rev < 7 || dev->phy.rev >= 19)
 		return -EOPNOTSUPP;
 	if (b43_current_band(dev->wl) != NL80211_BAND_2GHZ || b43_is_40mhz(dev))
 		return -EOPNOTSUPP;
-
 	b43_nphy_stay_in_carrier_search(dev, true);
-	if (!valid) {
-		for (i = 0; i < (int)ARRAY_SIZE(regs); i++)
-			reg0[i] = b43_phy_read(dev, regs[i]);
-		for (c = 0; c < 2; c++) {
-			b43_ntab_read_bulk(dev, B43_NTAB8(c, 8), 34, gain0[c]);
-			b43_ntab_read_bulk(dev, B43_NTAB8(2 + c, 0x20), 10,
-			    bits0[c]);
-		}
-		/* what the carrier search has changed for the moment */
-		reg0[2] = dev->phy.n->clip_state[0];
-		reg0[3] = dev->phy.n->clip_state[1];
-		valid = true;
+	if (bnw_rxgain_valid)
+		return 0;
+	for (i = 0; i < (int)BNW_NRXGAIN; i++)
+		bnw_rxgain_reg0[i] = bnw_rxgain_read(dev, bnw_rxgain_regs[i]);
+	for (c = 0; c < 2; c++) {
+		b43_ntab_read_bulk(dev, B43_NTAB8(c, 8), 34,
+		    bnw_rxgain_tab0[c]);
+		b43_ntab_read_bulk(dev, B43_NTAB8(2 + c, 0x20), 10,
+		    bnw_rxgain_bits0[c]);
 	}
-	if (mode >= 0) {
-		/* each set starts from the original values */
-		for (i = 0; i < (int)ARRAY_SIZE(regs); i++)
-			if (regs[i] != 0x02b && regs[i] != 0x041)
-				b43_phy_write(dev, regs[i], reg0[i]);
-		dev->phy.n->clip_state[0] = reg0[2];
-		dev->phy.n->clip_state[1] = reg0[3];
-		for (c = 0; c < 2; c++) {
-			b43_ntab_write_bulk(dev, B43_NTAB8(c, 8), 34, gain0[c]);
-			b43_ntab_write_bulk(dev, B43_NTAB8(2 + c, 0x20), 10,
-			    bits0[c]);
-		}
+	bnw_rxgain_valid = true;
+	return 0;
+}
+
+static void
+bnw_rxgain_end(struct b43_wldev *dev)
+{
+
+	b43_nphy_stay_in_carrier_search(dev, false);
+	b43_nphy_force_rf_sequence(dev, B43_RFSEQ_RESET2RX);
+}
+
+/* Choose a set; it starts from the original values. */
+int
+bnw_nphy_rxgain(struct b43_wldev *dev, int mode)
+{
+	static const u8 lna1_r6[4] = { 9, 14, 19, 24 };
+	static const u8 lna1_r5[4] = { 8, 13, 17, 22 };
+	static const u8 lna2_r5[4] = { 0xfe, 7, 11, 15 };	/* -2 */
+	static const u8 tia_r5[10] = { 0xfc, 0xff, 2, 5, 5, 5, 5, 5, 5, 5 };
+	static const u8 tiab_r5[10] = { 0, 1, 2, 3, 3, 3, 3, 3, 3, 3 };
+	int c, i, err;
+
+	if ((err = bnw_rxgain_begin(dev)) != 0)
+		return err;
+	for (i = 0; i < (int)BNW_NRXGAIN; i++)
+		bnw_rxgain_write(dev, bnw_rxgain_regs[i], bnw_rxgain_reg0[i]);
+	for (c = 0; c < 2; c++) {
+		b43_ntab_write_bulk(dev, B43_NTAB8(c, 8), 34,
+		    bnw_rxgain_tab0[c]);
+		b43_ntab_write_bulk(dev, B43_NTAB8(2 + c, 0x20), 10,
+		    bnw_rxgain_bits0[c]);
 	}
 	if (mode > 0) {
 		b43_phy_set(dev, 0x01c, 1 << 13);
@@ -237,24 +272,76 @@ bnw_nphy_rxgain(struct b43_wldev *dev, int mode, char *buf, size_t len)
 		b43_phy_write(dev, 0x2ad, 0x74);
 		b43_phy_write(dev, 0x038, 0x18);
 		b43_phy_write(dev, 0x2ae, 0x18);
-		/* 0x2b and 0x41, written when the carrier search ends */
-		dev->phy.n->clip_state[0] = 0xe8;
-		dev->phy.n->clip_state[1] = 0xe8;
+		b43_phy_write(dev, 0x02b, 0xe8);
+		b43_phy_write(dev, 0x041, 0xe8);
 		b43_phy_maskset(dev, 0x300, 0xffc0, 0x12);
 		b43_phy_maskset(dev, 0x301, 0xffc0, 0x12);
 	}
-	b43_ntab_read_bulk(dev, B43_NTAB8(0, 8), 34, g);
-	b43_nphy_stay_in_carrier_search(dev, false);
-	if (mode >= 0)
-		b43_nphy_force_rf_sequence(dev, B43_RFSEQ_RESET2RX);
+	bnw_rxgain_end(dev);
+	return 0;
+}
 
-	for (i = 0; i < (int)ARRAY_SIZE(regs) && n < len; i++)
-		n += snprintf(buf + n, len - n, "%x:%04x ", regs[i],
-		    b43_phy_read(dev, regs[i]));
-	for (i = 0; i < 34 && n < len; i++)
-		if (i < 4 || (i >= 8 && i < 12) || i >= 24)
-			n += snprintf(buf + n, len - n, "%s%d",
-			    i == 0 ? "lna1 " : i == 8 ? " lna2 " :
-			    i == 24 ? " tia " : ",", (int)(int8_t)g[i]);
+/*
+ * Bring-up aid: one value of the above.  table < 0: a register; else table
+ * 0 to 3.  Only what bnw_nphy_rxgain() puts back; check only looks at that.
+ */
+int
+bnw_nphy_rxset(struct b43_wldev *dev, int table, u16 off, u16 val, bool check)
+{
+	int i, err;
+	u8 v = val;
+
+	if (table < 0) {
+		for (i = 0; i < (int)BNW_NRXGAIN; i++)
+			if (bnw_rxgain_regs[i] == off)
+				break;
+		if (i == (int)BNW_NRXGAIN)
+			return -EINVAL;
+	} else if (table > 3 || val > 0xff || off > 0x29 ||
+	    off < (table < 2 ? 8 : 0x20))
+		return -EINVAL;
+	if (check)
+		return 0;
+	if ((err = bnw_rxgain_begin(dev)) != 0)
+		return err;
+	if (table < 0)
+		bnw_rxgain_write(dev, off, val);
+	else
+		b43_ntab_write_bulk(dev, B43_NTAB8(table, off), 1, &v);
+	bnw_rxgain_end(dev);
+	return 0;
+}
+
+/* What the chip has now. */
+int
+bnw_nphy_rxshow(struct b43_wldev *dev, char *buf, size_t len)
+{
+	u16 r[BNW_NRXGAIN];
+	u8 g[2][34], b[10];
+	size_t n = 0;
+	int c, i, err;
+
+	if ((err = bnw_rxgain_begin(dev)) != 0)
+		return err;
+	for (i = 0; i < (int)BNW_NRXGAIN; i++)
+		r[i] = bnw_rxgain_read(dev, bnw_rxgain_regs[i]);
+	for (c = 0; c < 2; c++)
+		b43_ntab_read_bulk(dev, B43_NTAB8(c, 8), 34, g[c]);
+	b43_ntab_read_bulk(dev, B43_NTAB8(2, 0x20), 10, b);
+	b43_nphy_stay_in_carrier_search(dev, false);
+
+	for (i = 0; i < (int)BNW_NRXGAIN && n < len; i++)
+		n += snprintf(buf + n, len - n, "%x:%04x ",
+		    bnw_rxgain_regs[i], r[i]);
+	for (c = 0; c < 2; c++)
+		for (i = 0; i < 34 && n < len; i++)
+			if (i < 4 || (i >= 8 && i < 12) || i >= 24)
+				n += snprintf(buf + n, len - n, "%s%d",
+				    i == 0 ? (c ? " lna1 " : "lna1 ") : i == 8 ? " lna2 " :
+				    i == 24 ? " tia " : ",",
+				    (int)(int8_t)g[c][i]);
+	for (i = 0; i < 10 && n < len; i++)
+		n += snprintf(buf + n, len - n, "%s%d", i ? "," : " bits ",
+		    b[i]);
 	return 0;
 }

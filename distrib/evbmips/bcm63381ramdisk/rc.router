@@ -397,6 +397,9 @@ radio)	# state of the uplink radio, for the dashboard
 rxgain)	# set of receive gains, until the next start
 	sysctl -w hw.$WIFI_IF.rxgain=$2 && sysctl hw.$WIFI_IF.rxgainregs
 	exit 0 ;;
+rxset)	# single values of them, for tests
+	sysctl -w hw.$WIFI_IF.rxset="$2" && sysctl hw.$WIFI_IF.rxgainregs
+	exit 0 ;;
 dhcp)	start_dhcp; exit 0 ;;
 dns)	start_dns; exit 0 ;;
 web)	start_web; exit 0 ;;
