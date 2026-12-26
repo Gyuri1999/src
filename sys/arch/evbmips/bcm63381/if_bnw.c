@@ -2602,7 +2602,8 @@ bnw_updateslot(struct ifnet *ifp)
 /*
  * The rates we say we understand when we join a network.  Some access
  * points stay at a rate that does not get through to us; without the high
- * rates in the association request they cannot.
+ * rates in the association request they cannot.  11 stands for 802.11b
+ * only: without 6 and 9 Mb/s, which are OFDM.
  */
 static void
 bnw_sta_rates(struct bnw_softc *sc)
@@ -2610,13 +2611,15 @@ bnw_sta_rates(struct bnw_softc *sc)
 	struct ieee80211com *ic = &sc->sc_ic;
 	const struct ieee80211_rateset *all = &ieee80211_std_rateset_11g;
 	struct ieee80211_rateset *rs = &ic->ic_sup_rates[IEEE80211_MODE_11G];
-	int i, n = 0;
+	const int max = ic->ic_opmode == IEEE80211_M_STA ? sc->sc_starate : 0;
+	int i, n = 0, r;
 
-	for (i = 0; i < all->rs_nrates; i++)
-		if (ic->ic_opmode != IEEE80211_M_STA || sc->sc_starate == 0 ||
-		    (all->rs_rates[i] & IEEE80211_RATE_VAL) <=
-		    sc->sc_starate * 2)
+	for (i = 0; i < all->rs_nrates; i++) {
+		r = all->rs_rates[i] & IEEE80211_RATE_VAL;
+		if (max == 0 || (r <= max * 2 &&
+		    (max != 11 || (r != 12 && r != 18))))
 			rs->rs_rates[n++] = all->rs_rates[i];
+	}
 	rs->rs_nrates = n;
 }
 
@@ -3186,8 +3189,8 @@ bnw_sysctl_starate(SYSCTLFN_ARGS)
 	error = sysctl_lookup(SYSCTLFN_CALL(&node));
 	if (error || newp == NULL)
 		return error;
-	/* 6, 12 and 24 are what an access point may insist on */
-	if (val != 0 && (val < 24 || val > 54))
+	/* an access point that insists on 24 is not joined below that */
+	if (val != 0 && (val < 11 || val > 54))
 		return EINVAL;
 	sc->sc_starate = val;
 	return 0;

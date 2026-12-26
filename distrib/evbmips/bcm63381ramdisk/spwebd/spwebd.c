@@ -1102,6 +1102,7 @@ api_wifi(int fd, struct kv *f)
 	}
 	/* highest rate from the other network; not given: as it was */
 	if (uprate != NULL && strcmp(uprate, "0") != 0 &&
+	    strcmp(uprate, "11") != 0 && strcmp(uprate, "12") != 0 &&
 	    strcmp(uprate, "24") != 0 && strcmp(uprate, "36") != 0 &&
 	    strcmp(uprate, "48") != 0 && strcmp(uprate, "54") != 0) {
 		reply_err(fd, 400, "invalid");
