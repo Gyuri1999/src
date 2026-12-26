@@ -264,6 +264,8 @@ struct bnw_softc {
 	u_int			sc_nstarx[2][16], sc_nstaretry[2][16];
 	int			sc_rxgain;	/* set of receive gains */
 	bool			sc_rxgain_done;	/* it is in the chip */
+	time_t			sc_lastap;	/* last frame of our access point */
+	u_int			sc_naplost;	/* times it was gone */
 	int			sc_starate;	/* highest rate, Mb/s; 0 = all */
 	u_int			sc_namsdu;
 	int			sc_rxdbm;	/* last frame of a station */
@@ -946,6 +948,11 @@ bnw_rxeof(struct bnw_softc *sc)
 			    IEEE80211_FC1_RETRY)
 				sc->sc_nstaretry[b[4] & 3][c]++;
 		}
+		if (ic == &sc->sc_ic && ic->ic_opmode == IEEE80211_M_STA &&
+		    IEEE80211_ADDR_EQ(mtod(m,
+		    struct ieee80211_frame_min *)->i_addr2,
+		    ic->ic_bss->ni_bssid))
+			sc->sc_lastap = time_uptime;
 		ni = ieee80211_find_rxnode(ic,
 		    mtod(m, struct ieee80211_frame_min *));
 		/*
@@ -1155,6 +1162,44 @@ static void	bnw_amrr_node(void *, struct ieee80211_node *);
  * Until an interrupt has been seen, poll every tick; afterwards this
  * only catches a lost one.
  */
+/*
+ * The chip does not tell when the access point is gone (switched off, out of
+ * range, or it has forgotten us), and without this the station would stay
+ * associated with nothing for ever.  Twice a second: ask it after 5 s
+ * without any frame, give up after 9 s.
+ */
+#define	BNW_AP_ASK	5
+#define	BNW_AP_GONE	9
+
+static void
+bnw_ap_check(struct bnw_softc *sc)
+{
+	struct ieee80211com *ic = &sc->sc_ic;
+	time_t quiet;
+
+	if (ic->ic_opmode != IEEE80211_M_STA ||
+	    ic->ic_state != IEEE80211_S_RUN ||
+	    (ic->ic_flags & IEEE80211_F_SCAN) != 0)
+		return;
+	quiet = time_uptime - sc->sc_lastap;
+	if (quiet < BNW_AP_ASK)
+		return;
+	/*
+	 * Do not leave the counting to net80211: beacons of other networks
+	 * set its count back as well.
+	 */
+	if (quiet < BNW_AP_GONE)
+		ic->ic_bmiss_count = 0;			/* probe request */
+	else {
+		sc->sc_naplost++;
+		printf("%s: no frame from the access point for %d s\n",
+		    device_xname(sc->sc_dev), (int)quiet);
+		sc->sc_lastap = time_uptime;
+		ic->ic_bmiss_count = ic->ic_bmiss_max;	/* scan */
+	}
+	ieee80211_beacon_miss(ic);
+}
+
 static void
 bnw_tick(void *arg)
 {
@@ -1175,6 +1220,7 @@ bnw_tick(void *arg)
 		if (sc->sc_apon)
 			ieee80211_iterate_nodes(&sc->sc_apic.ic_sta,
 			    bnw_amrr_node, sc);
+		bnw_ap_check(sc);
 		splx(s);
 	}
 	if ((sc->sc_if.if_flags & IFF_DEBUG) && ++sc->sc_dbgtick >= 10) {
@@ -2657,6 +2703,8 @@ bnw_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
 	error = (*sc->sc_newstate)(ic, nstate, arg);
 	if (nstate == IEEE80211_S_SCAN && sc->sc_running)
 		callout_schedule(&sc->sc_scan_ch, hz / 5);
+	if (nstate == IEEE80211_S_RUN)
+		sc->sc_lastap = time_uptime;
 	if (nstate == IEEE80211_S_RUN && sc->sc_running) {
 		if (sc->sc_txcalchan != sc->sc_curchan) {
 			int s = splnet();
