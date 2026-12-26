@@ -29,6 +29,7 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #pragma GCC diagnostic ignored "-Wcast-qual"
 
 int	bnw_nphy_txcal(struct b43_wldev *, bool);	/* b43_phy_n.c */
+int	bnw_nphy_rxgain(struct b43_wldev *, int, char *, size_t);
 
 struct bnw_phy {
 	struct b43_wldev	wldev;
@@ -553,6 +554,19 @@ bnw_phy_txcal(struct bnw_phy *bp, bool on)
 
 	b43_mac_suspend(dev);
 	err = bnw_nphy_txcal(dev, on);
+	b43_mac_enable(dev);
+	return err;
+}
+
+/* Set of receive gains, -1: only show the values in use in buf. */
+int
+bnw_phy_rxgain(struct bnw_phy *bp, int mode, char *buf, size_t len)
+{
+	struct b43_wldev *dev = &bp->wldev;
+	int err;
+
+	b43_mac_suspend(dev);
+	err = bnw_nphy_rxgain(dev, mode, buf, len);
 	b43_mac_enable(dev);
 	return err;
 }

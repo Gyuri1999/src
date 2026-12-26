@@ -390,8 +390,12 @@ scan)	# Wi-Fi networks in range, for the dashboard
 	exit 0 ;;
 radio)	# state of the uplink radio, for the dashboard
 	sysctl hw.$WIFI_IF.starate hw.$WIFI_IF.starx hw.$WIFI_IF.htstats \
-	    hw.$WIFI_IF.rxdbm hw.$WIFI_IF.rxdbm0 hw.$WIFI_IF.rxdbm1
+	    hw.$WIFI_IF.rxdbm hw.$WIFI_IF.rxdbm0 hw.$WIFI_IF.rxdbm1 \
+	    hw.$WIFI_IF.rxgain hw.$WIFI_IF.rxgainregs
 	[ -f /tmp/wpa_supplicant.log ] && tail -n 20 /tmp/wpa_supplicant.log
+	exit 0 ;;
+rxgain)	# set of receive gains, until the next start
+	sysctl -w hw.$WIFI_IF.rxgain=$2 && sysctl hw.$WIFI_IF.rxgainregs
 	exit 0 ;;
 dhcp)	start_dhcp; exit 0 ;;
 dns)	start_dns; exit 0 ;;

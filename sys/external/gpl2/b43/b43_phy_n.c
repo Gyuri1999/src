@@ -148,3 +148,113 @@ bnw_nphy_txcal(struct b43_wldev *dev, bool on)
 	printf("\n");
 	return err;
 }
+
+/*
+ * Receive gain control.  b43_nphy_gain_ctl_workarounds_rev7() of Linux is
+ * empty ("TODO"), so the receiver runs with what the initial values and
+ * the chip leave.  brcmsmac has two sets for the 2.4 GHz band and 20 MHz,
+ * for other revisions of the 2057 radio than ours (14):
+ *  0  as Linux: what was there before
+ *  1  wlc_phy_workarounds_nphy_gainctrl_2057_rev6(), also its default
+ *  2  wlc_phy_workarounds_nphy_gainctrl_2057_rev5()
+ * The caller has suspended the MAC.  buf gets the values in the chip.
+ */
+int
+bnw_nphy_rxgain(struct b43_wldev *dev, int mode, char *buf, size_t len)
+{
+	static const u16 regs[] = {
+		0x01c, 0x032, 0x02b, 0x041, 0x037, 0x2ad, 0x038, 0x2ae,
+		0x280, 0x283, 0x289, 0x300, 0x301,
+	};
+	static const u8 lna1_r6[4] = { 9, 14, 19, 24 };
+	static const u8 lna1_r5[4] = { 8, 13, 17, 22 };
+	static const u8 lna2_r5[4] = { 0xfe, 7, 11, 15 };	/* -2 */
+	static const u8 tia_r5[10] = { 0xfc, 0xff, 2, 5, 5, 5, 5, 5, 5, 5 };
+	static const u8 tiab_r5[10] = { 0, 1, 2, 3, 3, 3, 3, 3, 3, 3 };
+	static u16 reg0[ARRAY_SIZE(regs)];
+	static u8 gain0[2][34], bits0[2][10];	/* 8 to 0x29; 0x20 to 0x29 */
+	static bool valid;
+	u8 g[34];
+	size_t n = 0;
+	int c, i;
+
+	if (dev->phy.rev < 7 || dev->phy.rev >= 19)
+		return -EOPNOTSUPP;
+	if (b43_current_band(dev->wl) != NL80211_BAND_2GHZ || b43_is_40mhz(dev))
+		return -EOPNOTSUPP;
+
+	b43_nphy_stay_in_carrier_search(dev, true);
+	if (!valid) {
+		for (i = 0; i < (int)ARRAY_SIZE(regs); i++)
+			reg0[i] = b43_phy_read(dev, regs[i]);
+		for (c = 0; c < 2; c++) {
+			b43_ntab_read_bulk(dev, B43_NTAB8(c, 8), 34, gain0[c]);
+			b43_ntab_read_bulk(dev, B43_NTAB8(2 + c, 0x20), 10,
+			    bits0[c]);
+		}
+		/* what the carrier search has changed for the moment */
+		reg0[2] = dev->phy.n->clip_state[0];
+		reg0[3] = dev->phy.n->clip_state[1];
+		valid = true;
+	}
+	if (mode >= 0) {
+		/* each set starts from the original values */
+		for (i = 0; i < (int)ARRAY_SIZE(regs); i++)
+			if (regs[i] != 0x02b && regs[i] != 0x041)
+				b43_phy_write(dev, regs[i], reg0[i]);
+		dev->phy.n->clip_state[0] = reg0[2];
+		dev->phy.n->clip_state[1] = reg0[3];
+		for (c = 0; c < 2; c++) {
+			b43_ntab_write_bulk(dev, B43_NTAB8(c, 8), 34, gain0[c]);
+			b43_ntab_write_bulk(dev, B43_NTAB8(2 + c, 0x20), 10,
+			    bits0[c]);
+		}
+	}
+	if (mode > 0) {
+		b43_phy_set(dev, 0x01c, 1 << 13);
+		b43_phy_set(dev, 0x032, 1 << 13);
+		b43_phy_maskset(dev, 0x289, 0xff00, 0x46);
+	}
+	if (mode == 1) {
+		for (c = 0; c < 2; c++)
+			b43_ntab_write_bulk(dev, B43_NTAB8(c, 8), 4, lna1_r6);
+		b43_phy_maskset(dev, 0x283, 0xff00, 0x40);
+		b43_phy_maskset(dev, 0x300, 0xffc0, 13);
+		b43_phy_maskset(dev, 0x301, 0xffc0, 13);
+	} else if (mode == 2) {
+		b43_phy_maskset(dev, 0x283, 0xff00, 0x3c);
+		b43_phy_maskset(dev, 0x280, 0xff00, 0x3c);
+		for (c = 0; c < 2; c++) {
+			b43_ntab_write_bulk(dev, B43_NTAB8(c, 8), 4, lna1_r5);
+			b43_ntab_write_bulk(dev, B43_NTAB8(c, 0x10), 4,
+			    lna2_r5);
+			b43_ntab_write_bulk(dev, B43_NTAB8(c, 0x20), 10,
+			    tia_r5);
+			b43_ntab_write_bulk(dev, B43_NTAB8(2 + c, 0x20), 10,
+			    tiab_r5);
+		}
+		b43_phy_write(dev, 0x037, 0x74);
+		b43_phy_write(dev, 0x2ad, 0x74);
+		b43_phy_write(dev, 0x038, 0x18);
+		b43_phy_write(dev, 0x2ae, 0x18);
+		/* 0x2b and 0x41, written when the carrier search ends */
+		dev->phy.n->clip_state[0] = 0xe8;
+		dev->phy.n->clip_state[1] = 0xe8;
+		b43_phy_maskset(dev, 0x300, 0xffc0, 0x12);
+		b43_phy_maskset(dev, 0x301, 0xffc0, 0x12);
+	}
+	b43_ntab_read_bulk(dev, B43_NTAB8(0, 8), 34, g);
+	b43_nphy_stay_in_carrier_search(dev, false);
+	if (mode >= 0)
+		b43_nphy_force_rf_sequence(dev, B43_RFSEQ_RESET2RX);
+
+	for (i = 0; i < (int)ARRAY_SIZE(regs) && n < len; i++)
+		n += snprintf(buf + n, len - n, "%x:%04x ", regs[i],
+		    b43_phy_read(dev, regs[i]));
+	for (i = 0; i < 34 && n < len; i++)
+		if (i < 4 || (i >= 8 && i < 12) || i >= 24)
+			n += snprintf(buf + n, len - n, "%s%d",
+			    i == 0 ? "lna1 " : i == 8 ? " lna2 " :
+			    i == 24 ? " tia " : ",", (int)(int8_t)g[i]);
+	return 0;
+}

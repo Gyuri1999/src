@@ -41,6 +41,7 @@ int		bnw_phy_chip_init(struct bnw_phy *, const void *, size_t,
 int		bnw_phy_set_channel(struct bnw_phy *, int);
 void		bnw_phy_set_txpower(struct bnw_phy *, int);
 int	bnw_phy_txcal(struct bnw_phy *, bool);
+int		bnw_phy_rxgain(struct bnw_phy *, int, char *, size_t);
 int		bnw_phy_rxtest(struct bnw_phy *, int, unsigned int, uint16_t *);
 int		bnw_phy_rx_start(struct bnw_phy *, int);
 void		bnw_phy_rx_stop(struct bnw_phy *);

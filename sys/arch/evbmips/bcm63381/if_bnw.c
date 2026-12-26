@@ -260,6 +260,7 @@ struct bnw_softc {
 	u_int			sc_nmcsrx[BNW_NMCS * 2 + 1];
 	/* station: data frames to us by rate code of the PLCP header */
 	u_int			sc_nstarx[2][16], sc_nstaretry[2][16];
+	int			sc_rxgain;	/* set of receive gains */
 	int			sc_starate;	/* highest rate, Mb/s; 0 = all */
 	u_int			sc_namsdu;
 	int			sc_rxdbm;	/* last frame of a station */
@@ -3221,6 +3222,53 @@ bnw_sysctl_txcal(SYSCTLFN_ARGS)
 	return 0;
 }
 
+/* Receive gains: 0 as Linux b43, 1 and 2 as brcmsmac, see b43_phy_n.c */
+static int
+bnw_sysctl_rxgain(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	char buf[256];
+	int error, s, val = sc->sc_rxgain;
+
+	node.sysctl_data = &val;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	if (val < 0 || val > 2)
+		return EINVAL;
+	if (!sc->sc_running)
+		return ENXIO;
+	s = splnet();
+	error = bnw_phy_rxgain(sc->sc_phy, val, buf, sizeof(buf));
+	splx(s);
+	if (error != 0)
+		return EIO;
+	sc->sc_rxgain = val;
+	return 0;
+}
+
+static int
+bnw_sysctl_rxgainregs(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	char buf[256];
+	int error, s;
+
+	if (!sc->sc_running)
+		return ENXIO;
+	buf[0] = '\0';
+	s = splnet();
+	error = bnw_phy_rxgain(sc->sc_phy, -1, buf, sizeof(buf));
+	splx(s);
+	if (error != 0)
+		return EIO;
+	node.sysctl_data = buf;
+	node.sysctl_size = strlen(buf) + 1;
+	return sysctl_lookup(SYSCTLFN_CALL(&node));
+}
+
 static void
 bnw_sysctl_attach(struct bnw_softc *sc)
 {
@@ -3253,6 +3301,12 @@ bnw_sysctl_attach(struct bnw_softc *sc)
 	    CTLTYPE_INT, "starate",
 	    SYSCTL_DESCR("as a station: highest rate in Mb/s, 0 = all"),
 	    bnw_sysctl_starate, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
+	    CTLTYPE_INT, "rxgain", SYSCTL_DESCR("set of receive gains"),
+	    bnw_sysctl_rxgain, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
+	    CTLTYPE_STRING, "rxgainregs", SYSCTL_DESCR("receive gains in use"),
+	    bnw_sysctl_rxgainregs, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
 	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
 	    CTLTYPE_INT, "ampdurx", SYSCTL_DESCR("accept A-MPDUs"),
 	    bnw_sysctl_ampdurx, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);

@@ -361,6 +361,8 @@ haltsys:
 	printf("resetting...\n\n");
 	delay(100000);
 
+	/* the message buffer is at the end of RAM, for dmesg after the start */
+	mips_dcache_wbinv_all();
 	BCM63381_REG(BCM63381_SOFTRST) = BCM63381_SOFTRST_RESET;
 
 	for (;;)

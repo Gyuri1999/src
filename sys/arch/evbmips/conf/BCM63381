@@ -13,12 +13,15 @@ options 	NOFPU		# BMIPS4350 has no FPU
 options 	FPEMUL		# emulate FPU insn
 
 options 	HZ=100
-options 	MSGBUFSIZE=16384
+options 	MSGBUFSIZE=32768	# kept over a restart, see machdep.c
 
 # Debugging
 options 	DIAGNOSTIC	# extra kernel sanity checking
 options 	DDB		# kernel dynamic debugger
 options 	DDB_HISTORY_SIZE=100
+options 	DDB_ONPANIC=0	# no console on a router: restart instead
+options 	HEARTBEAT	# panic when soft interrupts are stuck
+options 	HEARTBEAT_MAX_PERIOD_DEFAULT=20
 
 # File systems
 file-system	FFS		# Berkeley Fast Filesystem

@@ -3019,6 +3019,17 @@ api_tool(int fd, struct kv *f)
 		argv[n++] = __UNCONST("/bin/sh");
 		argv[n++] = __UNCONST("/etc/rc.router");
 		argv[n++] = __UNCONST("radio");
+	} else if (strcmp(tool, "rxgain") == 0) {
+		if (strlen(target) != 1 || *target < '0' || *target > '2') {
+			reply_err(fd, 400, "target");
+			return;
+		}
+		argv[n++] = __UNCONST("/bin/sh");
+		argv[n++] = __UNCONST("/etc/rc.router");
+		argv[n++] = __UNCONST("rxgain");
+		argv[n++] = __UNCONST(target);
+	} else if (strcmp(tool, "klog") == 0) {
+		argv[n++] = __UNCONST("/sbin/dmesg");
 	} else if (strcmp(tool, "arp") == 0) {
 		argv[n++] = __UNCONST("/usr/sbin/arp");
 		argv[n++] = __UNCONST("-an");

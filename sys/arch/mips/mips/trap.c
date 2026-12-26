@@ -77,6 +77,8 @@ __KERNEL_RCSID(0, "$NetBSD: trap.c,v 1.265 2023/10/24 18:08:16 andvar Exp $");
 #ifdef DDB
 #include <machine/db_machdep.h>
 #include <ddb/db_sym.h>
+#include <ddb/ddbvar.h>
+#include <ddb/db_active.h>
 #endif
 
 #ifdef KGDB
@@ -267,6 +269,9 @@ trap(uint32_t status, uint32_t cause, vaddr_t vaddr, vaddr_t pc,
 			(void)(*mips_locoresw.lsw_bus_error)(cause);
 
 #if defined(DDB)
+		/* with ddb.onpanic=0 nobody is at the console: restart */
+		if (db_onpanic <= 0 && db_active == 0 && !USERMODE(status))
+			panic("trap");
 		kdb_trap(type, &tf->tf_registers);
 		/* XXX force halt XXX */
 #elif defined(KGDB)
