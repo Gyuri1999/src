@@ -2802,6 +2802,12 @@ bnw_ap_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
 	if (nstate != IEEE80211_S_INIT)
 		bnw_ap_off(sc);
 	error = (*sc->sc_newstate)(ic, nstate, arg);
+	/*
+	 * With its channel given, "scan" goes on to "run" in the call above.
+	 * All is done then; do not take it off the air again.
+	 */
+	if (ic->ic_state != nstate)
+		return error;
 	bnw_ap_off(sc);
 	if (sc->sc_beacon != NULL && sc->sc_bcnic == ic) {
 		m_freem(sc->sc_beacon);
