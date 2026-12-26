@@ -3020,7 +3020,7 @@ api_tool(int fd, struct kv *f)
 		argv[n++] = __UNCONST("/etc/rc.router");
 		argv[n++] = __UNCONST("radio");
 	} else if (strcmp(tool, "rxgain") == 0) {
-		if (strlen(target) != 1 || *target < '0' || *target > '2') {
+		if (strlen(target) != 1 || *target < '0' || *target > '3') {
 			reply_err(fd, 400, "target");
 			return;
 		}

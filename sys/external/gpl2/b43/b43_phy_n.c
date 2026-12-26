@@ -157,6 +157,8 @@ bnw_nphy_txcal(struct b43_wldev *dev, bool on)
  *  0  as Linux: what was there before
  *  1  wlc_phy_workarounds_nphy_gainctrl_2057_rev6(), also its default
  *  2  wlc_phy_workarounds_nphy_gainctrl_2057_rev5()
+ *  3  only the clip 1 thresholds at their maximum (0x404e before), found by
+ *     trying: without it most fast frames below about -45 dBm are lost
  * For the caller the MAC is suspended.
  */
 /* 0x027 and 0x03d are not among them: reading them stops the kernel */
@@ -246,7 +248,10 @@ bnw_nphy_rxgain(struct b43_wldev *dev, int mode)
 		b43_ntab_write_bulk(dev, B43_NTAB8(2 + c, 0x20), 10,
 		    bnw_rxgain_bits0[c]);
 	}
-	if (mode > 0) {
+	if (mode == 3) {
+		bnw_rxgain_write(dev, 0x02c, 0xffff);
+		bnw_rxgain_write(dev, 0x042, 0xffff);
+	} else if (mode > 0) {
 		b43_phy_set(dev, 0x01c, 1 << 13);
 		b43_phy_set(dev, 0x032, 1 << 13);
 		b43_phy_maskset(dev, 0x289, 0xff00, 0x46);

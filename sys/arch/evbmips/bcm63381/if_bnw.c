@@ -190,6 +190,8 @@ struct bnw_node {
 	TAILQ_ENTRY(bnw_node)	bn_balist;	/* while BNW_BA_ON */
 };
 
+#define	BNW_RXGAIN_DEFAULT	3	/* see bnw_nphy_rxgain() */
+
 struct bnw_softc {
 	device_t		sc_dev;
 	pci_chipset_tag_t	sc_pc;
@@ -261,6 +263,7 @@ struct bnw_softc {
 	/* station: data frames to us by rate code of the PLCP header */
 	u_int			sc_nstarx[2][16], sc_nstaretry[2][16];
 	int			sc_rxgain;	/* set of receive gains */
+	bool			sc_rxgain_done;	/* it is in the chip */
 	int			sc_starate;	/* highest rate, Mb/s; 0 = all */
 	u_int			sc_namsdu;
 	int			sc_rxdbm;	/* last frame of a station */
@@ -2348,6 +2351,12 @@ bnw_init(struct ifnet *ifp)
 		(void)bnw_reg_read4(sc, D11_XMITSTAT1);
 	bnw_phy_mac_enable(sc->sc_phy);
 	sc->sc_running = true;
+	if (!sc->sc_rxgain_done) {
+		/* the PHY is set up once, at the start; this stays after it */
+		sc->sc_rxgain_done = true;
+		if (bnw_phy_rxgain(sc->sc_phy, BNW_RXGAIN_DEFAULT) == 0)
+			sc->sc_rxgain = BNW_RXGAIN_DEFAULT;
+	}
 	bnw_set_chan(sc, ic->ic_curchan);
 	bnw_reg_write4(sc, D11_IRQ_MASK, BNW_IRQ_MASK);
 
@@ -3222,7 +3231,7 @@ bnw_sysctl_txcal(SYSCTLFN_ARGS)
 	return 0;
 }
 
-/* Receive gains: 0 as Linux b43, 1 and 2 as brcmsmac, see b43_phy_n.c */
+/* Receive gains: 0 as Linux b43, 1 and 2 as brcmsmac, 3 our own (default) */
 static int
 bnw_sysctl_rxgain(SYSCTLFN_ARGS)
 {
@@ -3234,7 +3243,7 @@ bnw_sysctl_rxgain(SYSCTLFN_ARGS)
 	error = sysctl_lookup(SYSCTLFN_CALL(&node));
 	if (error || newp == NULL)
 		return error;
-	if (val < 0 || val > 2)
+	if (val < 0 || val > 3)
 		return EINVAL;
 	if (!sc->sc_running)
 		return ENXIO;
