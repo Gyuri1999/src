@@ -26,6 +26,7 @@ __KERNEL_RCSID(0, "$NetBSD$");
 #include <sys/kernel.h>
 #include <sys/ksyms.h>
 #include <sys/mount.h>
+#include <sys/msgbuf.h>
 #include <sys/reboot.h>
 
 #include <uvm/uvm_extern.h>
@@ -50,6 +51,93 @@ struct bcm63381_config bcm63381_configuration;
 
 int mem_cluster_cnt;
 phys_ram_seg_t mem_clusters[VM_PHYSSEG_MAX];
+
+/*
+ * The end of the message buffer survives a restart in these places, so that
+ * dmesg can show the reason of a panic afterwards.  (The message buffer
+ * itself, at the end of RAM, does not: something overwrites it before the
+ * kernel starts.)  More than one, because what CFE uses is not known.
+ */
+#define	LASTWORDS_SIZE	0x2000
+#define	LASTWORDS_MAGIC	0x4c573633	/* LW63 */
+struct lastwords {
+	uint32_t	lw_magic;
+	uint32_t	lw_len;
+	uint32_t	lw_sum;
+	char		lw_text[LASTWORDS_SIZE - 12];
+};
+CTASSERT(sizeof(struct lastwords) == LASTWORDS_SIZE);
+CTASSERT((LASTWORDS_SIZE & (PAGE_SIZE - 1)) == 0);
+static const paddr_t lastwords_pa[] = { 0x02800000, 0x04000000, 0x06000000 };
+
+static uint32_t
+lastwords_sum(const struct lastwords *lw)
+{
+	uint32_t sum = lw->lw_len;
+
+	for (uint32_t i = 0; i < lw->lw_len; i++)
+		sum = (sum << 1 | sum >> 31) ^ (uint8_t)lw->lw_text[i];
+	return sum;
+}
+
+static void
+lastwords_save(void)
+{
+	const struct kern_msgbuf *mbp = msgbufp;
+	struct lastwords *lw;
+	/* after a panic all that fits, else only a sign that this works */
+	uint32_t len = panicstr != NULL ? sizeof(lw->lw_text) : 200;
+	long x;
+
+	if (!msgbufenabled || mbp->msg_bufs < (long)len)
+		return;
+	for (size_t i = 0; i < __arraycount(lastwords_pa); i++) {
+		lw = (void *)MIPS_PHYS_TO_KSEG0(lastwords_pa[i]);
+		x = mbp->msg_bufx - (long)len;
+		if (x < 0)
+			x += mbp->msg_bufs;
+		for (uint32_t j = 0; j < len; j++) {
+			lw->lw_text[j] = mbp->msg_bufc[x];
+			if (++x >= mbp->msg_bufs)
+				x = 0;
+		}
+		lw->lw_len = len;
+		lw->lw_sum = lastwords_sum(lw);
+		lw->lw_magic = LASTWORDS_MAGIC;
+	}
+	mips_dcache_wbinv_all();
+}
+
+static void
+lastwords_show(void)
+{
+	bool shown = false;
+
+	for (size_t i = 0; i < __arraycount(lastwords_pa); i++) {
+		struct lastwords *lw =
+		    (void *)MIPS_PHYS_TO_KSEG0(lastwords_pa[i]);
+		const bool ok = lw->lw_magic == LASTWORDS_MAGIC &&
+		    lw->lw_len <= sizeof(lw->lw_text) &&
+		    lw->lw_sum == lastwords_sum(lw);
+
+		printf("last words at %#" PRIxPADDR ": %s\n", lastwords_pa[i],
+		    ok ? "kept" : "none");
+		if (ok && !shown) {
+			shown = true;
+			printf("before> ");
+			for (uint32_t j = 0; j < lw->lw_len; j++) {
+				const char c = lw->lw_text[j];
+
+				if (c == '\n' && j + 1 < lw->lw_len)
+					printf("\nbefore> ");
+				else if (c >= ' ' && c < 0x7f)
+					printf("%c", c);
+			}
+			printf("\n");
+		}
+		lw->lw_magic = 0;
+	}
+}
 
 void	mach_init(u_long, u_long, u_long, u_long);
 
@@ -284,14 +372,20 @@ mach_init(u_long arg0, u_long arg1, u_long arg2, u_long arg3)
 	 */
 	physmem = btoc(BCM63381_RAM_USABLE);
 	mem_clusters[0].start = PAGE_SIZE;
+	for (size_t i = 0; i < __arraycount(lastwords_pa); i++) {
+		mem_clusters[i].size = lastwords_pa[i] - mem_clusters[i].start;
+		mem_clusters[i + 1].start = lastwords_pa[i] + LASTWORDS_SIZE;
+	}
 	/* the last usable page holds the loader's TP1 park loop */
-	mem_clusters[0].size = BCM63381_TP1_PARK_PA - PAGE_SIZE;
-	mem_cluster_cnt = 1;
+	mem_cluster_cnt = __arraycount(lastwords_pa) + 1;
+	mem_clusters[mem_cluster_cnt - 1].size = BCM63381_TP1_PARK_PA -
+	    mem_clusters[mem_cluster_cnt - 1].start;
 
 	mips_page_physload(MIPS_KSEG0_START, kernend,
 	    mem_clusters, mem_cluster_cnt, NULL, 0);
 
 	mips_init_msgbuf();
+	lastwords_show();
 	pmap_bootstrap();
 	mips_init_lwp0_uarea();
 
@@ -361,8 +455,7 @@ haltsys:
 	printf("resetting...\n\n");
 	delay(100000);
 
-	/* the message buffer is at the end of RAM, for dmesg after the start */
-	mips_dcache_wbinv_all();
+	lastwords_save();
 	BCM63381_REG(BCM63381_SOFTRST) = BCM63381_SOFTRST_RESET;
 
 	for (;;)

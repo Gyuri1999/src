@@ -159,8 +159,9 @@ bnw_nphy_txcal(struct b43_wldev *dev, bool on)
  *  2  wlc_phy_workarounds_nphy_gainctrl_2057_rev5()
  * For the caller the MAC is suspended.
  */
+/* 0x027 and 0x03d are not among them: reading them stops the kernel */
 static const u16 bnw_rxgain_regs[] = {
-	0x01c, 0x032, 0x02b, 0x041, 0x02c, 0x042, 0x027, 0x03d,
+	0x01c, 0x032, 0x02b, 0x041, 0x02c, 0x042,
 	0x037, 0x2ad, 0x038, 0x2ae, 0x280, 0x283, 0x289, 0x300, 0x301,
 };
 #define	BNW_NRXGAIN	ARRAY_SIZE(bnw_rxgain_regs)
