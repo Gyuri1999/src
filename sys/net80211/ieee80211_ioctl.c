@@ -2427,6 +2427,16 @@ ieee80211_ioctl_set80211(struct ieee80211com *ic, u_long cmd,
 	case IEEE80211_IOC_SCAN_REQ:
 		if (ic->ic_opmode == IEEE80211_M_HOSTAP)	/* XXX ignore */
 			break;
+		/*
+		 * wpa_supplicant is in charge and the station associated: a
+		 * scan would end that.  Answer with what is known already.
+		 */
+		if (ic->ic_opmode == IEEE80211_M_STA &&
+		    ic->ic_state == IEEE80211_S_RUN &&
+		    ic->ic_roaming == IEEE80211_ROAMING_MANUAL) {
+			ieee80211_notify_scan_done(ic);
+			break;
+		}
 		error = ieee80211_setupscan(ic, ic->ic_chan_avail);
 		if (error == 0)		/* XXX background scan */
 			error = ieee80211_new_state(ic, IEEE80211_S_SCAN, -1);

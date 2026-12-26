@@ -308,6 +308,7 @@ wifi_client() {
 	# the channel of the access point stays set and would be the only one
 	# that is scanned
 	ifconfig $WIFI_IF -chan
+	sysctl -w hw.$WIFI_IF.starate=${WIFI_UPRATE:-0} >/dev/null
 	wpa_supplicant -D bsd -i $WIFI_IF -c /etc/wpa_up.conf \
 	    >/tmp/wpa_supplicant.log 2>&1 &
 	echo $! > /var/run/wpa_supplicant.pid
@@ -386,6 +387,11 @@ scan)	# Wi-Fi networks in range, for the dashboard
 		ifconfig $WIFI_IF list scan
 		ifconfig $WIFI_IF down
 	fi
+	exit 0 ;;
+radio)	# state of the uplink radio, for the dashboard
+	sysctl hw.$WIFI_IF.starate hw.$WIFI_IF.starx hw.$WIFI_IF.htstats \
+	    hw.$WIFI_IF.rxdbm hw.$WIFI_IF.rxdbm0 hw.$WIFI_IF.rxdbm1
+	[ -f /tmp/wpa_supplicant.log ] && tail -n 20 /tmp/wpa_supplicant.log
 	exit 0 ;;
 dhcp)	start_dhcp; exit 0 ;;
 dns)	start_dns; exit 0 ;;

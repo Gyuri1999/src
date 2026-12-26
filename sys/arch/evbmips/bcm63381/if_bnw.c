@@ -258,6 +258,9 @@ struct bnw_softc {
 	int			sc_httest;	/* sysctl, BNW_HTTEST_* */
 	u_int			sc_nmcstx[BNW_NMCS], sc_nmcsok[BNW_NMCS];
 	u_int			sc_nmcsrx[BNW_NMCS * 2 + 1];
+	/* station: data frames to us by rate code of the PLCP header */
+	u_int			sc_nstarx[2][16], sc_nstaretry[2][16];
+	int			sc_starate;	/* highest rate, Mb/s; 0 = all */
 	u_int			sc_namsdu;
 	int			sc_rxdbm;	/* last frame of a station */
 	int			sc_rxchain[2];	/* the same for each chain */
@@ -836,6 +839,15 @@ bnw_rx_ic(struct bnw_softc *sc, const struct ieee80211_frame_min *wh)
 	    &sc->sc_ic : &sc->sc_apic;
 }
 
+/* Index of a received rate: 0 to 3 are the CCK rates, or the OFDM code. */
+static int
+bnw_plcp_code(int ofdm, uint8_t plcp)
+{
+	if (ofdm)
+		return plcp & 0xf;
+	return plcp == 0x0a ? 0 : plcp == 0x14 ? 1 : plcp == 0x37 ? 2 : 3;
+}
+
 static void
 bnw_rxeof(struct bnw_softc *sc)
 {
@@ -916,6 +928,20 @@ bnw_rxeof(struct bnw_softc *sc)
 		if ((b[4] & 3) == 2)
 			sc->sc_nmcsrx[MIN(b[BNW_RX_FRAMEOFF + pad] & 0x7f,
 			    BNW_NMCS * 2)]++;
+		if (ic == &sc->sc_ic && (b[4] & 3) < 2 &&
+		    ic->ic_opmode == IEEE80211_M_STA &&
+		    (fc0 & IEEE80211_FC0_TYPE_MASK) ==
+		    IEEE80211_FC0_TYPE_DATA &&
+		    IEEE80211_ADDR_EQ(mtod(m,
+		    struct ieee80211_frame_min *)->i_addr1, ic->ic_myaddr)) {
+			const int c = bnw_plcp_code(b[4] & 3,
+			    b[BNW_RX_FRAMEOFF + pad]);
+
+			sc->sc_nstarx[b[4] & 3][c]++;
+			if (mtod(m, struct ieee80211_frame_min *)->i_fc[1] &
+			    IEEE80211_FC1_RETRY)
+				sc->sc_nstaretry[b[4] & 3][c]++;
+		}
 		ni = ieee80211_find_rxnode(ic,
 		    mtod(m, struct ieee80211_frame_min *));
 		/*
@@ -2573,6 +2599,27 @@ bnw_updateslot(struct ifnet *ifp)
 		    (sc->sc_apic.ic_flags & IEEE80211_F_SHSLOT) != 0));
 }
 
+/*
+ * The rates we say we understand when we join a network.  Some access
+ * points stay at a rate that does not get through to us; without the high
+ * rates in the association request they cannot.
+ */
+static void
+bnw_sta_rates(struct bnw_softc *sc)
+{
+	struct ieee80211com *ic = &sc->sc_ic;
+	const struct ieee80211_rateset *all = &ieee80211_std_rateset_11g;
+	struct ieee80211_rateset *rs = &ic->ic_sup_rates[IEEE80211_MODE_11G];
+	int i, n = 0;
+
+	for (i = 0; i < all->rs_nrates; i++)
+		if (ic->ic_opmode != IEEE80211_M_STA || sc->sc_starate == 0 ||
+		    (all->rs_rates[i] & IEEE80211_RATE_VAL) <=
+		    sc->sc_starate * 2)
+			rs->rs_rates[n++] = all->rs_rates[i];
+	rs->rs_nrates = n;
+}
+
 static int
 bnw_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
 {
@@ -2580,6 +2627,8 @@ bnw_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
 	struct bnw_softc *sc = ic->ic_ifp->if_softc;
 	int error;
 
+	if (nstate == IEEE80211_S_INIT || nstate == IEEE80211_S_SCAN)
+		bnw_sta_rates(sc);
 	callout_stop(&sc->sc_scan_ch);
 	/* it follows us to the next channel, see below */
 	bnw_ap_off(sc);
@@ -3089,6 +3138,61 @@ bnw_sysctl_htstats(SYSCTLFN_ARGS)
 	return sysctl_lookup(SYSCTLFN_CALL(&node));
 }
 
+/*
+ * As a station: data frames received by rate in Mb/s, "all/repeated", and
+ * what became of those that went no further.
+ */
+static int
+bnw_sysctl_starx(SYSCTLFN_ARGS)
+{
+	static const char *const cck[] = { "1", "2", "5.5", "11" };
+	static const struct { uint8_t code, mbps; } ofdm[] = {
+		{ 0xb, 6 }, { 0xf, 9 }, { 0xa, 12 }, { 0xe, 18 },
+		{ 0x9, 24 }, { 0xd, 36 }, { 0x8, 48 }, { 0xc, 54 },
+	};
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	const struct ieee80211_stats *st = &sc->sc_ic.ic_stats;
+	char buf[512];
+	size_t n = 0;
+	int i;
+
+	for (i = 0; i < __arraycount(cck) && n < sizeof(buf); i++)
+		n += snprintf(buf + n, sizeof(buf) - n, "%s:%u/%u ", cck[i],
+		    sc->sc_nstarx[0][i], sc->sc_nstaretry[0][i]);
+	for (i = 0; i < __arraycount(ofdm) && n < sizeof(buf); i++)
+		n += snprintf(buf + n, sizeof(buf) - n, "%u:%u/%u ",
+		    ofdm[i].mbps, sc->sc_nstarx[1][ofdm[i].code],
+		    sc->sc_nstaretry[1][ofdm[i].code]);
+	if (n < sizeof(buf))
+		snprintf(buf + n, sizeof(buf) - n,
+		    "dup %u replay %u nokey %u decap %u",
+		    st->is_rx_dup, st->is_rx_ccmpreplay, sc->sc_nrxnodec,
+		    st->is_rx_decap);
+	node.sysctl_data = buf;
+	node.sysctl_size = strlen(buf) + 1;
+	return sysctl_lookup(SYSCTLFN_CALL(&node));
+}
+
+/* Used from the next association on. */
+static int
+bnw_sysctl_starate(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	int error, val = sc->sc_starate;
+
+	node.sysctl_data = &val;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	/* 6, 12 and 24 are what an access point may insist on */
+	if (val != 0 && (val < 24 || val > 54))
+		return EINVAL;
+	sc->sc_starate = val;
+	return 0;
+}
+
 /* Transmit calibration: 1 = run it now, 0 = take the result out again. */
 static int
 bnw_sysctl_txcal(SYSCTLFN_ARGS)
@@ -3138,6 +3242,14 @@ bnw_sysctl_attach(struct bnw_softc *sc)
 	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
 	    CTLTYPE_STRING, "htstats", SYSCTL_DESCR("802.11n frames by MCS"),
 	    bnw_sysctl_htstats, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
+	    CTLTYPE_STRING, "starx",
+	    SYSCTL_DESCR("as a station: received frames by rate"),
+	    bnw_sysctl_starx, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
+	    CTLTYPE_INT, "starate",
+	    SYSCTL_DESCR("as a station: highest rate in Mb/s, 0 = all"),
+	    bnw_sysctl_starate, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
 	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
 	    CTLTYPE_INT, "ampdurx", SYSCTL_DESCR("accept A-MPDUs"),
 	    bnw_sysctl_ampdurx, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);

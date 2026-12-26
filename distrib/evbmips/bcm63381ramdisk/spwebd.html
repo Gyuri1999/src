@@ -231,6 +231,7 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <button type="button" class="alt" id="wfscan" style="width:100%;margin:2px 0 6px">Αναζήτηση δικτύων</button>
 <div id="wfnets" class="nets hide"></div>
 <div class="row"><label for="wfuppsk">Κωδικός του δικτύου</label><input type="password" id="wfuppsk" maxlength="63" autocomplete="new-password"></div>
+<div class="row"><label for="wfupr">Ταχύτητα λήψης</label><select id="wfupr"><option value="0">Αυτόματα</option><option value="48">Έως 48 Mb/s</option><option value="36">Έως 36 Mb/s</option><option value="24">Έως 24 Mb/s (πιο σταθερή)</option></select></div>
 <p class="note">Το router μπαίνει ως συσκευή στο άλλο δίκτυο (WPA2) και δίνει internet από τις θύρες LAN. Όσο είναι έτσι η θύρα WAN δεν χρησιμοποιείται. Χωρίς repeater δεν εκπέμπει δικό του Wi-Fi.</p><p class="note hide" id="wfrep">Repeater: το δικό σου Wi-Fi είναι στο κανάλι του άλλου δικτύου, με περίπου τη μισή ταχύτητα, και εκπέμπει μόνο όσο το router είναι συνδεδεμένο σε εκείνο.</p></div>
 <button type="submit">Αποθήκευση και άνοιγμα</button> <button type="button" id="wfoff">Κλείσιμο Wi-Fi</button><div class="msg" id="wfmsg"></div></form></section>
 
@@ -547,7 +548,7 @@ function render(s){tables(s);
  if(!dirtyP)[].forEach.call($('ppb').querySelectorAll('input'),function(x){x.checked=!!((s.pass_ports||0)&+x.value);x.disabled=(1<<s.wan_port)===+x.value});
  var rp=c.WIFI_MODE==='repeater',cl=rp||c.WIFI_MODE==='client',wl=ifs.bnw0||{};
  set('wfst',c.WIFI_ON!=='yes'?'Κλειστό':cl?(w.clash==='fatal'?'Ίδια διεύθυνση με το άλλο router':wl.link&&wl.ip?(rp?'Repeater του ':'Συνδεδεμένο στο ')+(s.wifi_upssid||'δίκτυο'):wl.link?'Συνδέθηκε, περιμένει διεύθυνση':'Ψάχνει το '+(s.wifi_upssid||'δίκτυο')+'…'):s.wifi_up?'Εκπέμπει με WPA2':'Ενεργό');
- if(!dirtyF){$('wfssid').value=c.WIFI_SSID||'';$('wfchan').value=c.WIFI_CHAN||'6';$('wfmode').value=rp?'repeater':cl?'client':'ap';$('wfup').value=s.wifi_upssid||'';$('wfuppsk').placeholder=s.wifi_upssid?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'8 έως 63 χαρακτήρες';wfmode();$('wfpsk').placeholder=s.wifi_psk?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'8 έως 63 χαρακτήρες'}
+ if(!dirtyF){$('wfssid').value=c.WIFI_SSID||'';$('wfchan').value=c.WIFI_CHAN||'6';$('wfmode').value=rp?'repeater':cl?'client':'ap';$('wfup').value=s.wifi_upssid||'';$('wfupr').value=c.WIFI_UPRATE||'0';$('wfuppsk').placeholder=s.wifi_upssid?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'8 έως 63 χαρακτήρες';wfmode();$('wfpsk').placeholder=s.wifi_psk?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'8 έως 63 χαρακτήρες'}
  var ms=s.mqtt_state||'';set('mqst',c.MQTT_ON!=='yes'?'Κλειστό':ms.indexOf('connected')===0?'Συνδεδεμένο':ms.indexOf('refused')===0?'Ο broker δεν δέχτηκε χρήστη ή κωδικό':ms.indexOf('no answer')===0||ms.indexOf('cannot find')===0?'Ο broker δεν απαντά':ms.indexOf('lost')===0?'Χάθηκε η σύνδεση':'Συνδέεται…');
  $('mqst').title=ms;
  if(!dirtyM){$('mqhost').value=c.MQTT_HOST||'';$('mqport').value=c.MQTT_PORT||'1883';$('mquser').value=c.MQTT_USER||'';$('mqpass').placeholder=s.mqtt_pass?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'κενό αν ο broker δεν θέλει'}
@@ -568,7 +569,7 @@ $('wfmode').addEventListener('change',wfmode);
 function wfsave(on){
  if(on&&$('wfmode').value==='repeater'&&!confirm('Το router θα πάρει internet από το άλλο Wi-Fi και θα εκπέμπει το δικό σου μόνο όσο είναι συνδεδεμένο. Κράτα και ένα καλώδιο για την πρώτη φορά. Συνέχεια;'))return;
  if(on&&$('wfmode').value==='client'&&!confirm('Το router θα πάρει internet από το Wi-Fi και θα σταματήσει να εκπέμπει δικό του. Θα το βρίσκεις μόνο με καλώδιο. Συνέχεια;'))return;
- req('POST','/api/wifi',form({on:on?'yes':'no',ssid:$('wfssid').value.trim(),chan:$('wfchan').value,psk:$('wfpsk').value,mode:$('wfmode').value,upssid:$('wfup').value,uppsk:$('wfuppsk').value}),function(st,r){
+ req('POST','/api/wifi',form({on:on?'yes':'no',ssid:$('wfssid').value.trim(),chan:$('wfchan').value,psk:$('wfpsk').value,mode:$('wfmode').value,upssid:$('wfup').value,uppsk:$('wfuppsk').value,uprate:$('wfupr').value}),function(st,r){
   if(st===200){dirtyF=false;$('wfpsk').value='';$('wfuppsk').value='';msg('wfmsg',true,on?'Αποθηκεύτηκε. Το Wi-Fi ξεκινά σε λίγα δευτερόλεπτα.':'Το Wi-Fi έκλεισε.');setTimeout(poll,8000)}else msg('wfmsg',false,why(st,r))})}
 $('fwf').addEventListener('submit',function(e){e.preventDefault();wfsave(true)});
 function nets(out){var seen={},list=[],re=/^(.*?)\s+((?:[0-9a-f]{2}:){5}[0-9a-f]{2})\s+(\d+)\s+\S+\s+(-?\d+):-?\d+\s+\d+\s+(\S+)\s*(.*)$/i;

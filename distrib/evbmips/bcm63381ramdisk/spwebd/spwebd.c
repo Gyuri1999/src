@@ -1073,7 +1073,7 @@ api_wifi(int fd, struct kv *f)
 	const char *on = kv_get(f, "on"), *ssid = kv_get(f, "ssid");
 	const char *psk = kv_get(f, "psk"), *p;
 	const char *mode = kv_get(f, "mode"), *upssid = kv_get(f, "upssid");
-	const char *uppsk = kv_get(f, "uppsk");
+	const char *uppsk = kv_get(f, "uppsk"), *uprate = kv_get(f, "uprate");
 	bool client, repeater;
 	char s[8];
 	size_t l;
@@ -1097,6 +1097,13 @@ api_wifi(int fd, struct kv *f)
 
 	if (on == NULL || (strcmp(on, "yes") != 0 && strcmp(on, "no") != 0) ||
 	    ssid == NULL || !num(kv_get(f, "chan"), 1, 11, &chan)) {
+		reply_err(fd, 400, "invalid");
+		return;
+	}
+	/* highest rate from the other network; not given: as it was */
+	if (uprate != NULL && strcmp(uprate, "0") != 0 &&
+	    strcmp(uprate, "24") != 0 && strcmp(uprate, "36") != 0 &&
+	    strcmp(uprate, "48") != 0 && strcmp(uprate, "54") != 0) {
 		reply_err(fd, 400, "invalid");
 		return;
 	}
@@ -1170,6 +1177,8 @@ api_wifi(int fd, struct kv *f)
 	kv_set(&conf, "WIFI_ON", on);
 	kv_set(&conf, "WIFI_MODE", repeater ? "repeater" :
 	    client ? "client" : "ap");
+	if (uprate != NULL)
+		kv_set(&conf, "WIFI_UPRATE", uprate);
 	kv_set(&conf, "WIFI_SSID", ssid);
 	snprintf(s, sizeof(s), "%ld", chan);
 	kv_set(&conf, "WIFI_CHAN", s);
@@ -3005,6 +3014,10 @@ api_tool(int fd, struct kv *f)
 		argv[n++] = __UNCONST("/bin/sh");
 		argv[n++] = __UNCONST("/etc/rc.router");
 		argv[n++] = __UNCONST("scan");
+	} else if (strcmp(tool, "radio") == 0) {
+		argv[n++] = __UNCONST("/bin/sh");
+		argv[n++] = __UNCONST("/etc/rc.router");
+		argv[n++] = __UNCONST("radio");
 	} else if (strcmp(tool, "arp") == 0) {
 		argv[n++] = __UNCONST("/usr/sbin/arp");
 		argv[n++] = __UNCONST("-an");
