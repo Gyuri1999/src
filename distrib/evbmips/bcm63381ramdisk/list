@@ -65,6 +65,7 @@ PROG	usr/sbin/spdnsd
 PROG	usr/sbin/spwebd
 PROG	usr/sbin/spupdate
 PROG	usr/sbin/spmqtt
+PROG	usr/sbin/spwatch
 PROG	usr/sbin/hostapd
 PROG	usr/sbin/wpa_supplicant
 PROG	usr/sbin/tcpdump
@@ -84,6 +85,7 @@ SPECIAL	npfctl		srcdir	usr.sbin/npf/npfctl
 SPECIAL	spdhcpd		srcdir	distrib/evbmips/bcm63381ramdisk/spdhcpd
 SPECIAL	spdnsd		srcdir	distrib/evbmips/bcm63381ramdisk/spdnsd
 SPECIAL	spmqtt		srcdir	distrib/evbmips/bcm63381ramdisk/spmqtt
+SPECIAL	spwatch		srcdir	distrib/evbmips/bcm63381ramdisk/spwatch
 SPECIAL	spwebd		srcdir	distrib/evbmips/bcm63381ramdisk/spwebd
 SPECIAL	spupdate	srcdir	distrib/evbmips/bcm63381ramdisk/spupdate
 SPECIAL	tcpdump		srcdir	external/bsd/tcpdump/bin

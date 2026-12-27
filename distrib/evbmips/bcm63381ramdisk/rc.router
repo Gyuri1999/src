@@ -126,6 +126,14 @@ start_mqtt() {
 	echo $! > /var/run/spmqtt.pid
 }
 
+# Is the Internet there, and the clock (SNTP): /tmp/watch.json
+start_watch() {
+	stop spwatch
+	[ "${WATCH_ON:-yes}" = yes ] || return 0
+	spwatch -f >>/tmp/spwatch.log 2>&1 &
+	echo $! > /var/run/spwatch.pid
+}
+
 WIFI_IF=bnw0
 WIFI_AP2=bnw1	# access point of the repeater
 VPN_IF=wg0
@@ -473,6 +481,7 @@ start_lan1
 [ "$VPN_ON" = yes ] && vpn_up
 set_limits
 start_mqtt
+start_watch
 
 echo "rc.router: LAN $LAN_IP on $LAN_IF, DHCP $DHCP_ON $DHCP_RANGE, DNS on $LAN_IP"
 echo "rc.router: WAN $WAN_IF (port $WAN_PORT) by DHCP, NAT on; log in /tmp/wan.log"

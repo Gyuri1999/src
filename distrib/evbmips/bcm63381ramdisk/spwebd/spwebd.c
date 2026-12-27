@@ -33,6 +33,7 @@
 
 #include <sys/types.h>
 #include <sys/param.h>
+#include <sys/ioctl.h>
 #include <sys/reboot.h>
 #include <sys/sched.h>
 #include <sys/socket.h>
@@ -45,6 +46,8 @@
 #include <net/if_dl.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <net80211/ieee80211.h>
+#include <net80211/ieee80211_ioctl.h>
 #include <uvm/uvm_extern.h>
 
 #include <ctype.h>
@@ -504,6 +507,105 @@ status_acct(struct buf *b)
 	bput(b, ",", 1);
 }
 
+static bool
+printable(const char *s, size_t min, size_t max)
+{
+	size_t l = strlen(s);
+
+	if (l < min || l > max)
+		return false;
+	for (; *s; s++)
+		if ((u_char)*s < 0x20 || (u_char)*s > 0x7e)
+			return false;
+	return true;
+}
+
+/*
+ * The networks the Wi-Fi may join, in wpa_up.conf: wpa_supplicant takes the
+ * one with the highest priority of those in range, the last one chosen in
+ * the dashboard.  Its name is also in wifi_up.ssid.
+ */
+#define MAXUPNET	8
+
+struct upnet {
+	char	ssid[33];
+	char	psk[64];
+};
+
+static int
+upnets_load(struct upnet *t)
+{
+	char *f = readfile(upconf, 8192), *l, *next, *e;
+	int n = 0;
+
+	if (f == NULL)
+		return 0;
+	memset(t, 0, MAXUPNET * sizeof(*t));
+	for (l = f; l != NULL && n < MAXUPNET; l = next) {
+		if ((next = strchr(l, '\n')) != NULL)
+			*next++ = '\0';
+		while (*l == '\t' || *l == ' ')
+			l++;
+		if (strncmp(l, "ssid=", 5) == 0) {
+			u_int c;
+			int i = 0;
+
+			for (l += 5; i < 32 && sscanf(l, "%2x", &c) == 1 &&
+			    l[1] != '\0'; l += 2)
+				t[n].ssid[i++] = (char)c;
+			t[n].ssid[i] = '\0';
+		} else if (strncmp(l, "psk=\"", 5) == 0 &&
+		    (e = strrchr(l + 5, '"')) != NULL) {
+			*e = '\0';
+			strlcpy(t[n].psk, l + 5, sizeof(t[n].psk));
+		} else if (*l == '}') {
+			if (t[n].ssid[0] != '\0' && t[n].psk[0] != '\0')
+				n++;
+			else
+				memset(&t[n], 0, sizeof(t[n]));
+		}
+	}
+	explicit_memset(f, 0, strlen(f));
+	free(f);
+	return n;
+}
+
+static bool
+upnets_save(const struct upnet *t, int n)
+{
+	struct buf b = { NULL, 0, 0 };
+	char name[40];
+	bool ok;
+
+	if (n == 0) {
+		unlink(upssidfile);
+		return unlink(upconf) == 0 || errno == ENOENT;
+	}
+	for (int i = 0; i < n; i++) {
+		bprintf(&b, "network={\n\tssid=");
+		for (const char *p = t[i].ssid; *p; p++)
+			bprintf(&b, "%02x", (u_char)*p);
+		bprintf(&b, "\n\tscan_ssid=1\n\tkey_mgmt=WPA-PSK\n"
+		    "\tproto=RSN\n\tpsk=\"%s\"\n\tpriority=%d\n}\n",
+		    t[i].psk, n - i);
+	}
+	snprintf(name, sizeof(name), "%s\n", t[0].ssid);
+	ok = b.p != NULL && writefile(upconf, b.p, 0600) &&
+	    writefile(upssidfile, name, 0644);
+	free(b.p);
+	return ok;
+}
+
+static int
+upnets_find(const struct upnet *t, int n, const char *ssid)
+{
+
+	for (int i = 0; i < n; i++)
+		if (strcmp(t[i].ssid, ssid) == 0)
+			return i;
+	return -1;
+}
+
 static void
 status_wifi(struct buf *b)
 {
@@ -520,6 +622,37 @@ status_wifi(struct buf *b)
 	/* the network to join (never its passphrase), the Internet interface */
 	bkv(b, "wifi_upssid", up != NULL && access(upconf, F_OK) == 0 ? up : "");
 	bkv(b, "uplink", ul != NULL && *ul != '\0' ? ul : "wan0");
+	/* the one it is on, and all it knows */
+	{
+		struct ieee80211_nwid nw;
+		struct ifreq ifr;
+		struct upnet t[MAXUPNET];
+		char now[IEEE80211_NWID_LEN + 1] = "";
+		int s = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0), n;
+
+		memset(&ifr, 0, sizeof(ifr));
+		memset(&nw, 0, sizeof(nw));
+		strlcpy(ifr.ifr_name, "bnw0", sizeof(ifr.ifr_name));
+		ifr.ifr_data = (void *)&nw;
+		if (s >= 0 && ioctl(s, SIOCG80211NWID, &ifr) == 0 &&
+		    nw.i_len <= IEEE80211_NWID_LEN) {
+			memcpy(now, nw.i_nwid, nw.i_len);
+			now[nw.i_len] = '\0';
+		}
+		if (s >= 0)
+			close(s);
+		if (printable(now, 1, 32))
+			bkv(b, "wifi_now", now);
+		n = upnets_load(t);
+		bprintf(b, "\"wifi_nets\":[");
+		for (int i = 0; i < n; i++) {
+			bstr(b, t[i].ssid);
+			bput(b, ",", 1);
+		}
+		explicit_memset(t, 0, sizeof(t));
+		bend(b, ']');
+		bput(b, ",", 1);
+	}
 	free(up);
 	free(ul);
 }
@@ -917,36 +1050,65 @@ api_wanport(int fd, struct kv *f)
  * The name goes in as hex, so nothing in it can break out of the file;
  * a quoted passphrase ends at the last quote of its line.
  */
+/* this network first; without a passphrase it must be a known one */
 static bool
 upconf_save(const char *ssid, const char *psk)
 {
-	struct buf b = { NULL, 0, 0 }, n = { NULL, 0, 0 };
+	struct upnet t[MAXUPNET + 1], x;
+	int n = upnets_load(t), i = upnets_find(t, n, ssid);
 	bool ok;
 
-	bprintf(&b, "network={\n\tssid=");
-	for (const char *p = ssid; *p; p++)
-		bprintf(&b, "%02x", (u_char)*p);
-	bprintf(&b, "\n\tscan_ssid=1\n\tkey_mgmt=WPA-PSK\n\tproto=RSN\n"
-	    "\tpsk=\"%s\"\n}\n", psk);
-	bprintf(&n, "%s\n", ssid);
-	ok = b.p != NULL && n.p != NULL && writefile(upconf, b.p, 0600) &&
-	    writefile(upssidfile, n.p, 0644);
-	free(b.p);
-	free(n.p);
+	memset(&x, 0, sizeof(x));
+	if (i >= 0)
+		x = t[i];
+	else if (psk == NULL)
+		return false;
+	else
+		i = n < MAXUPNET ? n++ : n - 1;	/* the oldest goes */
+	strlcpy(x.ssid, ssid, sizeof(x.ssid));
+	if (psk != NULL)
+		strlcpy(x.psk, psk, sizeof(x.psk));
+	memmove(&t[1], &t[0], (size_t)i * sizeof(t[0]));
+	t[0] = x;
+	ok = upnets_save(t, n);
+	explicit_memset(t, 0, sizeof(t));
+	explicit_memset(&x, 0, sizeof(x));
 	return ok;
 }
 
-static bool
-printable(const char *s, size_t min, size_t max)
+/* forget one of the networks */
+static void
+api_wifinet(int fd, struct kv *f)
 {
-	size_t l = strlen(s);
+	struct kv conf = { 0 };
+	struct upnet t[MAXUPNET];
+	const char *ssid = kv_get(f, "forget"), *on, *mode;
+	int n = upnets_load(t), i;
+	bool client, ok;
 
-	if (l < min || l > max)
-		return false;
-	for (; *s; s++)
-		if ((u_char)*s < 0x20 || (u_char)*s > 0x7e)
-			return false;
-	return true;
+	i = ssid == NULL ? -1 : upnets_find(t, n, ssid);
+	kv_load(&conf, conffile);
+	on = kv_get(&conf, "WIFI_ON");
+	mode = kv_get(&conf, "WIFI_MODE");
+	client = on != NULL && strcmp(on, "yes") == 0 && mode != NULL &&
+	    strcmp(mode, "ap") != 0;
+	kv_free(&conf);
+	if (i < 0 || (client && n == 1)) {
+		explicit_memset(t, 0, sizeof(t));
+		reply_err(fd, 400, i < 0 ? "invalid" : "lastnet");
+		return;
+	}
+	n--;
+	memmove(&t[i], &t[i + 1], (size_t)(n - i) * sizeof(t[0]));
+	ok = upnets_save(t, n);
+	explicit_memset(t, 0, sizeof(t));
+	if (!ok) {
+		reply_err(fd, 500, "save");
+		return;
+	}
+	reply_json(fd, 200, "{\"saved\":true}");
+	if (client)
+		run_rc("wifi on");
 }
 
 /*
@@ -1142,16 +1304,12 @@ api_wifi(int fd, struct kv *f)
 		reply_err(fd, 400, "nopsk");
 		return;
 	}
-	/* the network to join: a new name needs its passphrase again */
+	/* the network to join: a new name needs its passphrase */
 	if (upssid != NULL && *upssid != '\0') {
-		char *old = readfile(upssidfile, 64);
-		bool same;
+		struct upnet t[MAXUPNET];
+		const bool known = upnets_find(t, upnets_load(t), upssid) >= 0;
 
-		if (old != NULL)
-			old[strcspn(old, "\n")] = '\0';
-		same = old != NULL && strcmp(old, upssid) == 0 &&
-		    access(upconf, F_OK) == 0;
-		free(old);
+		explicit_memset(t, 0, sizeof(t));
 		if (!printable(upssid, 1, 32)) {
 			reply_err(fd, 400, "upssid");
 			return;
@@ -1165,8 +1323,11 @@ api_wifi(int fd, struct kv *f)
 				reply_err(fd, 500, "save");
 				return;
 			}
-		} else if (!same) {
+		} else if (!known) {
 			reply_err(fd, 400, "uppsk");
+			return;
+		} else if (!upconf_save(upssid, NULL)) {
+			reply_err(fd, 500, "save");
 			return;
 		}
 	}
@@ -3473,6 +3634,13 @@ handle(int fd)
 		api_tool_get(fd);
 		return;
 	}
+	if (get && strcmp(r.path, "/api/watch") == 0) {
+		char *w = readfile("/tmp/watch.json", 65536);	/* spwatch */
+
+		reply_json(fd, 200, w != NULL && *w != '\0' ? w : "{}");
+		free(w);
+		return;
+	}
 	if (get && strcmp(r.path, "/api/backup") == 0) {
 		api_backup(fd);
 		return;
@@ -3535,6 +3703,8 @@ handle(int fd)
 		api_mirror(fd, &form);
 	else if (strcmp(r.path, "/api/wifi") == 0)
 		api_wifi(fd, &form);
+	else if (strcmp(r.path, "/api/wifinet") == 0)
+		api_wifinet(fd, &form);
 	else if (strcmp(r.path, "/api/mqtt") == 0)
 		api_mqtt(fd, &form);
 	else if (strcmp(r.path, "/api/block") == 0)
