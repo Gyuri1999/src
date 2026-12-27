@@ -258,6 +258,16 @@ vpn_up() {
 	start_dns
 }
 
+# The network the Internet comes from may use the addresses of the LAN
+# (192.168.1.x is common).  dhcpcd then takes over the /24 route, and
+# removes it when it goes: the LAN had no route any more, and nothing but
+# DHCP answered.  Two /25 routes win over the /24, whoever has it, and
+# stay for good.
+lan_routes() {
+	route add -net ${LAN_IP%.*}.0/25 -iface $LAN_IP >/dev/null 2>&1
+	route add -net ${LAN_IP%.*}.128/25 -iface $LAN_IP >/dev/null 2>&1
+}
+
 # Where the Internet comes from: the WAN port, or the Wi-Fi as a client
 # of another network.  npf and dhcpcd get a copy of their configuration
 # with that interface in place of wan0.
@@ -269,9 +279,7 @@ uplink() {
 	done
 	sleep 1
 	echo $1 > /tmp/uplink
-	# see dhcpcd-hook: routes that keep the LAN reachable
-	route delete -net ${LAN_IP%.*}.0/25 >/dev/null 2>&1
-	route delete -net ${LAN_IP%.*}.128/25 >/dev/null 2>&1
+	lan_routes
 	echo "state=down" > /tmp/wan.state
 	rm -f /tmp/uplink2 /tmp/wan2.state
 	if [ "$2" = second ]; then
@@ -564,6 +572,7 @@ esac
 mkdir -p /var/run
 hostname $HOSTNAME
 ifconfig $LAN_IF inet $LAN_IP netmask $LAN_MASK up
+lan_routes
 sysctl -w hw.bcmeth0.wan_port=$WAN_PORT >/dev/null
 # LAN ports that belong to another router (see the dashboard)
 [ "${PASS_PORTS:-0}" != 0 ] && \

@@ -26,23 +26,19 @@ BOUND|RENEW|REBIND|REBOOT|STATIC)
 		done
 		mv /etc/resolv.conf.new /etc/resolv.conf
 	fi
-	# The network joined over Wi-Fi may use the same addresses as the LAN
-	# (192.168.1.x is common).  Its /24 route then hides the LAN; two /25
-	# routes on the LAN side win over it, and only the gateway is reached
-	# on the Wi-Fi side.  If the gateway has the router's own address
-	# there is no way out: the dashboard says so.
+	# The network of the uplink, by Wi-Fi or cable, may use the same
+	# addresses as the LAN (192.168.1.x is common).  The two /25 routes of
+	# rc.router keep the LAN reachable then, and only the gateway is
+	# reached on the other side.  If the gateway has the router's own
+	# address there is no way out: the dashboard says so.
 	clash=no
 	. /etc/router.conf
 	lan=${LAN_IP%.*}
-	if [ "$interface" != wan0 ] && [ "${new_ip_address%.*}" = "$lan" ]; then
+	if [ "${new_ip_address%.*}" = "$lan" ]; then
 		if [ "$new_routers" = "$LAN_IP" ]; then
 			clash=fatal
 		else
 			clash=yes
-			route delete -net $lan.0/25 >/dev/null 2>&1
-			route delete -net $lan.128/25 >/dev/null 2>&1
-			route add -net $lan.0/25 -iface $LAN_IP >/dev/null
-			route add -net $lan.128/25 -iface $LAN_IP >/dev/null
 			# the gateway is inside those: keep it on the Wi-Fi
 			for r in $new_routers; do
 				route delete -host $r >/dev/null 2>&1

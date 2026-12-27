@@ -395,6 +395,7 @@ function flowset(e,bps){var lv=Math.log(1+bps*8/1000)/Math.LN10,on=bps*8>=800;e.
  e.style.strokeWidth=(2+lv*1.1).toFixed(1);e.style.animationDuration=Math.max(.22,2.6-.5*lv).toFixed(2)+'s'}
 var ICO={net:'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M3 12h18M12 3c-6 6-6 12 0 18M12 3c6 6 6 12 0 18',up:'M3 14h18v6H3zM7 17h.1M11 17h.1M7 14V6M17 14V6',lan:'M5 5h14v10H5zM2 19h20',wifi:'M3 10c5-5 13-5 18 0M6.5 13.5c3-3 8-3 11 0M10 17c1-1 3-1 4 0M12 20h.1'};
 function health(s){var w=s.wan||{},o=((waD||{}).o||[]).filter(function(x){return x[3]})[0];
+ if(w.clash==='fatal')return ['b','Το άλλο router έχει την ίδια διεύθυνση με το Speedport ('+((s.conf||{}).LAN_IP||'192.168.1.1')+'). Άλλαξέ τη σε εκείνο'];
  if(w.state!=='up')return ['b',s.wifi_client?'Το Speedport ψάχνει ή συνδέεται στο άλλο Wi-Fi':s.wifi_fallback?'Δεν βρέθηκε το άλλο Wi-Fi. Διάλεξε δίκτυο στην καρτέλα Wi-Fi':'Δεν υπάρχει σύνδεση στη θύρα WAN'];
  if(waD&&waD.down)return o&&o[2]==='net'?['a','Το άλλο router απαντά, αλλά το internet όχι']:['b','Το άλλο router δεν απαντά'];
  return waD&&waD.now&&(waD.b||[]).length?['','Η διαδρομή ως το internet δουλεύει']:['?','Μετράει τη σύνδεση…']}
