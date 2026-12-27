@@ -55,6 +55,12 @@ pre.out{margin:10px 0 0;padding:10px 12px;max-height:340px;overflow:auto;font:12
 .wire{fill:none;stroke:var(--line);stroke-width:1}.flow{fill:none;stroke-linecap:round;stroke-dasharray:1 13;stroke-width:3;opacity:.18;transition:stroke-width .6s,opacity .6s}
 .flow.on{opacity:1;animation:flow 2s linear infinite}.flow.rev.on{animation-direction:reverse}@keyframes flow{to{stroke-dashoffset:-14}}
 .fd{stroke:var(--dl)}.fu{stroke:var(--ul)}.k{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}.fdk{background:var(--dl)}.fuk{background:var(--ul)}
+.wire{transition:stroke .4s}.wire.idk{stroke-dasharray:3 5}.wire.bad{stroke:var(--bad);stroke-width:3;stroke-dasharray:7 6}.cut{display:none}.cut.on{display:inline}.cut circle{fill:var(--bad)}.cut path{stroke:var(--panel);stroke-width:2.2;stroke-linecap:round;fill:none}
+.cut.on circle{animation:beat 1.2s ease-in-out infinite}@keyframes beat{50%{r:13px}}.map .ico{fill:none;stroke:var(--accent);stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.ears{fill:var(--fur);stroke:var(--accent);stroke-width:1.5;stroke-linejoin:round;display:none}[data-theme=cat] .ears{display:inline}
+.map{transition:opacity .4s}.map.dim{opacity:.35}.map.dim .flow{animation-play-state:paused}.mapst{display:flex;align-items:center;justify-content:center;gap:9px;font-weight:600;margin:4px 0 10px;text-align:center}.mapst .dot{flex:none}
+.chg{width:100%;height:auto;display:block}.chg text{font:11px sans-serif;fill:var(--muted)}.chg text.n{fill:var(--ink);font-weight:600;paint-order:stroke;stroke:var(--panel);stroke-width:3px;stroke-linejoin:round}.chg .ax{stroke:var(--line);stroke-width:1}
+.chg .ap{fill:var(--muted);fill-opacity:.12;stroke:var(--muted);stroke-width:1.5;transform-origin:50% 100%;animation:grow .7s cubic-bezier(.2,.8,.3,1) backwards}.chg .ap.me{fill:var(--accent);fill-opacity:.22;stroke:var(--accent);stroke-width:2}.chg .ap:hover{fill-opacity:.4}@keyframes grow{from{transform:scaleY(0)}}
+.chq{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0}.chq>div{border:1px solid var(--line);border-radius:var(--rs);padding:8px 10px;font-size:13px}.chq b{display:block}.chq .bar{margin-top:6px}.chq .best{border-color:var(--good)}.chq .best b{color:var(--good)}
 .legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:13px;margin:8px 0 4px}.legend .muted{color:var(--muted);margin-left:auto}
 .graph{width:100%;height:110px;display:block;border-bottom:1px solid var(--line)}.graph .ga{fill:var(--soft);stroke:none}.graph .gx{stroke:var(--muted);stroke-width:1;vector-effect:non-scaling-stroke}.graph .gl{fill:none;stroke-width:2;vector-effect:non-scaling-stroke;stroke-linejoin:round}
 .gauges{display:flex;flex-wrap:wrap;gap:10px 22px;margin-top:12px;font-size:13px}.gauge{display:flex;align-items:center;gap:8px;flex:1;min-width:190px}.gauge span{color:var(--muted);min-width:56px}
@@ -170,7 +176,8 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <nav class="tabs" id="tabs" role="tablist" aria-label="Ενότητες"></nav>
 <section class="panel kpis"><h2>Σύνοψη</h2><div class="kpi"><span>Internet</span><b id="kn">—</b></div><div class="kpi"><span>Wi-Fi</span><b id="kw">—</b></div><div class="kpi"><span>Συσκευές</span><b id="kd">—</b></div><div class="kpi"><span>Ανοιχτό εδώ και</span><b id="ku">—</b></div></section>
 <section class="panel"><h2>Ζωντανή κίνηση</h2>
-<div class="scroll"><svg id="map" class="map" viewBox="0 30 720 140" role="img" aria-label="Χάρτης κίνησης δικτύου"></svg></div>
+<div class="scroll"><svg id="map" class="map" viewBox="0 30 720 140" role="img" aria-label="Χάρτης: Internet, άλλο router, Speedport, συσκευές"></svg></div>
+<div class="mapst"><span class="dot" id="mapdot"></span><span id="mapst">—</span></div>
 <div class="legend"><span><i class="k fdk"></i>Λήψη <b id="gd">—</b></span><span><i class="k fuk"></i>Αποστολή <b id="gu">—</b></span><span class="muted" id="gnote">κορυφή <b id="gmax">—</b> · τελευταία 3 λεπτά</span></div>
 <svg id="graph" class="graph" viewBox="0 0 720 110" preserveAspectRatio="none" aria-hidden="true"></svg>
 <h2 style="margin-top:16px">Κίνηση ανά συσκευή</h2><div id="dvb" class="devs"><div class="note">Μετράει…</div></div>
@@ -265,6 +272,11 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <button type="submit">Αλλαγή</button><div class="msg" id="ppmsg"></div></form>
 <p class="note">Διάλεξε δύο ή περισσότερες θύρες: στη μία βάζεις το άλλο router, στις άλλες τις συσκευές που θα παίρνουν internet από εκείνο. Οι θύρες αυτές μιλάνε μόνο μεταξύ τους· δεν βλέπουν το Speedport ούτε το panel.</p></section>
 </div>
+<section class="panel" id="chsec"><h2>Κανάλια γύρω σου</h2>
+<button type="button" class="alt" id="chgo">Σάρωση καναλιών</button><div class="msg" id="chmsg"></div>
+<div id="chbox" class="hide"><svg id="chg" class="chg" role="img" aria-label="Δίκτυα Wi-Fi ανά κανάλι και σήμα"></svg>
+<div class="chq" id="chq"></div><div class="scroll"><table><thead><tr><th>Δίκτυο</th><th>Κανάλι</th><th style="text-align:right">Σήμα</th></tr></thead><tbody id="chtb"></tbody></table></div>
+<p class="note" id="chnote"></p></div></section>
 
 <section class="panel"><h2>Απομόνωση από το δίκτυο του σπιτιού</h2><div class="big" id="isst">—</div>
 <p class="note" style="margin:8px 0 12px">Με την απομόνωση, οι συσκευές πίσω από αυτό το router βγαίνουν στο internet αλλά δεν βλέπουν τις συσκευές του δικτύου από το οποίο παίρνει internet (το κεντρικό router του σπιτιού και ό,τι είναι πάνω του).</p>
@@ -362,7 +374,7 @@ function set(i,v){var e=$(i),t=String((v===undefined||v===null||v==='')?'—':v)
  if(e.classList.contains('big')){e.classList.remove('tick');void e.offsetWidth;e.classList.add('tick')}}
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
 function show(id,on){$(id).classList.toggle('hide',!on)}
-var TABS=[['ov','Επισκόπηση',['Σύνοψη','Ζωντανή κίνηση','Σταθερότητα σύνδεσης','Internet (WAN)','Σύστημα','Θύρες','Κίνηση δικτύου']],['dev','Συσκευές',['Συσκευές στο δίκτυο','Συσκευές','DHCP server','Όριο ταχύτητας','Σταθερές διευθύνσεις']],['wifi','Wi-Fi',['Wi-Fi']],['net','Internet και θύρες',['Θύρα WAN','Απομόνωση από το δίκτυο του σπιτιού','VPN (WireGuard)','Port forwarding']],['flt','DNS και φίλτρο',['Διακομιστές DNS','Φίλτρο DNS']],['tool','Εργαλεία',['Εργαλεία τεχνικού','Tap · αντίγραφο κίνησης']],['sys','Ρυθμίσεις',['Όνομα router','Home Assistant (MQTT)','Κωδικός panel','Αντίγραφο ρυθμίσεων','Αναβάθμιση','Επανεκκίνηση']]];
+var TABS=[['ov','Επισκόπηση',['Σύνοψη','Ζωντανή κίνηση','Σταθερότητα σύνδεσης','Internet (WAN)','Σύστημα','Θύρες','Κίνηση δικτύου']],['dev','Συσκευές',['Συσκευές στο δίκτυο','Συσκευές','DHCP server','Όριο ταχύτητας','Σταθερές διευθύνσεις']],['wifi','Wi-Fi',['Wi-Fi','Κανάλια γύρω σου']],['net','Internet και θύρες',['Θύρα WAN','Απομόνωση από το δίκτυο του σπιτιού','VPN (WireGuard)','Port forwarding']],['flt','DNS και φίλτρο',['Διακομιστές DNS','Φίλτρο DNS']],['tool','Εργαλεία',['Εργαλεία τεχνικού','Tap · αντίγραφο κίνησης']],['sys','Ρυθμίσεις',['Όνομα router','Home Assistant (MQTT)','Κωδικός panel','Αντίγραφο ρυθμίσεων','Αναβάθμιση','Επανεκκίνηση']]];
 function tab(id){var ok=TABS.some(function(t){return t[0]===id});if(!ok)id='ov';
  [].forEach.call($('main').querySelectorAll('section.panel'),function(p){p.classList.toggle('tabhide',p.getAttribute('data-tab')!==id)});
  [].forEach.call($('main').querySelectorAll('.grid'),function(g){var v=[].filter.call(g.children,function(p){p.style.gridColumn='';return !p.classList.contains('tabhide')});if(v.length%2)v[v.length-1].style.gridColumn='1/-1'});
@@ -375,33 +387,48 @@ function tab(id){var ok=TABS.some(function(t){return t[0]===id});if(!ok)id='ov';
 function key(){return sessionStorage.getItem('spkey')||''}
 function dur(s){s=Math.max(0,Math.floor(s));var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return (d?d+'η ':'')+(h?h+'ω ':'')+m+'λ'+(d?'':' '+(s%60)+'δ')}
 function bytes(n){return n>=1073741824?(n/1073741824).toFixed(2)+' GB':n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?(n/1024).toFixed(0)+' KB':n+' B'}
-var hist=[],mapSig='',NS='http://www.w3.org/2000/svg';
+var waD=null,hist=[],mapSig='',NS='http://www.w3.org/2000/svg';
 function svg(t,a,x){var e=document.createElementNS(NS,t);for(var k in a)e.setAttribute(k,a[k]);if(x!==undefined)e.textContent=x;return e}
 function flowset(e,bps){var lv=Math.log(1+bps*8/1000)/Math.LN10,on=bps*8>=800;e.classList.toggle('on',on);
  e.style.strokeWidth=(2+lv*1.1).toFixed(1);e.style.animationDuration=Math.max(.22,2.6-.5*lv).toFixed(2)+'s'}
+var ICO={net:'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M3 12h18M12 3c-6 6-6 12 0 18M12 3c6 6 6 12 0 18',up:'M3 14h18v6H3zM7 17h.1M11 17h.1M7 14V6M17 14V6',lan:'M5 5h14v10H5zM2 19h20',wifi:'M3 10c5-5 13-5 18 0M6.5 13.5c3-3 8-3 11 0M10 17c1-1 3-1 4 0M12 20h.1'};
+function health(s){var w=s.wan||{},o=((waD||{}).o||[]).filter(function(x){return x[3]})[0];
+ if(w.state!=='up')return ['b',s.wifi_client?'Το Speedport ψάχνει ή συνδέεται στο άλλο Wi-Fi':'Δεν υπάρχει σύνδεση στη θύρα WAN'];
+ if(waD&&waD.down)return o&&o[2]==='net'?['a','Το άλλο router απαντά, αλλά το internet όχι']:['b','Το άλλο router δεν απαντά'];
+ return waD&&waD.now&&(waD.b||[]).length?['','Η διαδρομή ως το internet δουλεύει']:['?','Μετράει τη σύνδεση…']}
 function live(s,ifs,pv,dt){var L=[],R=[],cl=!!s.wifi_client,two=cl&&(s.lan1_ports||0)>0,m=$('map');
- if(ifs.wan0&&(!cl||two))L.push(['wan0','Internet','καλώδιο WAN']);
- if(cl&&ifs.bnw0)L.push(['bnw0',two?'Internet 2':'Internet','από άλλο Wi-Fi']);
- if(ifs.bcmeth0)R.push(['bcmeth0','LAN','ενσύρματες θύρες']);
- if((s.lan1_ports||0)>0&&ifs.lan1)R.push(['lan1','LAN 2','βγαίνει από το Wi-Fi']);
- if(s.wifi_up&&ifs[cl?'bnw1':'bnw0'])R.push([cl?'bnw1':'bnw0','Wi-Fi','ασύρματες συσκευές']);
+ if(ifs.wan0&&(!cl||two))L.push(['wan0','Άλλο router','με καλώδιο','up']);
+ if(cl&&ifs.bnw0)L.push(['bnw0',s.wifi_now||s.wifi_upssid||'Άλλο Wi-Fi','με Wi-Fi','wifi']);
+ if(ifs.bcmeth0)R.push(['bcmeth0','LAN','ενσύρματες θύρες','lan']);
+ if((s.lan1_ports||0)>0&&ifs.lan1)R.push(['lan1','LAN 2','βγαίνει από το Wi-Fi','lan']);
+ if(s.wifi_up&&ifs[cl?'bnw1':'bnw0'])R.push([cl?'bnw1':'bnw0','Wi-Fi','ασύρματες συσκευές','wifi']);
  var nar=window.innerWidth<=760,sig=nar+L.concat(R).map(function(n){return n[0]+n[1]}).join(',');
- if(sig!==mapSig){mapSig=sig;m.textContent='';m.setAttribute('viewBox',nar?'0 0 360 330':'0 30 720 140');var W=nar?170:236,cx=nar?180:360,cy=nar?165:100;
-  [[L,true],[R,false]].forEach(function(side){side[0].forEach(function(n,i){var left=side[1],N=side[0].length,x,y,a,ox=0,oy=5,k=(left?'L':'R')+i;
-   if(nar){x=180*(2*i+1)/N-85;y=left?38:292;var rx=180+(x-95)*.3;a=left?[x+85,76,rx,130]:[rx,200,x+85,254];ox=5;oy=0}
-   else{x=left?4:480;y=(i+1)*200/(N+1);var ry=100+(y-100)*.3;a=left?[x+W,y,300,ry]:[420,ry,x,y]}
-   function ln(q){return 'M'+(a[0]+q*ox)+' '+(a[1]+q*oy)+' L'+(a[2]+q*ox)+' '+(a[3]+q*oy)}
-   m.appendChild(svg('path',{'class':'wire',d:ln(0)}));m.appendChild(svg('path',{'class':'flow fd',id:'fd'+k,d:ln(-1)}));m.appendChild(svg('path',{'class':'flow fu rev',id:'fu'+k,d:ln(1)}));
-   var h=nar?74:54,t=y-h/2;m.appendChild(svg('rect',{x:x,y:t,width:W,height:h,rx:10}));
-   m.appendChild(svg('text',{x:x+12,y:t+19},n[1]));m.appendChild(svg('text',{'class':'s',x:x+12,y:t+34},n[2]));
-   m.appendChild(svg('text',{'class':'r',x:x+12,y:t+48,id:'fr'+k},''));if(nar)m.appendChild(svg('text',{'class':'r',x:x+12,y:t+63,id:'fs'+k},''))})});
-  m.appendChild(svg('rect',{'class':'core',x:cx-60,y:cy-35,width:120,height:70,rx:12}));
-  m.appendChild(svg('text',{x:cx,y:cy-2,'text-anchor':'middle'},'Speedport'));m.appendChild(svg('text',{'class':'s',x:cx,y:cy+15,'text-anchor':'middle'},'NetBSD router'))}
+ if(sig!==mapSig){mapSig=sig;m.textContent='';var rows=Math.max(L.length,R.length,1),H=rows*68+16,cx=nar?180:404,cy=nar?226:100;
+  m.setAttribute('viewBox',nar?'0 0 360 376':'0 '+(100-H/2)+' 720 '+H);
+  var seg=function(k,a,cut){var ln=function(q){return 'M'+(a[0]+(nar?q*5:0))+' '+(a[1]+(nar?0:q*5))+' L'+(a[2]+(nar?q*5:0))+' '+(a[3]+(nar?0:q*5))};
+   m.appendChild(svg('path',{'class':'wire',id:'w'+k,d:ln(0)}));m.appendChild(svg('path',{'class':'flow fd',id:'fd'+k,d:ln(-1)}));m.appendChild(svg('path',{'class':'flow fu rev',id:'fu'+k,d:ln(1)}));
+   if(cut){var g=svg('g',{'class':'cut',id:'x'+k,transform:'translate('+(a[0]+a[2])/2+' '+(a[1]+a[3])/2+')'});g.appendChild(svg('circle',{r:10}));g.appendChild(svg('path',{d:'M-4 -4 L4 4 M4 -4 L-4 4'}));m.appendChild(g)}};
+  var box=function(x,y,w,h,n,k){m.appendChild(svg('rect',{x:x,y:y,width:w,height:h,rx:10}));m.appendChild(svg('path',{'class':'ico',d:ICO[n[3]],transform:'translate('+(x+w-26)+' '+(y+6)+') scale(.8)'}));
+   var mxl=Math.floor((w-42)/8),t=n[1].length>mxl?n[1].slice(0,mxl-1)+'…':n[1],e=svg('text',{x:x+10,y:y+17},t);e.appendChild(svg('title',{},n[1]));m.appendChild(e);m.appendChild(svg('text',{'class':'s',x:x+10,y:y+30,id:'fn'+k},n[2]));
+   m.appendChild(svg('text',{'class':'r',x:x+10,y:y+43,id:'fr'+k},''));m.appendChild(svg('text',{'class':'r',x:x+10,y:y+55,id:'fs'+k},''))};
+  L.forEach(function(n,i){var N=L.length,W=nar?Math.min(170,360/N-8):166,x=nar?360*(i+.5)/N-W/2:136,y=nar?126:100+(i-(N-1)/2)*68,mx=x+W/2,q=nar?180+(mx-180)*.3:100+(y-100)*.3;
+   seg('I'+i,nar?[q,54,mx,96]:[92,q,x,y],true);seg('L'+i,nar?[mx,156,q,196]:[x+W,y,349,q],true);box(x,y-30,W,60,n,'L'+i)});
+  R.forEach(function(n,i){var N=R.length,W=nar?Math.min(170,360/N-8):206,x=nar?360*(i+.5)/N-W/2:510,y=nar?342:100+(i-(N-1)/2)*68,mx=x+W/2,q=nar?180+(mx-180)*.3:100+(y-100)*.3;
+   seg('R'+i,nar?[q,256,mx,312]:[459,q,x,y],false);box(x,y-30,W,60,n,'R'+i)});
+  var iy=nar?4:75,ix=nar?125:4,iw=nar?110:88;m.appendChild(svg('rect',{x:ix,y:iy,width:iw,height:50,rx:nar?25:16}));m.appendChild(svg('path',{'class':'ico',d:ICO.net,transform:'translate('+(ix+iw/2-9)+' '+(iy+4)+') scale(.75)'}));
+  m.appendChild(svg('text',{x:ix+iw/2,y:iy+33,'text-anchor':'middle'},'Internet'));m.appendChild(svg('text',{'class':'s',x:ix+iw/2,y:iy+45,'text-anchor':'middle',id:'mapms'},''));
+  m.appendChild(svg('path',{'class':'ears',d:'M'+(cx-44)+' '+(cy-27)+' l5 -17 l18 17z M'+(cx+44)+' '+(cy-27)+' l-5 -17 l-18 17z'}));
+  m.appendChild(svg('rect',{'class':'core',x:cx-55,y:cy-30,width:110,height:60,rx:14}));
+  m.appendChild(svg('text',{x:cx,y:cy+1,'text-anchor':'middle'},'Speedport'));m.appendChild(svg('text',{'class':'s',x:cx,y:cy+16,'text-anchor':'middle'},'NetBSD'))}
+ var hl=health(s),pi=0;L.forEach(function(n,i){if(n[0]===s.uplink)pi=i});m.classList.remove('dim');
+ L.forEach(function(n,i){['I','L'].forEach(function(c){var bad=i===pi&&hl[0]===(c==='I'?'a':'b');$('w'+c+i).classList.toggle('bad',bad);$('x'+c+i).classList.toggle('on',bad);$('w'+c+i).classList.toggle('idk',i===pi&&c==='I'&&hl[0]==='b')})});
+ $('mapdot').className='dot'+(hl[0]===''?' good':hl[0]==='?'?'':' bad');set('mapst',hl[1]);
+ var lb=((waD||{}).b||[]).slice(-1)[0];$('mapms').textContent=hl[0]===''&&lb&&lb[1]>=0?wams(lb[1]):'';
  var first=null;
  [[L,'L'],[R,'R']].forEach(function(side){side[0].forEach(function(n,i){var a=ifs[n[0]],q=pv&&pv[n[0]],rx=0,tx=0;
   if(a&&q&&dt>0){rx=Math.max(0,a.rx-q.rx)/dt;tx=Math.max(0,a.tx-q.tx)/dt}
   var d=side[1]==='L'?rx:tx,u=side[1]==='L'?tx:rx;if(side[1]==='L'&&!first)first=[d,u];
-  flowset($('fd'+side[1]+i),d);flowset($('fu'+side[1]+i),u);var lo=$('fs'+side[1]+i);$('fr'+side[1]+i).textContent='↓ '+rate(d)+(lo?'':'  ↑ '+rate(u));if(lo)lo.textContent='↑ '+rate(u)})});
+  flowset($('fd'+side[1]+i),d);flowset($('fu'+side[1]+i),u);if(side[1]==='L'){flowset($('fdI'+i),d);flowset($('fuI'+i),u)}$('fr'+side[1]+i).textContent='↓ '+rate(d);$('fs'+side[1]+i).textContent='↑ '+rate(u)})});
  if(first&&pv){hist.push(first);if(hist.length>90)hist.shift()}
  var g=$('graph'),mx=1250;hist.forEach(function(h){mx=Math.max(mx,h[0],h[1])});mx*=1.15;g.textContent='';
  if(hist.length>1){var pd='',pu='',x0=720-(hist.length-1)*8;hist.forEach(function(h,i){var x=x0+i*8;pd+=(i?' L':'M')+x+' '+(108-h[0]/mx*100).toFixed(1);pu+=(i?' L':'M')+x+' '+(108-h[1]/mx*100).toFixed(1)});
@@ -410,7 +437,7 @@ function live(s,ifs,pv,dt){var L=[],R=[],cl=!!s.wifi_client,two=cl&&(s.lan1_port
  var sy=s.system||{},c=sy.cpu_busy,mm=sy.mem;
  if(c!==undefined){$('gcpu').style.width=Math.min(100,c)+'%';$('gcpu').classList.toggle('hot',c>85);$('gcpuv').textContent=c.toFixed(0)+' %'}
  if(mm&&mm.total){var u=100*(1-mm.free/mm.total);$('gram').style.width=u.toFixed(0)+'%';$('gram').classList.toggle('hot',u>90);$('gramv').textContent=u.toFixed(0)+' %'}
- $('gdev').textContent=(s.leases||[]).length;devs(s,dt);devices(s);lastS=s}
+ $('gdev').textContent=(s.leases||[]).length;devs(s,dt);devices(s);lastS=s;if(!waD){waD={};wapoll()}}
 var gsel=false;(function(){var g=$('graph'),n=$('gnote'),o=n.innerHTML;
  function off(){if(gsel){gsel=false;n.innerHTML=o}}
  g.addEventListener('pointerleave',off);
@@ -442,7 +469,7 @@ function req(method,url,body,done){var x=new XMLHttpRequest();x.open(method,url)
  x.onerror=x.ontimeout=function(){done(0,{})};x.send(body)}
 function form(o){return Object.keys(o).map(function(k){return k+'='+encodeURIComponent(o[k])}).join('&')}
 function why(st,r){return st===401?'Λάθος κωδικός.':st===0?'Το router δεν απάντησε.':r.error==='range'?'Το εύρος πρέπει να είναι στο ίδιο δίκτυο με το router και να μην το περιέχει.':r.error==='invalid'?'Κάποια τιμή δεν είναι σωστή.':r.error==='ssid'?'Το όνομα δικτύου θέλει 1 έως 32 λατινικά γράμματα, αριθμούς, κενά ή - _ .':r.error==='psklen'?'Ο κωδικός Wi-Fi θέλει 8 έως 63 χαρακτήρες.':r.error==='pskchars'?'Ο κωδικός Wi-Fi δεν μπορεί να έχει ελληνικά ή ειδικά σύμβολα εκτός πληκτρολογίου.':r.error==='mqtthost'?'Γράψε τη διεύθυνση του broker, π.χ. 192.168.2.10.':r.error==='mqttuser'?'Ο χρήστης θέλει μόνο λατινικά γράμματα, αριθμούς και - _ . @':r.error==='mqttpass'?'Ο κωδικός του broker θέλει έως 128 χαρακτήρες πληκτρολογίου.':r.error==='upssid'?'Το όνομα του άλλου δικτύου θέλει 1 έως 32 λατινικούς χαρακτήρες.':r.error==='uppsk'?'Γράψε και τον κωδικό του δικτύου που θα συνδεθεί.':r.error==='lastnet'?'Είναι το μόνο δίκτυο που έχει για να πάρει internet. Πρόσθεσε πρώτα άλλο ή κλείσε το Wi-Fi.':r.error==='noup'?'Γράψε πρώτα το δίκτυο και τον κωδικό του.':r.error==='lan1ports'?'Αυτές οι θύρες δεν γίνονται: όχι τη θύρα WAN ούτε θύρα που έχεις δώσει σε άλλο router.':r.error==='vpnkey'?'Κάποιο κλειδί δεν είναι σωστό: τα κλειδιά WireGuard έχουν 44 χαρακτήρες και τελειώνουν σε =.':r.error==='vpnaddr'?'Η διεύθυνση στο VPN θέλει μορφή όπως 10.5.0.2/32.':r.error==='vpnhost'?'Γράψε τον διακομιστή (όνομα ή IP) και τη θύρα του.':r.error==='vpnresolve'?'Το όνομα του διακομιστή δεν βρέθηκε· έλεγξε το ή ότι υπάρχει internet.':r.error==='limit'?'Γράψε τη διεύθυνση της συσκευής και όριο από 0.064 έως 1000 Mbit/s.':r.error==='lanip'?'Η διεύθυνση πρέπει να είναι συσκευής του τοπικού δικτύου (ίδιο δίκτυο με το router, όχι το ίδιο το router).':r.error==='ipused'?'Αυτή η διεύθυνση είναι ήδη κρατημένη για άλλη συσκευή.':r.error==='full'?'Ο πίνακας γέμισε (έως 32)· αφαίρεσε κάτι πρώτα.':r.error==='dnsup'?'Γράψε έως 3 διευθύνσεις IP χωρισμένες με κόμμα.':r.error==='hostname'?'Το όνομα θέλει 1 έως 32 μικρά λατινικά γράμματα, αριθμούς ή παύλα.':r.error==='adlist'?'Η λίστα δεν πέρασε στο router· δοκίμασε ξανά.':r.error==='mirror'?'Διάλεξε τουλάχιστον μία θύρα, και το αντίγραφο να μην πηγαίνει σε θύρα που αντιγράφεται.':r.error==='passports'?'Θέλει τουλάχιστον δύο θύρες και όχι τη θύρα WAN.':r.error==='nopsk'?'Όρισε πρώτα κωδικό Wi-Fi· το panel δεν ανοίγει δίκτυο χωρίς κωδικό.':r.error==='length'?'Ο κωδικός θέλει 6 έως 64 χαρακτήρες.':r.error==='chars'?'Ο κωδικός δεν μπορεί να έχει κενά ή ελληνικά.':r.error==='name'?'Αυτό δεν μοιάζει με όνομα: '+r.name:'Δεν έγινε ('+(r.error||st)+').'}
-function fail(){$('dot').className='dot bad';set('state','χωρίς απάντηση');mood('sleep','Νιάου;','Το router δεν απαντάει.')}
+function fail(){if($('map').firstChild){$('map').classList.add('dim');$('mapdot').className='dot bad';set('mapst','Το Speedport δεν απαντά')}$('dot').className='dot bad';set('state','χωρίς απάντηση');mood('sleep','Νιάου;','Το router δεν απαντάει.')}
 function poll(){req('GET','/api/status',null,function(st,s){
  if(st===0)return fail();
  $('dot').className='dot good';
@@ -712,7 +739,22 @@ function trun(o){$('tmsg').textContent='';$('tout').textContent='…';req('POST'
  if(st===200){if(!ttimer)ttimer=setInterval(tpoll,1000);setTimeout(tpoll,300)}else{$('tout').textContent='';msg('tmsg',false,twhy(st,r))}})}
 ['tb1','tb2','tb3'].forEach(function(id){$(id).addEventListener('click',function(e){var t=e.target.getAttribute('data-t');if(!t)return;
  trun({tool:t,target:$('tt').value.trim(),port:$('tp').value.trim(),iface:$('ti').value})})});
-var lastS=null,autoTxt='',waD=null;
+var lastS=null,autoTxt='';
+function aps(out){var l=[],re=/^(.*?)\s+((?:[0-9a-f]{2}:){5}[0-9a-f]{2})\s+(\d+)\s+\S+\s+(-?\d+):/i;out.split('\n').forEach(function(x){var m=re.exec(x);if(m&&+m[3]<=14)l.push({n:m[1].trim()||'(κρυφό)',ch:+m[3],s:Math.max(1,+m[4])})});return l.sort(function(a,b){return b.s-a.s})}
+function chdraw(l){var nar=window.innerWidth<=760,W=nar?360:720,H=nar?210:230,b=H-22,g=$('chg'),X=function(c){return 16+(c+1.5)*(W-32)/16},top=Math.max.apply(null,l.map(function(a){return a.s}).concat(40))*1.18,now=(lastS||{}).wifi_client?(lastS||{}).wifi_now:'',taken=[];
+ g.textContent='';g.setAttribute('viewBox','0 0 '+W+' '+H);g.appendChild(svg('path',{'class':'ax',d:'M0 '+b+' H'+W}));for(var c=1;c<=13;c++)g.appendChild(svg('text',{x:X(c),y:H-6,'text-anchor':'middle'},c));
+ var used=false,lab=[];l.forEach(function(a,i){var h=a.s/top*(b-12),x0=X(a.ch-2),x1=X(a.ch+2),me=!used&&!!now&&a.n===now;if(me)used=true;a.me=me;
+  var p=svg('path',{'class':'ap'+(me?' me':''),d:'M'+x0+' '+b+' C'+(x0+(x1-x0)*.18)+' '+(b-h*1.333)+' '+(x1-(x1-x0)*.18)+' '+(b-h*1.333)+' '+x1+' '+b+'Z',style:'animation-delay:'+i*.06+'s;transform-origin:0 '+b+'px'});p.appendChild(svg('title',{},a.n+' · κανάλι '+a.ch+' · σήμα '+a.s));g.appendChild(p);
+  var w=Math.min(a.n.length,16)*6.6+6,y=b-h-5,x=Math.max(w/2,Math.min(W-w/2,X(a.ch)));if(!taken.some(function(t){return Math.abs(t[0]-x)<(t[2]+w)/2&&Math.abs(t[1]-y)<13})){taken.push([x,y,w]);lab.push(svg('text',{'class':'n',x:x,y:y,'text-anchor':'middle'},a.n.length>16?a.n.slice(0,15)+'…':a.n))}});lab.forEach(function(e){g.appendChild(e)});
+ var q=[1,6,11].map(function(c){return [c,l.reduce(function(z,a){return a.me?z:z+Math.max(0,1-Math.abs(a.ch-c)/4)*a.s},0)]}),mx=Math.max(q[0][1],q[1][1],q[2][1],1),mn=Math.min(q[0][1],q[1][1],q[2][1]),bx=$('chq'),tb=$('chtb'),bc=q.filter(function(z){return z[1]===mn})[0][0];bx.textContent='';tb.textContent='';
+ q.forEach(function(z){var d=el('div',z[0]===bc?'best':'');d.appendChild(el('b','','Κανάλι '+z[0]+(z[0]===bc?' ✓':'')));d.appendChild(el('span','',z[0]===bc?'το πιο ήσυχο':z[1]>mx*.7?'πολλά δίκτυα γύρω':'μερικά δίκτυα γύρω'));var ba=el('div','bar'),f=el('i');f.style.width=(z[1]/mx*100).toFixed(0)+'%';ba.appendChild(f);d.appendChild(ba);bx.appendChild(d)});
+ l.forEach(function(a){var tr=el('tr');tr.appendChild(el('td','',a.n+(a.me?' · συνδεδεμένο':'')));tr.appendChild(el('td','m',a.ch));tr.appendChild(el('td','r',a.s));tb.appendChild(tr)});
+ var mine=l.filter(function(a){return a.me})[0];set('chnote',(mine?'Το Speedport μένει στο κανάλι '+mine.ch+', αυτό του δικτύου που είναι συνδεδεμένο. Για άλλο κανάλι, άλλαξέ το σε εκείνο το router. ':'Το κανάλι του δικού σου Wi-Fi αλλάζει στην κάρτα «Wi-Fi». ')+'Η σύγκριση μετρά πόσα δίκτυα ακούγονται και πόσο δυνατά, όχι πόσα δεδομένα στέλνουν.')}
+function chrun(n){req('GET','/api/tool',null,function(st,r){var end=function(t){$('chgo').disabled=false;if(t)msg('chmsg',false,t);else $('chmsg').textContent=''};
+ if(st!==200)return end(why(st,r));if(r.running||r.tool!=='scan'){if(n>0)setTimeout(function(){chrun(n-1)},1000);else end('Η σάρωση δεν τελείωσε.');return}
+ if(/AP-MODE/.test(r.out))return end('Όσο το router εκπέμπει δικό του Wi-Fi χωρίς repeater δεν μπορεί να ψάξει. Κλείσε για λίγο το Wi-Fi και ξαναδοκίμασε.');
+ var l=aps(r.out||'');if(!l.length)return end('Δεν βρέθηκε κανένα δίκτυο. Δοκίμασε ξανά σε λίγα δευτερόλεπτα.');end('');show('chbox',true);chdraw(l)})}
+$('chgo').addEventListener('click',function(){$('chgo').disabled=true;msg('chmsg',true,'Ακούει τα κανάλια…');req('POST','/api/tool',form({tool:'scan'}),function(st,r){if(st===200)setTimeout(function(){chrun(20)},1200);else{$('chgo').disabled=false;msg('chmsg',false,why(st,r))}})});
 var WK={wan:'το router έχασε τη σύνδεσή του',gw:'δεν απαντά το gateway',net:'το gateway απαντά, το internet όχι'};
 function watm(t,d){return new Date(t*1000).toLocaleString('el-GR',d?{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'}:{hour:'2-digit',minute:'2-digit'})}
 function wams(v){return (v/10).toLocaleString('el-GR',{maximumFractionDigits:v<100?1:0})+' ms'}
@@ -728,7 +770,7 @@ function wadraw(d){waD=d;var g=$('wagr'),NS='http://www.w3.org/2000/svg',tb=$('w
 $('wagr').addEventListener('mousemove',function(e){if(!waD||!waD.now)return;var q=$('wagr').getBoundingClientRect(),i=Math.floor((q.right-e.clientX)/q.width*288),x=(waD.b||[]).filter(function(y){return Math.floor((waD.now-y[0])/300)===i})[0];
  set('wahov',x?watm(x[0])+' · '+(x[1]>=0?wams(x[1])+' (έως '+wams(x[2])+')':'καμία απάντηση')+' · απώλειες '+x[3]+'%':watm(waD.now-i*300)+' · δεν υπάρχει μέτρηση')});
 function wapoll(){if(!lastS||document.hidden)return;req('GET','/api/watch',null,function(st,r){if(st===200)wadraw(r)})}
-setInterval(wapoll,15000);setTimeout(wapoll,2500);
+setInterval(wapoll,10000);setTimeout(wapoll,2500);
 function tjob(o,done,tries){req('POST','/api/tool',form(o),function(st,r){if(st!==200){done(null,twhy(st,r));return}
  var n=tries||90,w=function(){req('GET','/api/tool',null,function(st2,r2){tpoll();
   if(st2===200&&!r2.running&&r2.tool===o.tool)done(r2.out||'');else if(--n>0)setTimeout(w,1000);else done(null,'δεν τελείωσε')})};setTimeout(w,700)})}
