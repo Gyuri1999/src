@@ -300,6 +300,14 @@ wifi_down() {
 	stop wpa_supplicant
 	[ -f /tmp/uplink ] && [ "`cat /tmp/uplink`" = $WIFI_IF ] && \
 	    uplink $WAN_IF
+	if [ -f /tmp/uplink2 ]; then
+		# it served lan1: no DHCP client on an access point
+		dhcpcd -x $WIFI_IF >/dev/null 2>&1
+		sleep 1
+		rm -f /tmp/uplink2 /tmp/wan2.state
+		sysctl -w hw.ifgw.gateway=0.0.0.0 >/dev/null
+		mknpf
+	fi
 	ifconfig bridge0 destroy 2>/dev/null
 	ifconfig $WIFI_AP2 down 2>/dev/null
 	ifconfig $WIFI_IF down 2>/dev/null
@@ -332,9 +340,110 @@ wifi_client() {
 	[ "$WIFI_MODE" != repeater ] || wifi_ap $WIFI_AP2
 }
 
+# The way in without a cable.  While the network to join is not there,
+# there is no access point either (client: never, repeater: bnw1 needs the
+# channel).  Then bnw0 becomes an access point with our own name and
+# passphrase, so that the dashboard can be reached.  Only with a
+# passphrase: this never opens an open network.
+#
+# Out of it again to look for the network: after 5 minutes when nobody is
+# on it, after 10 with somebody who does not look at the dashboard (phones
+# stay on it by themselves), after 30 in any case.  Not while the WAN port
+# has Internet.
+#
+#	/tmp/wifi.fallback	it is on
+#	/tmp/wifi.scan		networks seen before; it cannot scan then
+#	/tmp/wifi.busy		in the middle of a change
+#	/tmp/panel.seen		spwebd: somebody looks at the dashboard
+wifi_joined() {
+	ifconfig $WIFI_IF | grep -q 'status: active'
+}
+
+wifi_lost() {
+	# 90 s to join; once it was joined for 30 s, it may be away for 4
+	# minutes (that access point restarts).  With a wrong passphrase it
+	# is joined for some seconds again and again: that does not count.
+	bad=0 good=0 limit=9
+	while [ $bad -lt $limit ]; do
+		sleep 10
+		if wifi_joined; then
+			good=$((good + 1))
+			[ $good -lt 3 ] || { bad=0; limit=24; }
+		else
+			good=0
+			bad=$((bad + 1))
+		fi
+	done
+}
+
+wifi_fallback_wait() {
+	waited=0
+	rm -f /tmp/panel.seen
+	while :; do
+		sleep 10
+		waited=$((waited + 10))
+		seen=no
+		[ ! -f /tmp/panel.seen ] || seen=yes
+		rm -f /tmp/panel.seen
+		if [ "${LAN1_PORTS:-0}" = 0 ] &&
+		    grep -q '^state=up' /tmp/wan.state 2>/dev/null; then
+			waited=0
+			continue
+		fi
+		[ $waited -lt 1800 ] || return 0
+		[ $waited -ge 300 ] || continue
+		[ "`sysctl -n hw.$WIFI_IF.stations`" != 0 ] || return 0
+		[ $waited -lt 600 ] || [ $seen = yes ] || return 0
+	done
+}
+
+wifi_watch() {
+	while :; do
+		wifi_lost
+		# this waits for an answer of the radio that may not come
+		ifconfig $WIFI_IF list scan > /tmp/wifi.scan 2>/dev/null &
+		scan=$!
+		sleep 12
+		kill $scan 2>/dev/null
+		! wifi_joined || continue
+		: > /tmp/wifi.busy
+		. /etc/router.conf	# it may be old by now
+		wifi_down
+		: > /tmp/wifi.fallback
+		wifi_ap $WIFI_IF
+		rm -f /tmp/wifi.busy
+		echo "`date`: network not found, own access point"
+		wifi_fallback_wait
+		: > /tmp/wifi.busy
+		. /etc/router.conf
+		rm -f /tmp/wifi.fallback
+		wifi_client
+		rm -f /tmp/wifi.busy
+		echo "`date`: looking for the network again"
+	done
+}
+
+wifi_unwatch() {
+	n=0
+	while [ -f /tmp/wifi.busy ] && [ $n -lt 40 ]; do
+		sleep 1
+		n=$((n + 1))
+	done
+	stop wifiwatch
+	rm -f /tmp/wifi.fallback /tmp/wifi.busy
+}
+
 wifi_up() {
+	wifi_unwatch
 	case "$WIFI_MODE" in
-	client|repeater) wifi_client; return ;;
+	client|repeater)
+		wifi_client
+		[ -f /etc/wpa_up.conf ] || return 0
+		[ -n "$WIFI_SSID" ] || return 0
+		[ -s /etc/wifi.psk ] || [ -s /tmp/wifi.psk ] || return 0
+		wifi_watch >>/tmp/wifiwatch.log 2>&1 &
+		echo $! > /var/run/wifiwatch.pid
+		return ;;
 	esac
 	wifi_down
 	wifi_ap $WIFI_IF
@@ -378,12 +487,15 @@ EOF
 case "$1" in
 wifi)	case "$2" in
 	on)	wifi_up ;;
-	off)	wifi_down ;;
+	off)	wifi_unwatch; wifi_down ;;
 	*)	echo "usage: rc.router wifi on|off"; exit 1 ;;
 	esac
 	exit 0 ;;
 scan)	# Wi-Fi networks in range, for the dashboard
-	if [ -f /var/run/hostapd.pid ] && [ ! -f /var/run/wpa_supplicant.pid ]
+	if [ -f /tmp/wifi.fallback ] && [ -s /tmp/wifi.scan ]; then
+		echo "BEFORE-FALLBACK"
+		cat /tmp/wifi.scan
+	elif [ -f /var/run/hostapd.pid ] && [ ! -f /var/run/wpa_supplicant.pid ]
 	then
 		echo "AP-MODE"		# the radio is busy as access point
 	elif [ -f /var/run/wpa_supplicant.pid ]; then
@@ -435,7 +547,7 @@ apply)	# after a restore of the settings; the LAN address stays as it is
 	[ -f /etc/npf.blocked ] || : > /etc/npf.blocked
 	start_dhcp
 	start_lan1
-	if [ "$WIFI_ON" = yes ]; then wifi_up; else wifi_down; fi
+	if [ "$WIFI_ON" = yes ]; then wifi_up; else wifi_unwatch; wifi_down; fi
 	vpn_up		# with the firewall and the DNS forwarder
 	set_limits
 	start_mqtt

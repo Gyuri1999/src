@@ -3387,6 +3387,18 @@ bnw_sysctl_starx(SYSCTLFN_ARGS)
 	return sysctl_lookup(SYSCTLFN_CALL(&node));
 }
 
+/* Stations associated with our access point. */
+static int
+bnw_sysctl_stations(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	int val = sc->sc_ic.ic_sta_assoc + sc->sc_apic.ic_sta_assoc;
+
+	node.sysctl_data = &val;
+	return sysctl_lookup(SYSCTLFN_CALL(&node));
+}
+
 /* Used from the next association on. */
 static int
 bnw_sysctl_starate(SYSCTLFN_ARGS)
@@ -3671,6 +3683,10 @@ bnw_sysctl_attach(struct bnw_softc *sc)
 	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
 	    CTLTYPE_STRING, "bastats", SYSCTL_DESCR("A-MPDU reordering"),
 	    bnw_sysctl_bastats, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
+	    CTLTYPE_INT, "stations",
+	    SYSCTL_DESCR("stations associated with our access point"),
+	    bnw_sysctl_stations, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
 	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, 0,
 	    CTLTYPE_INT, "rxdbm",
 	    SYSCTL_DESCR("signal of the last frame from a station, dBm"),

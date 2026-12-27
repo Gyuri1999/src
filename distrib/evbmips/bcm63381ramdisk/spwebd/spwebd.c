@@ -619,6 +619,8 @@ status_wifi(struct buf *b)
 	    access(pskfile, F_OK) == 0 ? "true" : "false",
 	    access("/var/run/hostapd.pid", F_OK) == 0 ? "true" : "false",
 	    access("/var/run/wpa_supplicant.pid", F_OK) == 0 ? "true" : "false");
+	bprintf(b, "\"wifi_fallback\":%s,",
+	    access("/tmp/wifi.fallback", F_OK) == 0 ? "true" : "false");
 	/* the network to join (never its passphrase), the Internet interface */
 	bkv(b, "wifi_upssid", up != NULL && access(upconf, F_OK) == 0 ? up : "");
 	bkv(b, "uplink", ul != NULL && *ul != '\0' ? ul : "wan0");
@@ -933,6 +935,12 @@ api_status(int fd, bool setup)
 		bprintf(&b, "\"setup\":true,");
 		bkv(&b, "hostname", myname);
 	} else {
+		/* rc.router: do not take the Wi-Fi away from somebody here */
+		int sfd = open("/tmp/panel.seen", O_WRONLY | O_CREAT | O_CLOEXEC,
+		    0600);
+
+		if (sfd >= 0)
+			close(sfd);
 		status_system(&b);
 		status_ifs(&b);
 		status_ports(&b);
