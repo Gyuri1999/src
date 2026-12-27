@@ -35,7 +35,7 @@ static const int bcmled_button[] = { 37, 38, 40 };
 
 static int		bcmled_mode[NLED] = { -1, -1, -1, -1, -1, -1, -1 };
 static callout_t	bcmled_callout;
-static bool		bcmled_ticking;
+static bool		bcmled_ticking, bcmled_ready;
 static u_int		bcmled_time;
 
 static void
@@ -88,6 +88,15 @@ bcmled_sysctl(SYSCTLFN_ARGS)
 	if (v < -1 || v > 3)
 		return EINVAL;
 	s = splsoftclock();
+	/*
+	 * Not in the setup function: that runs before callout_startup(),
+	 * and callout_setfunc() takes a lock that is made there.
+	 */
+	if (!bcmled_ready) {
+		callout_init(&bcmled_callout, 0);
+		callout_setfunc(&bcmled_callout, bcmled_tick, NULL);
+		bcmled_ready = true;
+	}
 	if (v != bcmled_mode[i]) {
 		bcmled_mode[i] = v;
 		if (v >= 0)
@@ -127,8 +136,6 @@ SYSCTL_SETUP(sysctl_bcmled_setup, "sysctl hw.led subtree setup")
 	    SYSCTL_DESCR("LEDs and buttons"), NULL, 0, NULL, 0,
 	    CTL_HW, CTL_CREATE, CTL_EOL) != 0)
 		return;
-	callout_init(&bcmled_callout, 0);
-	callout_setfunc(&bcmled_callout, bcmled_tick, NULL);
 	for (size_t i = 0; i < NLED; i++) {
 		snprintf(name, sizeof(name), "gpio%d", bcmled_pin[i]);
 		sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE,
