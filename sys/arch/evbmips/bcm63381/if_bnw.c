@@ -197,7 +197,8 @@ struct bnw_node {
  */
 #define	BNW_RXGAIN_NEAR		0
 #define	BNW_RXGAIN_FAR		3
-#define	BNW_RXGAIN_AUTO		4	/* sysctl: choose by the signal */
+#define	BNW_RXGAIN_AUTO		4	/* sysctl: choose between the two */
+#define	BNW_RXGAIN_VENDOR	5	/* as the vendor driver: the default */
 #define	BNW_RXGAIN_WEAK		(-38)	/* dBm: below, the far set */
 #define	BNW_RXGAIN_STRONG	(-33)	/* dBm: from here on, back again */
 #define	BNW_RXGAIN_FRAMES	5	/* to know the signal */
@@ -2519,8 +2520,10 @@ bnw_init(struct ifnet *ifp)
 	if (!sc->sc_rxgain_done) {
 		/* the PHY is set up once, at the start; this stays after it */
 		sc->sc_rxgain_done = true;
-		if (bnw_phy_rxgain(sc->sc_phy, BNW_RXGAIN_NEAR) == 0)
-			sc->sc_rxgain = BNW_RXGAIN_NEAR;
+		if (bnw_phy_rxgain(sc->sc_phy, BNW_RXGAIN_VENDOR) == 0) {
+			sc->sc_rxgain = BNW_RXGAIN_VENDOR;
+			sc->sc_rxmanual = true;
+		}
 	}
 	bnw_set_chan(sc, ic->ic_curchan);
 	bnw_reg_write4(sc, D11_IRQ_MASK, BNW_IRQ_MASK);
@@ -3446,7 +3449,8 @@ bnw_sysctl_txcal(SYSCTLFN_ARGS)
 
 /*
  * Receive gains: 0 as Linux b43, 1 and 2 as brcmsmac, 3 our own; 4 chooses
- * between 0 and 3 (the default).  Reads as the set in use.
+ * between 0 and 3; 5 as the vendor driver (the default).  Reads as the set in
+ * use.
  */
 static int
 bnw_sysctl_rxgain(SYSCTLFN_ARGS)
@@ -3459,7 +3463,7 @@ bnw_sysctl_rxgain(SYSCTLFN_ARGS)
 	error = sysctl_lookup(SYSCTLFN_CALL(&node));
 	if (error || newp == NULL)
 		return error;
-	if (val < 0 || val > BNW_RXGAIN_AUTO)
+	if (val < 0 || val > BNW_RXGAIN_VENDOR)
 		return EINVAL;
 	if (!sc->sc_running)
 		return ENXIO;

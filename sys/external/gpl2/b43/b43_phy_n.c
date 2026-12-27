@@ -159,12 +159,18 @@ bnw_nphy_txcal(struct b43_wldev *dev, bool on)
  *  2  wlc_phy_workarounds_nphy_gainctrl_2057_rev5()
  *  3  only the clip 1 thresholds at their maximum (0x404e before), found by
  *     trying: without it most fast frames below about -45 dBm are lost
+ *  5  what the vendor driver sets for this very chip (PHY 17, radio 2057
+ *     rev 14), found by running its code on a model of the registers.  Among
+ *     them are the OFDM carrier sense thresholds 0x1d6 and 0x1da.
+ * Some registers of set 5 are only ever written by the vendor driver.  They
+ * may not be readable, so the other sets do not put them back: a restart does.
  * For the caller the MAC is suspended.
  */
 /* 0x027 and 0x03d are not among them: reading them stops the kernel */
 static const u16 bnw_rxgain_regs[] = {
 	0x01c, 0x032, 0x02b, 0x041, 0x02c, 0x042,
 	0x037, 0x2ad, 0x038, 0x2ae, 0x280, 0x283, 0x289, 0x300, 0x301,
+	0x1d6, 0x1da, 0x323,
 };
 #define	BNW_NRXGAIN	ARRAY_SIZE(bnw_rxgain_regs)
 static u16 bnw_rxgain_reg0[BNW_NRXGAIN];
@@ -227,6 +233,64 @@ bnw_rxgain_end(struct b43_wldev *dev)
 	b43_nphy_force_rf_sequence(dev, B43_RFSEQ_RESET2RX);
 }
 
+/* Set 5; the vendor driver does this for 2.4 GHz, 20 MHz, radio version 0. */
+static void
+bnw_nphy_rxgain_vendor(struct b43_wldev *dev)
+{
+	static const u8 lna1[4] = { 8, 15, 20, 25 };
+	static const u8 lna2[4] = { 0xfe, 8, 12, 16 };		/* -2 */
+	static const u8 tia[10] = { 0xfc, 0xff, 2, 5, 5, 5, 5, 5, 5, 5 };
+	static const u8 tiab[10] = { 0, 1, 2, 3, 3, 3, 3, 3, 3, 3 };
+	u8 gainu_ev[3] = { 7, 8, 14 };
+	u8 gainu_dly[3] = { 6, 15, 1 };
+	/* by the isolation of the antenna switch: low clip gain, its loss */
+	static const u16 triso[8][3] = {
+		{ 0x68, 0x008, 0x1202 }, { 0x68, 0x018, 0x1502 },
+		{ 0x70, 0x018, 0x1902 }, { 0x70, 0x118, 0x1c02 },
+		{ 0x70, 0x218, 0x1f02 }, { 0x70, 0x318, 0x2202 },
+		{ 0x70, 0x418, 0x2502 }, { 0x70, 0x518, 0x2802 },
+	};
+	const u16 *iso =
+	    triso[dev->dev->bus_sprom->fem.ghz2.tr_iso & 7];
+	int c;
+
+	b43_phy_set(dev, 0x01c, 1 << 13);
+	b43_phy_set(dev, 0x032, 1 << 13);
+	b43_phy_maskset(dev, 0x289, 0xff00, 0x46);
+	b43_phy_maskset(dev, 0x283, 0xff00, 0x45);
+	b43_phy_maskset(dev, 0x280, 0xff00, 0x45);
+	for (c = 0; c < 2; c++) {
+		b43_ntab_write_bulk(dev, B43_NTAB8(c, 8), 4, lna1);
+		b43_ntab_write_bulk(dev, B43_NTAB8(c, 0x10), 4, lna2);
+		b43_ntab_write_bulk(dev, B43_NTAB8(c, 0x20), 10, tia);
+		b43_ntab_write_bulk(dev, B43_NTAB8(2 + c, 0x20), 10, tiab);
+	}
+	b43_phy_write(dev, 0x037, iso[0] | 6);
+	b43_phy_write(dev, 0x2ad, iso[0] | 6);
+	b43_phy_write(dev, 0x038, iso[1]);
+	b43_phy_write(dev, 0x2ae, iso[1]);
+	b43_phy_write(dev, 0x169, iso[2]);
+	b43_phy_maskset(dev, 0x1d6, 0xff00, 0xde);
+	b43_phy_maskset(dev, 0x1da, 0xff00, 0xde);
+	b43_phy_write(dev, 0x02b, 0x98);
+	b43_phy_write(dev, 0x041, 0x98);
+	b43_phy_maskset(dev, 0x300, 0xffc0, 0x16);
+	b43_phy_maskset(dev, 0x301, 0xffc0, 0x16);
+	b43_phy_write(dev, 0x036, 0x44);
+	b43_phy_write(dev, 0x2ac, 0x44);
+	b43_nphy_set_rf_sequence(dev, 5, gainu_ev, gainu_dly, 3);
+	b43_phy_write(dev, 0x30a, 1);
+	b43_phy_write(dev, 0x308, 0x34);
+	b43_phy_write(dev, 0x09f, 1);
+	b43_phy_maskset(dev, 0x323, 0xff00, 0x40);
+	b43_ntab_write(dev, B43_NTAB32(16, 0x108), 20);
+	b43_ntab_write(dev, B43_NTAB32(16, 0x109), 20);
+	b43_ntab_write(dev, B43_NTAB32(16, 0x10a), 16);
+	b43_ntab_write(dev, B43_NTAB32(16, 0x10b), 16);
+	b43_phy_write(dev, 0x1df, 0x1591);
+	b43_phy_write(dev, 0x1e1, 0x1591);
+}
+
 /* Choose a set; it starts from the original values. */
 int
 bnw_nphy_rxgain(struct b43_wldev *dev, int mode)
@@ -248,7 +312,9 @@ bnw_nphy_rxgain(struct b43_wldev *dev, int mode)
 		b43_ntab_write_bulk(dev, B43_NTAB8(2 + c, 0x20), 10,
 		    bnw_rxgain_bits0[c]);
 	}
-	if (mode == 3) {
+	if (mode == 5)
+		bnw_nphy_rxgain_vendor(dev);
+	else if (mode == 3) {
 		bnw_rxgain_write(dev, 0x02c, 0xffff);
 		bnw_rxgain_write(dev, 0x042, 0xffff);
 	} else if (mode > 0) {
