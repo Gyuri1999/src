@@ -81,6 +81,7 @@ void	ieee80211_ba_recv_bar(struct ieee80211com *, const struct mbuf *,
 bool	ieee80211_ba_recv_action(struct ieee80211com *, const struct mbuf *,
 		struct ieee80211_node *);
 void	ieee80211_ba_stop_all(struct ieee80211_node *);
+bool	ieee80211_ht_sta(const struct ieee80211com *);
 void	ieee80211_ba_newkey(struct ieee80211_node *);
 int	ieee80211_input_frame(struct ieee80211com *, struct mbuf *,
 		struct ieee80211_node *, int, u_int32_t, bool);

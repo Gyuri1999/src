@@ -602,6 +602,10 @@ ieee80211_input_control(struct ieee80211com *ic, struct mbuf *m,
 	IEEE80211_NODE_STAT(ni, rx_ctrl);
 	ic->ic_stats.is_rx_ctl++;
 
+	if (ic->ic_opmode == IEEE80211_M_STA &&
+	    (mtod(m, struct ieee80211_frame *)->i_fc[0] &
+	    IEEE80211_FC0_SUBTYPE_MASK) == IEEE80211_FC0_SUBTYPE_BAR)
+		ieee80211_ba_recv_bar(ic, m, ni);
 #ifndef IEEE80211_NO_HOSTAP
 	if (ic->ic_opmode == IEEE80211_M_HOSTAP) {
 		struct ieee80211_frame *wh;
@@ -2947,7 +2951,7 @@ ieee80211_recv_mgmt_assoc_resp(struct ieee80211com *ic, struct mbuf *m0,
 {
 	struct ieee80211_frame *wh;
 	u_int8_t *frm, *efrm;
-	u_int8_t *rates, *xrates, *wme;
+	u_int8_t *rates, *xrates, *wme, *htcap;
 	u_int8_t rate;
 	IEEE80211_DEBUGVAR(char ebuf[3 * ETHER_ADDR_LEN]);
 	u_int16_t capinfo, associd;
@@ -2991,7 +2995,7 @@ ieee80211_recv_mgmt_assoc_resp(struct ieee80211com *ic, struct mbuf *m0,
 	associd = le16toh(*(u_int16_t *)frm);
 	frm += 2;
 
-	rates = xrates = wme = NULL;
+	rates = xrates = wme = htcap = NULL;
 	while (frm + 1 < efrm) {
 		IEEE80211_VERIFY_LENGTH(efrm - frm, frm[1] + 2);
 
@@ -3001,6 +3005,10 @@ ieee80211_recv_mgmt_assoc_resp(struct ieee80211com *ic, struct mbuf *m0,
 			break;
 		case IEEE80211_ELEMID_XRATES:
 			xrates = frm;
+			break;
+		case IEEE80211_ELEMID_HTCAP:
+			if (frm[1] == sizeof(struct ieee80211_ie_htcap) - 2)
+				htcap = frm;
 			break;
 		case IEEE80211_ELEMID_VENDOR:
 			if (iswmeoui(frm))
@@ -3037,6 +3045,21 @@ ieee80211_recv_mgmt_assoc_resp(struct ieee80211com *ic, struct mbuf *m0,
 		ieee80211_wme_updateparams(ic);
 	} else {
 		ni->ni_flags &= ~IEEE80211_NODE_QOS;
+	}
+
+	/* nothing is left of the agreements of a previous association */
+	ni->ni_flags &= ~IEEE80211_NODE_HT;
+	ieee80211_ba_stop_all(ni);
+	if (htcap != NULL && (ni->ni_flags & IEEE80211_NODE_QOS) != 0 &&
+	    ieee80211_ht_sta(ic)) {
+		const struct ieee80211_ie_htcap *hc =
+		    (const struct ieee80211_ie_htcap *)htcap;
+
+		ni->ni_htcaps = hc->hc_cap[0] | hc->hc_cap[1] << 8;
+		ni->ni_ampdu_param = hc->hc_ampdu;
+		memcpy(ni->ni_rxmcs, hc->hc_mcs, sizeof(ni->ni_rxmcs));
+		if (ni->ni_rxmcs[0] != 0)
+			ni->ni_flags |= IEEE80211_NODE_HT;
 	}
 
 	/*

@@ -1423,6 +1423,26 @@ ieee80211_add_htcap(u_int8_t *frm, struct ieee80211com *ic)
 }
 
 /*
+ * Do we join as an 802.11n station?  Not with WEP or TKIP, which the standard
+ * forbids there: the RSN element of the supplicant must ask for CCMP.
+ */
+bool
+ieee80211_ht_sta(const struct ieee80211com *ic)
+{
+	static const u_int8_t ccmp[4] = { 0x00, 0x0f, 0xac, 0x04 };
+	const u_int8_t *ie = ic->ic_opt_ie;
+
+	if (!ieee80211_ht_enabled(ic) || ic->ic_opmode != IEEE80211_M_STA)
+		return false;
+	if ((ic->ic_flags & IEEE80211_F_PRIVACY) == 0)
+		return true;
+	/* id, length, version, group cipher, number of ciphers, first one */
+	return ie != NULL && ic->ic_opt_ie_len >= 14 &&
+	    ie[0] == IEEE80211_ELEMID_RSN && ie[1] >= 12 &&
+	    ie[8] == 1 && ie[9] == 0 && memcmp(ie + 10, ccmp, 4) == 0;
+}
+
+/*
  * Add the HT Operation element: 20 MHz, and always the protection for
  * a BSS that also has older stations, because the beacon is not rebuilt
  * when one comes or goes.
@@ -1802,6 +1822,7 @@ ieee80211_send_mgmt(struct ieee80211com *ic, struct ieee80211_node *ni,
 		       + 2 + IEEE80211_RATE_SIZE
 		       + 2 + (IEEE80211_RATE_MAXSIZE - IEEE80211_RATE_SIZE)
 		       + sizeof(struct ieee80211_wme_info)
+		       + sizeof(struct ieee80211_ie_htcap)
 		       + (ic->ic_opt_ie != NULL ? ic->ic_opt_ie_len : 0)
 		);
 		if (m == NULL)
@@ -1840,6 +1861,9 @@ ieee80211_send_mgmt(struct ieee80211com *ic, struct ieee80211_node *ni,
 		frm = ieee80211_add_xrates(frm, &ni->ni_rates);
 		if ((ic->ic_flags & IEEE80211_F_WME) && ni->ni_wme_ie != NULL)
 			frm = ieee80211_add_wme_info(frm, &ic->ic_wme);
+		/* an access point without 802.11n skips this element */
+		if (ni->ni_wme_ie != NULL && ieee80211_ht_sta(ic))
+			frm = ieee80211_add_htcap(frm, ic);
 		if (ic->ic_opt_ie != NULL) {
 			memcpy(frm, ic->ic_opt_ie, ic->ic_opt_ie_len);
 			frm += ic->ic_opt_ie_len;

@@ -598,6 +598,7 @@ function saveBlock(list,okt){req('POST','/api/block',form({list:list.join('\n')}
 $('fb').addEventListener('submit',function(e){e.preventDefault();var n=$('bname').value.trim().toLowerCase().replace(/^https?:\/\//,'').replace(/\/.*$/,'');
  if(!n)return;if(blocked.indexOf(n)>=0){msg('bmsg',true,'Ήταν ήδη στη λίστα.');return}saveBlock(blocked.concat([n]),'Μπλοκαρίστηκε.')});
 ['input','change','click'].forEach(function(e){$('fwf').addEventListener(e,function(){dirtyF=true})});
+$('fwf').addEventListener('input',function(){$('wfmsg').textContent=''});
 function wfmode(){var v=$('wfmode').value,r=v==='repeater';show('wfap',v!=='client');show('wfcl',v!=='ap');show('wfchrow',!r);show('wfrep',r)}
 $('wfmode').addEventListener('change',wfmode);
 var wfsvk='';

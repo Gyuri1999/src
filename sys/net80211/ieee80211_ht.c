@@ -52,6 +52,21 @@ struct ieee80211_rx_ba {
 };
 
 /*
+ * May this frame belong to an agreement?  Frames of unknown senders come with
+ * ic_bss as their node.  For an access point that is never a station; for a
+ * station it is the access point, if the sender's address says so too.
+ */
+static bool
+ba_peer(const struct ieee80211com *ic, const struct ieee80211_node *ni,
+    const u_int8_t *sender)
+{
+	if (ic->ic_opmode == IEEE80211_M_STA)
+		return ni == ic->ic_bss &&
+		    IEEE80211_ADDR_EQ(sender, ni->ni_macaddr);
+	return ni != ic->ic_bss;
+}
+
+/*
  * Pass up the frame for ba_start, if it is there, and move on.  The input path
  * can end the association, so callers must get the agreement again.
  */
@@ -112,10 +127,12 @@ ieee80211_ba_input(struct ieee80211com *ic, struct mbuf *m,
 	struct ieee80211_rx_ba_slot *bs;
 	int tid, seq;
 
-	if ((ni->ni_flags & IEEE80211_NODE_HT) == 0 || ni == ic->ic_bss ||
+	if ((ni->ni_flags & IEEE80211_NODE_HT) == 0 ||
 	    m->m_len < (int)sizeof(*wh))
 		return false;
 	wh = mtod(m, const struct ieee80211_qosframe *);
+	if (!ba_peer(ic, ni, wh->i_addr2))
+		return false;
 	/* QoS data to this station, not a Null frame and not a fragment */
 	if ((wh->i_fc[0] & (IEEE80211_FC0_VERSION_MASK |
 	    IEEE80211_FC0_TYPE_MASK | IEEE80211_FC0_SUBTYPE_QOS |
@@ -201,10 +218,11 @@ ieee80211_ba_recv_bar(struct ieee80211com *ic, const struct mbuf *m,
 	struct ieee80211_rx_ba *ba;
 	int tid, start;
 
-	if (ni == ic->ic_bss || m->m_len < (int)sizeof(*bar))
+	if (m->m_len < (int)sizeof(*bar))
 		return;
 	bar = mtod(m, const struct ieee80211_frame_bar *);
-	if (!IEEE80211_ADDR_EQ(bar->i_ra, ic->ic_myaddr) ||
+	if (!ba_peer(ic, ni, bar->i_ta) ||
+	    !IEEE80211_ADDR_EQ(bar->i_ra, ic->ic_myaddr) ||
 	    (bar->i_ctl[0] & IEEE80211_BAR_MULTITID) != 0)
 		return;
 	tid = bar->i_ctl[1] >> 4;
@@ -327,7 +345,7 @@ ieee80211_ba_recv_action(struct ieee80211com *ic, const struct mbuf *m,
 	struct ieee80211_rx_ba *ba;
 	int len = m->m_len - (int)sizeof(*wh), params, tid;
 
-	if (len < 2 || ni == ic->ic_bss || ni->ni_associd == 0 ||
+	if (len < 2 || !ba_peer(ic, ni, wh->i_addr2) || ni->ni_associd == 0 ||
 	    (ni->ni_flags & IEEE80211_NODE_HT) == 0 ||
 	    !IEEE80211_ADDR_EQ(wh->i_addr1, ic->ic_myaddr) ||
 	    frm[0] != IEEE80211_ACTION_CAT_BA)
@@ -403,7 +421,13 @@ ba_age(void *arg)
 	struct ieee80211com *ic = arg;
 	int s = splnet();
 
-	ieee80211_iterate_nodes(&ic->ic_sta, ba_age_node, ic);
+	if (ic->ic_opmode == IEEE80211_M_STA) {
+		struct ieee80211_node *ni = ieee80211_ref_node(ic->ic_bss);
+
+		ba_age_node(ic, ni);
+		ieee80211_free_node(ni);
+	} else
+		ieee80211_iterate_nodes(&ic->ic_sta, ba_age_node, ic);
 	splx(s);
 }
 

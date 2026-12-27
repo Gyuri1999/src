@@ -1463,6 +1463,17 @@ bnw_lsig_len(int octets, int mcs)
 }
 
 /*
+ * Do we send 802.11n frames to it?  To an access point we do not (yet), only
+ * receive them.
+ */
+static bool
+bnw_ht_tx(const struct ieee80211_node *ni)
+{
+	return (ni->ni_flags & IEEE80211_NODE_HT) != 0 &&
+	    ni->ni_ic->ic_opmode == IEEE80211_M_HOSTAP;
+}
+
+/*
  * Rate control for 802.11n stations.  AMRR goes down when a third of the
  * frames need a retry; in busy air that happens at every rate, and slow
  * frames are hit most.  So compare what the rates would deliver: every 16th
@@ -1597,10 +1608,9 @@ bnw_tx(struct bnw_softc *sc, struct mbuf *m, struct ieee80211_node *ni,
 		if (ic->ic_fixed_rate != -1 &&
 		    ic->ic_fixed_rate < ni->ni_rates.rs_nrates)
 			rate = ni->ni_rates.rs_rates[ic->ic_fixed_rate];
-		else if ((ni->ni_flags & IEEE80211_NODE_HT) &&
-		    (sc->sc_httest & BNW_HTTEST_LEGACY))
+		else if (bnw_ht_tx(ni) && (sc->sc_httest & BNW_HTTEST_LEGACY))
 			rate = 48;
-		else if (ni->ni_flags & IEEE80211_NODE_HT) {
+		else if (bnw_ht_tx(ni)) {
 			struct bnw_node *bn = (struct bnw_node *)ni;
 
 			mcs = sc->sc_htmcs >= 0 ? MIN(sc->sc_htmcs,
@@ -2656,7 +2666,7 @@ bnw_amrr_node(void *arg, struct ieee80211_node *ni)
 	if (ni->ni_rates.rs_nrates == 0 ||
 	    bn->bn_amn.amn_success_threshold == 0)
 		return;
-	if (ni->ni_flags & IEEE80211_NODE_HT) {
+	if (bnw_ht_tx(ni)) {
 		bnw_ba_tick(sc, bn);
 		old = bn->bn_mcs;
 		bnw_ht_choose(bn);
@@ -2759,6 +2769,13 @@ bnw_sta_rates(struct bnw_softc *sc)
 			rs->rs_rates[n++] = all->rs_rates[i];
 	}
 	rs->rs_nrates = n;
+	/* a limit is for the old rates only, so without 802.11n */
+	if (ic->ic_opmode == IEEE80211_M_STA) {
+		if (max == 0 && (sc->sc_apic.ic_flags_ext & IEEE80211_FEXT_HT))
+			ic->ic_flags_ext |= IEEE80211_FEXT_HT;
+		else
+			ic->ic_flags_ext &= ~IEEE80211_FEXT_HT;
+	}
 }
 
 static int
