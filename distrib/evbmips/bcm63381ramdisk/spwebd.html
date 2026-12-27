@@ -547,7 +547,7 @@ function render(s){tables(s);
  if(!dirtyR){[].forEach.call($('mrb').querySelectorAll('input'),function(x){x.checked=!!(mp&+x.value)});$('mrto').value=String(mt)}
  if(!dirtyP)[].forEach.call($('ppb').querySelectorAll('input'),function(x){x.checked=!!((s.pass_ports||0)&+x.value);x.disabled=(1<<s.wan_port)===+x.value});
  var rp=c.WIFI_MODE==='repeater',cl=rp||c.WIFI_MODE==='client',wl=ifs.bnw0||{};
- set('wfst',c.WIFI_ON!=='yes'?'Κλειστό':cl?(w.clash==='fatal'?'Ίδια διεύθυνση με το άλλο router':wl.link&&wl.ip?(rp?'Repeater του ':'Συνδεδεμένο στο ')+(s.wifi_upssid||'δίκτυο'):wl.link?'Συνδέθηκε, περιμένει διεύθυνση':'Ψάχνει το '+(s.wifi_upssid||'δίκτυο')+'…'):s.wifi_up?'Εκπέμπει με WPA2':'Ενεργό');
+ set('wfst',c.WIFI_ON!=='yes'?'Κλειστό':cl?(w.clash==='fatal'?'Ίδια διεύθυνση με το άλλο router':wl.link&&wl.ip?(rp?'Repeater του ':'Συνδεδεμένο στο ')+(s.wifi_upssid||'δίκτυο'):wl.link?'Συνδέθηκε, περιμένει διεύθυνση':'Ψάχνει το '+(s.wifi_upssid||'δίκτυο')+' στα 2,4 GHz, κανάλια 1–11…'):s.wifi_up?'Εκπέμπει με WPA2':'Ενεργό');
  if(!dirtyF){$('wfssid').value=c.WIFI_SSID||'';$('wfchan').value=c.WIFI_CHAN||'6';$('wfmode').value=rp?'repeater':cl?'client':'ap';$('wfup').value=s.wifi_upssid||'';$('wfupr').value=c.WIFI_UPRATE||'0';$('wfuppsk').placeholder=s.wifi_upssid?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'8 έως 63 χαρακτήρες';wfmode();$('wfpsk').placeholder=s.wifi_psk?'υπάρχει ήδη· γράψε μόνο για αλλαγή':'8 έως 63 χαρακτήρες'}
  var ms=s.mqtt_state||'';set('mqst',c.MQTT_ON!=='yes'?'Κλειστό':ms.indexOf('connected')===0?'Συνδεδεμένο':ms.indexOf('refused')===0?'Ο broker δεν δέχτηκε χρήστη ή κωδικό':ms.indexOf('no answer')===0||ms.indexOf('cannot find')===0?'Ο broker δεν απαντά':ms.indexOf('lost')===0?'Χάθηκε η σύνδεση':'Συνδέεται…');
  $('mqst').title=ms;

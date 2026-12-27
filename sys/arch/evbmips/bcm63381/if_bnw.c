@@ -190,7 +190,19 @@ struct bnw_node {
 	TAILQ_ENTRY(bnw_node)	bn_balist;	/* while BNW_BA_ON */
 };
 
-#define	BNW_RXGAIN_DEFAULT	3	/* see bnw_nphy_rxgain() */
+/*
+ * Sets of receive gains, see bnw_nphy_rxgain().  Set 3 is better for a weak
+ * access point; a strong one saturates the receiver with it (at -20 dBm
+ * 0.7 Mb/s instead of 7).  The signal strength is only right with set 0.
+ */
+#define	BNW_RXGAIN_NEAR		0
+#define	BNW_RXGAIN_FAR		3
+#define	BNW_RXGAIN_AUTO		4	/* sysctl: choose by the signal */
+#define	BNW_RXGAIN_WEAK		(-38)	/* dBm: below, the far set */
+#define	BNW_RXGAIN_STRONG	(-33)	/* dBm: from here on, back again */
+#define	BNW_RXGAIN_FRAMES	5	/* to know the signal */
+#define	BNW_RXGAIN_DEAF		3	/* s without them */
+#define	BNW_RXGAIN_AGAIN	60	/* s between two looks */
 
 struct bnw_softc {
 	device_t		sc_dev;
@@ -264,6 +276,11 @@ struct bnw_softc {
 	u_int			sc_nstarx[2][16], sc_nstaretry[2][16];
 	int			sc_rxgain;	/* set of receive gains */
 	bool			sc_rxgain_done;	/* it is in the chip */
+	bool			sc_rxmanual;	/* set by sysctl, stays */
+	bool			sc_rxfar;	/* far set chosen for this AP */
+	int			sc_rxwait;	/* s until the next look */
+	int			sc_rxlook;	/* s of this look */
+	int			sc_rxsum, sc_rxn;	/* signal, set 0 */
 	time_t			sc_lastap;	/* last frame of our access point */
 	u_int			sc_naplost;	/* times it was gone */
 	int			sc_starate;	/* highest rate, Mb/s; 0 = all */
@@ -951,8 +968,14 @@ bnw_rxeof(struct bnw_softc *sc)
 		if (ic == &sc->sc_ic && ic->ic_opmode == IEEE80211_M_STA &&
 		    IEEE80211_ADDR_EQ(mtod(m,
 		    struct ieee80211_frame_min *)->i_addr2,
-		    ic->ic_bss->ni_bssid))
+		    ic->ic_bss->ni_bssid)) {
 			sc->sc_lastap = time_uptime;
+			if (sc->sc_rxgain == BNW_RXGAIN_NEAR &&
+			    sc->sc_rxn < 1000) {
+				sc->sc_rxsum += rssi - 95;
+				sc->sc_rxn++;
+			}
+		}
 		ni = ieee80211_find_rxnode(ic,
 		    mtod(m, struct ieee80211_frame_min *));
 		/*
@@ -1201,6 +1224,64 @@ bnw_ap_check(struct bnw_softc *sc)
 }
 
 static void
+bnw_rxgain_use(struct bnw_softc *sc, int set)
+{
+
+	sc->sc_rxsum = sc->sc_rxn = sc->sc_rxlook = 0;
+	if (sc->sc_rxgain != set && bnw_phy_rxgain(sc->sc_phy, set) == 0)
+		sc->sc_rxgain = set;
+}
+
+/*
+ * Once a second: the set of receive gains for the access point that we are
+ * a station of.  With the far set the signal is not known, so go back to the
+ * other one for a moment from time to time.
+ */
+static void
+bnw_rxgain_auto(struct bnw_softc *sc)
+{
+	struct ieee80211com *ic = &sc->sc_ic;
+	int dbm;
+	bool far;
+
+	if (sc->sc_rxmanual)
+		return;
+	if (ic->ic_opmode != IEEE80211_M_STA ||
+	    ic->ic_state != IEEE80211_S_RUN) {
+		/* stations of our own access point are near; scan with it too */
+		sc->sc_rxfar = false;
+		sc->sc_rxwait = 0;
+		bnw_rxgain_use(sc, BNW_RXGAIN_NEAR);
+		return;
+	}
+	if (sc->sc_rxgain != BNW_RXGAIN_NEAR) {
+		if (sc->sc_rxwait > 0)
+			sc->sc_rxwait--;
+		else
+			bnw_rxgain_use(sc, BNW_RXGAIN_NEAR);
+		return;
+	}
+	sc->sc_rxlook++;
+	if (sc->sc_rxn >= BNW_RXGAIN_FRAMES) {
+		dbm = sc->sc_rxsum / sc->sc_rxn;
+		far = dbm < (sc->sc_rxfar ? BNW_RXGAIN_STRONG :
+		    BNW_RXGAIN_WEAK);
+	} else if (sc->sc_rxlook >= BNW_RXGAIN_DEAF) {
+		dbm = 0;
+		far = true;
+	} else
+		return;
+	if (far != sc->sc_rxfar) {
+		sc->sc_rxfar = far;
+		printf("%s: receive gains for a %s access point (%d dBm)\n",
+		    device_xname(sc->sc_dev), far ? "far" : "near", dbm);
+	}
+	if (far)
+		sc->sc_rxwait = BNW_RXGAIN_AGAIN;
+	bnw_rxgain_use(sc, far ? BNW_RXGAIN_FAR : BNW_RXGAIN_NEAR);
+}
+
+static void
 bnw_tick(void *arg)
 {
 	struct bnw_softc *sc = arg;
@@ -1221,6 +1302,7 @@ bnw_tick(void *arg)
 			ieee80211_iterate_nodes(&sc->sc_apic.ic_sta,
 			    bnw_amrr_node, sc);
 		bnw_ap_check(sc);
+		bnw_rxgain_auto(sc);
 		splx(s);
 	}
 	if ((sc->sc_if.if_flags & IFF_DEBUG) && ++sc->sc_dbgtick >= 10) {
@@ -2400,8 +2482,8 @@ bnw_init(struct ifnet *ifp)
 	if (!sc->sc_rxgain_done) {
 		/* the PHY is set up once, at the start; this stays after it */
 		sc->sc_rxgain_done = true;
-		if (bnw_phy_rxgain(sc->sc_phy, BNW_RXGAIN_DEFAULT) == 0)
-			sc->sc_rxgain = BNW_RXGAIN_DEFAULT;
+		if (bnw_phy_rxgain(sc->sc_phy, BNW_RXGAIN_NEAR) == 0)
+			sc->sc_rxgain = BNW_RXGAIN_NEAR;
 	}
 	bnw_set_chan(sc, ic->ic_curchan);
 	bnw_reg_write4(sc, D11_IRQ_MASK, BNW_IRQ_MASK);
@@ -3285,7 +3367,10 @@ bnw_sysctl_txcal(SYSCTLFN_ARGS)
 	return 0;
 }
 
-/* Receive gains: 0 as Linux b43, 1 and 2 as brcmsmac, 3 our own (default) */
+/*
+ * Receive gains: 0 as Linux b43, 1 and 2 as brcmsmac, 3 our own; 4 chooses
+ * between 0 and 3 (the default).  Reads as the set in use.
+ */
 static int
 bnw_sysctl_rxgain(SYSCTLFN_ARGS)
 {
@@ -3297,11 +3382,16 @@ bnw_sysctl_rxgain(SYSCTLFN_ARGS)
 	error = sysctl_lookup(SYSCTLFN_CALL(&node));
 	if (error || newp == NULL)
 		return error;
-	if (val < 0 || val > 3)
+	if (val < 0 || val > BNW_RXGAIN_AUTO)
 		return EINVAL;
 	if (!sc->sc_running)
 		return ENXIO;
 	s = splnet();
+	sc->sc_rxmanual = val != BNW_RXGAIN_AUTO;
+	sc->sc_rxwait = 0;
+	sc->sc_rxsum = sc->sc_rxn = sc->sc_rxlook = 0;
+	if (!sc->sc_rxmanual)
+		val = BNW_RXGAIN_NEAR;
 	error = bnw_phy_rxgain(sc->sc_phy, val);
 	splx(s);
 	if (error != 0)
@@ -3389,6 +3479,7 @@ bnw_sysctl_rxset(SYSCTLFN_ARGS)
 			    off > 0xffff || val > 0xffff)
 				return EINVAL;
 			s = splnet();
+			sc->sc_rxmanual = true;
 			error = bnw_phy_rxset(sc->sc_phy, (int)table - 1, off,
 			    val, pass == 0);
 			splx(s);
