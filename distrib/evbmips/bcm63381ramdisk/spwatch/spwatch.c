@@ -7,6 +7,11 @@
  * the clock by SNTP, since the router has no battery for it.
  *
  *	spwatch [-f] [-n ntp-server]
+ *	spwatch -l [-f] [-P pin] [-I pin] [-W pin] [-L pin] [-E pin]
+ *
+ * The second form shows the state on the LEDs (power, Internet, Wi-Fi, LAN,
+ * fault; see leds() below) and tells rc.router when the cable of the WAN
+ * port goes and comes.
  *
  * Everything is written to /tmp/watch.json for the dashboard and is lost at
  * a restart: the flash is not worn out for it.  Times are kept by the
@@ -16,6 +21,11 @@
 #include <sys/param.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#ifdef __NetBSD__
+#include <sys/sysctl.h>
+#include <net/if.h>
+#include <ifaddrs.h>
+#endif
 
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -456,6 +466,181 @@ ntp_set(const char *server)
 	return true;
 }
 
+/* ---- LEDs ---- */
+
+enum { L_POWER, L_INET, L_WIFI, L_LAN, L_ERR, NLED };
+enum { OFF, ON, SLOW, FAST };
+
+struct state {
+	bool	updating;	/* the flash is written */
+	bool	uplink;		/* cable or Wi-Fi of the uplink is there */
+	bool	up;		/* it has an address */
+	bool	down;		/* spwatch: no answer from the Internet */
+	bool	ap, client;	/* own access point; station of another one */
+	bool	joined;		/* that station has its network */
+	bool	fallback;	/* access point because it was not found */
+	bool	lan, traffic;
+};
+
+/*
+ *		on			slow		fast
+ * power	running					update: keep the power
+ * Internet	works			link only
+ * Wi-Fi	on the air, joined	searching, own access point meanwhile
+ * LAN		a cable					traffic
+ * fault	no Internet
+ */
+static void
+led_modes(const struct state *s, int *m)
+{
+	const bool inet = s->uplink && s->up && !s->down;
+
+	m[L_POWER] = s->updating ? FAST : ON;
+	m[L_INET] = inet ? ON : s->uplink ? SLOW : OFF;
+	m[L_WIFI] = s->fallback || (s->client && !s->joined) ? SLOW :
+	    s->ap || s->client ? ON : OFF;
+	m[L_LAN] = !s->lan ? OFF : s->traffic ? FAST : ON;
+	m[L_ERR] = inet ? OFF : ON;
+}
+
+/*
+ * The link of the WAN port: 1 when rc.router has to be told that it is gone
+ * (three seconds without, and the address is still there: dhcpcd did not
+ * notice), 2 when it is back after that, 0 otherwise.
+ */
+static int
+wan_link(bool link, bool up)
+{
+	static int gone;
+	static bool told;
+
+	if (link) {
+		gone = 0;
+		if (told) {
+			told = false;
+			return 2;
+		}
+	} else if (!told && ++gone >= 3 && up) {
+		told = true;
+		return 1;
+	}
+	return 0;
+}
+
+/* does the file have this text? */
+static bool
+has(const char *path, const char *text)
+{
+	char b[256];
+	ssize_t n;
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+
+	if (fd < 0)
+		return false;
+	n = read(fd, b, sizeof(b) - 1);
+	close(fd);
+	if (n < 0)
+		return false;
+	b[n] = '\0';
+	return strstr(b, text) != NULL;
+}
+
+#ifdef __NetBSD__
+static bool
+iflink(const struct ifaddrs *ifa, const char *name, uint64_t *pkts)
+{
+	const struct if_data *d;
+
+	for (; ifa != NULL; ifa = ifa->ifa_next)
+		if (ifa->ifa_addr != NULL && ifa->ifa_data != NULL &&
+		    ifa->ifa_addr->sa_family == AF_LINK &&
+		    strcmp(ifa->ifa_name, name) == 0) {
+			d = ifa->ifa_data;
+			if (pkts != NULL)
+				*pkts = d->ifi_ipackets + d->ifi_opackets;
+			return d->ifi_link_state == LINK_STATE_UP;
+		}
+	return false;
+}
+
+static void
+led_set(int pin, int mode)
+{
+	char name[32];
+
+	snprintf(name, sizeof(name), "hw.led.gpio%d", pin);
+	(void)sysctlbyname(name, NULL, NULL, &mode, sizeof(mode));
+}
+
+static int
+leds(const int *pin)
+{
+	static const int all[] = { 31, 32, 33, 34, 35, 39, 42 };
+	int m[NLED], last[NLED] = { -1, -1, -1, -1, -1 };
+	uint64_t pkts = 0, before = 0;
+	struct ifaddrs *ifa;
+	struct in_addr gw;
+	struct state s;
+	bool any = false, wifi, wan, used;
+
+	for (int i = 0; i < NLED; i++)
+		any = any || pin[i] != 0;
+	for (size_t k = 0; any && k < __arraycount(all); k++) {
+		used = false;
+		for (int i = 0; i < NLED; i++)
+			used = used || pin[i] == all[k];
+		if (!used)
+			led_set(all[k], OFF);
+	}
+	while (!stop) {
+		if (getifaddrs(&ifa) != 0)
+			ifa = NULL;
+		memset(&s, 0, sizeof(s));
+		wifi = has("/tmp/uplink", "bnw0");
+		wan = iflink(ifa, "wan0", NULL);
+		s.up = wan_state(&gw);
+		s.client = access("/var/run/wpa_supplicant.pid", F_OK) == 0;
+		s.joined = s.client && iflink(ifa, "bnw0", NULL);
+		s.uplink = wifi ? s.joined : wan;
+		s.down = has(OUTFILE, "\"down\":true");
+		s.fallback = access("/tmp/wifi.fallback", F_OK) == 0;
+		s.ap = access("/var/run/hostapd.pid", F_OK) == 0;
+		s.lan = iflink(ifa, "bcmeth0", &pkts);
+		s.traffic = pkts != before;
+		before = pkts;
+		s.updating = has("/tmp/update.state", "step=write") ||
+		    has("/tmp/update.state", "step=head");
+		if (ifa != NULL)
+			freeifaddrs(ifa);
+		led_modes(&s, m);
+		for (int i = 0; i < NLED; i++)
+			if (pin[i] != 0 && m[i] != last[i]) {
+				led_set(pin[i], m[i]);
+				last[i] = m[i];
+			}
+		if (!wifi)
+			switch (wan_link(wan, s.up)) {
+			case 1:
+				(void)system("/bin/sh /etc/rc.router wanlost");
+				break;
+			case 2:
+				(void)system("/bin/sh /etc/rc.router wanback");
+				break;
+			}
+		sleep(1);
+	}
+	return 0;
+}
+#else
+static int
+leds(const int *pin)
+{
+
+	(void)pin;
+	return 1;
+}
+#endif
+
 static void
 onsig(int sig)
 {
@@ -469,18 +654,32 @@ main(int argc, char **argv)
 	static const char *servers[] = { "pool.ntp.org",
 	    "time.cloudflare.com" };
 	const char *own = NULL;
-	bool fg = false;
+	bool fg = false, led = false;
+	int pin[NLED] = { 0 };
 	time_t next, ntp_next = 0;
 	int c, s, turn = 0;
 
-	while ((c = getopt(argc, argv, "fn:")) != -1)
+	while ((c = getopt(argc, argv, "fln:P:I:W:L:E:")) != -1)
 		switch (c) {
 		case 'f':	fg = true; break;
 		case 'n':	own = optarg; break;
+		case 'l':	led = true; break;
+		case 'P':	pin[L_POWER] = atoi(optarg); break;
+		case 'I':	pin[L_INET] = atoi(optarg); break;
+		case 'W':	pin[L_WIFI] = atoi(optarg); break;
+		case 'L':	pin[L_LAN] = atoi(optarg); break;
+		case 'E':	pin[L_ERR] = atoi(optarg); break;
 		default:
 			fprintf(stderr, "usage: spwatch [-f] [-n server]\n");
 			return 1;
 		}
+	if (led) {
+		if (!fg && daemon(0, 0) < 0)
+			err(1, "daemon");
+		signal(SIGTERM, onsig);
+		signal(SIGINT, onsig);
+		return leds(pin);
+	}
 	if ((s = socket(AF_INET, ICMP_SOCK | SOCK_CLOEXEC, IPPROTO_ICMP)) < 0)
 		err(1, "socket");
 	if (!fg && daemon(0, 0) < 0)

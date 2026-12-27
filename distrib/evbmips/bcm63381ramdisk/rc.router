@@ -17,6 +17,9 @@
 #	rc.router vpn		WireGuard VPN up or down (VPN_ON)
 #	rc.router limits	speed limits of /etc/limits.conf into the kernel
 #	rc.router vpnroute	the way to the VPN server again (dhcpcd-hook)
+#	rc.router leds		restart spwatch -l (LEDs, link of the WAN port)
+#	rc.router wanlost	no cable in the WAN port, and dhcpcd did not say so
+#	rc.router wanback	it is back
 #	rc.router apply		all services again (settings were restored)
 #
 # Logs go to /tmp/*.log, process ids to /var/run/*.pid.
@@ -134,6 +137,19 @@ start_watch() {
 	echo $! > /var/run/spwatch.pid
 }
 
+# The LEDs, once a second; it also watches the link of the WAN port.
+start_leds() {
+	stop spleds
+	set --
+	[ -z "$LED_POWER" ] || set -- "$@" -P $LED_POWER
+	[ -z "$LED_INET" ] || set -- "$@" -I $LED_INET
+	[ -z "$LED_WIFI" ] || set -- "$@" -W $LED_WIFI
+	[ -z "$LED_LAN" ] || set -- "$@" -L $LED_LAN
+	[ -z "$LED_ERR" ] || set -- "$@" -E $LED_ERR
+	spwatch -f -l "$@" >>/tmp/spwatch.log 2>&1 &
+	echo $! > /var/run/spleds.pid
+}
+
 WIFI_IF=bnw0
 WIFI_AP2=bnw1	# access point of the repeater
 VPN_IF=wg0
@@ -177,7 +193,8 @@ mknpf() {
 			    "to ifaddrs(\$wan) port $ext" >> /tmp/npf.pass
 		done < /etc/fwd.conf
 	fi
-	sed -e "s/wan0/$up/g" -e '/@maps@/r /tmp/npf.maps' \
+	sed -e "s/wan0/$up/g" -e "s,192\.168\.1\.0/24,${LAN_IP%.*}.0/24," \
+	    -e '/@maps@/r /tmp/npf.maps' \
 	    -e '/@pass@/r /tmp/npf.pass' -e '/@isolate@/r /tmp/npf.iso' \
 	    /etc/npf.conf > /tmp/npf.conf.new
 	if [ -f /tmp/uplink2 ]; then
@@ -278,6 +295,14 @@ uplink() {
 		[ -f /var/run/dhcpcd/$i.pid ] && dhcpcd -x $i >/dev/null 2>&1
 	done
 	sleep 1
+	# the way to a gateway with an address of the LAN (dhcpcd-hook)
+	gw=`sed -n 's/^router=//p' /tmp/wan.state 2>/dev/null`
+	case "${gw%% *}" in
+	$LAN_IP) ;;
+	${LAN_IP%.*}.*)
+		route delete -host ${gw%% *} >/dev/null 2>&1
+		route delete -host ${gw%% *} >/dev/null 2>&1 ;;
+	esac
 	echo $1 > /tmp/uplink
 	lan_routes
 	echo "state=down" > /tmp/wan.state
@@ -547,6 +572,26 @@ npf)	mknpf; exit 0 ;;
 vpn)	vpn_up; exit 0 ;;
 limits)	set_limits; exit 0 ;;
 vpnroute) vpn_route; exit 0 ;;
+leds)	start_leds; exit 0 ;;
+wanlost)
+	printf 'state=down\nreason=NOCARRIER\nsince=%s\n' "$(date +%s)" \
+	    > /tmp/wan.state
+	echo "$(date): NOCARRIER $WAN_IF (rc.router)" >> /tmp/wan.log
+	exit 0 ;;
+wanback)
+	if [ -f /tmp/uplink2 ]; then uplink `cat /tmp/uplink2` second
+	else uplink $WAN_IF; fi
+	exit 0 ;;
+led)	# one LED by its pin, to find out which it is
+	sysctl -w hw.led.gpio$2=$3; sysctl hw.led; exit 0 ;;
+logs)	# what the services said, for the dashboard
+	for f in wan dhcpcd wifiwatch hostapd wpa_supplicant spwatch apply; do
+		[ -s /tmp/$f.log ] || continue
+		echo "== $f"
+		tail -n 25 /tmp/$f.log
+	done
+	ps -ax
+	exit 0 ;;
 name)	hostname $HOSTNAME; start_dns; exit 0 ;;
 apply)	# after a restore of the settings; the LAN address stays as it is
 	hostname $HOSTNAME
@@ -559,6 +604,7 @@ apply)	# after a restore of the settings; the LAN address stays as it is
 	vpn_up		# with the firewall and the DNS forwarder
 	set_limits
 	start_mqtt
+	start_leds
 	echo "rc.router: settings applied"
 	exit 0 ;;
 lan1)	start_lan1
@@ -609,6 +655,7 @@ start_lan1
 set_limits
 start_mqtt
 start_watch
+start_leds
 
 echo "rc.router: LAN $LAN_IP on $LAN_IF, DHCP $DHCP_ON $DHCP_RANGE, DNS on $LAN_IP"
 echo "rc.router: WAN $WAN_IF (port $WAN_PORT) by DHCP, NAT on; log in /tmp/wan.log"

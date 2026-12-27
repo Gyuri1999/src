@@ -6,6 +6,7 @@ file	arch/evbmips/bcm63381/bcm63381_bus.c
 file	arch/evbmips/bcm63381/bcm63381_pcimem.c
 file	arch/evbmips/bcm63381/bcm63381_dma.c
 file	arch/evbmips/bcm63381/bcm63381_intr.c
+file	arch/evbmips/bcm63381/bcmled.c
 
 file	arch/evbmips/evbmips/interrupt.c
 

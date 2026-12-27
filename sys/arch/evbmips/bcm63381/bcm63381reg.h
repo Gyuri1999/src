@@ -63,6 +63,10 @@
 #define	BCM63381_SOFTRST	0x000000f4
 #define	 BCM63381_SOFTRST_RESET	0x00000001
 
+/* GPIO block at 0x10000180: five direction words (1 = output), five data */
+#define	BCM63381_GPIO_DIR(n)	(0x00000180 + ((n) >> 5) * 4)
+#define	BCM63381_GPIO_DATA(n)	(0x00000194 + ((n) >> 5) * 4)
+
 #define	BCM63381_NIRQ		64
 #define	BCM63381_IRQ_UART0	0	/* Linux IRQ 8 */
 #define	BCM63381_IRQ_UART1	1	/* Linux IRQ 9 */

@@ -67,7 +67,7 @@
 #include <unistd.h>
 
 #define MAXREQ		65536	/* header + body */
-#define MAXKV		64
+#define MAXKV		96
 #define BLOCKFILE	"/etc/spdnsd.block"
 #define LEASEFILE	"/tmp/dhcpd.leases"
 #define WANSTATE	"/tmp/wan.state"
@@ -77,6 +77,7 @@ static const char *listen_addr = "192.168.1.1";
 static const char *conffile = "/etc/router.conf";
 /* "saved" or "error": the settings and the flash (see flash_save) */
 #define FLASH_STATE	"/tmp/flash.state"
+#define CFG_MAXFILE	32768
 static const char *keyfile = "/etc/spwebd.key";
 static const char *pskfile = "/etc/wifi.psk";
 static const char *mqttpass = "/etc/mqtt.pass";
@@ -2072,6 +2073,173 @@ api_hostname(int fd, struct kv *f)
 	reply_json(fd, 200, "{\"saved\":true}");
 }
 
+/* old prefix ("192.168.1.") to new at the start of each word of a file */
+static bool
+reprefix(const char *path, const char *old, const char *new)
+{
+	struct buf b = { NULL, 0, 0 };
+	char *data = readfile(path, CFG_MAXFILE), *p;
+	const size_t l = strlen(old);
+	bool ok;
+
+	if (data == NULL)
+		return true;		/* not there */
+	bput(&b, "", 0);
+	for (p = data; *p != '\0';) {
+		if ((p == data || isspace((u_char)p[-1])) &&
+		    strncmp(p, old, l) == 0) {
+			bput(&b, new, strlen(new));
+			p += l;
+		} else
+			bput(&b, p++, 1);
+	}
+	ok = b.p != NULL && (strcmp(b.p, data) == 0 ||
+	    writefile(path, b.p, 0644));
+	free(b.p);
+	free(data);
+	return ok;
+}
+
+/*
+ * The LAN gets the address ip: in router.conf with the DHCP range, and in
+ * the lists that have addresses of its devices.  Used from the next start.
+ */
+static bool
+lan_move(const char *ip)
+{
+	static const char *lists[] = { "/etc/dhcp.static",
+	    "/etc/limits.conf", "/etc/fwd.conf", "/etc/npf.blocked" };
+	struct kv conf = { 0 };
+	const char *old, *r;
+	char o[20], n[20], range[64];
+	unsigned int a, b;
+	bool ok = true;
+
+	kv_load(&conf, conffile);
+	old = kv_get(&conf, "LAN_IP");
+	if (old == NULL || strlen(old) > 15 || strrchr(old, '.') == NULL) {
+		kv_free(&conf);
+		return false;
+	}
+	strlcpy(o, old, sizeof(o));
+	strrchr(o, '.')[1] = '\0';
+	strlcpy(n, ip, sizeof(n));
+	strrchr(n, '.')[1] = '\0';
+	r = kv_get(&conf, "DHCP_RANGE");
+	if (r != NULL && sscanf(r, "%*u.%*u.%*u.%u-%*u.%*u.%*u.%u",
+	    &a, &b) == 2 && a < 256 && b < 256) {
+		snprintf(range, sizeof(range), "%s%u-%s%u", n, a, n, b);
+		kv_set(&conf, "DHCP_RANGE", range);
+	}
+	kv_set(&conf, "LAN_IP", ip);
+	for (size_t i = 0; strcmp(o, n) != 0 && i < __arraycount(lists); i++)
+		ok = reprefix(lists[i], o, n) && ok;
+	ok = ok && conf_save(&conf);
+	kv_free(&conf);
+	return ok;
+}
+
+/* same /24? */
+static bool
+same_net(const char *s, struct in_addr a)
+{
+	struct in_addr b;
+
+	return valid_ip(s, &b) &&
+	    (ntohl(a.s_addr) & ~0xffU) == (ntohl(b.s_addr) & ~0xffU);
+}
+
+static void
+api_lanip(int fd, struct kv *f)
+{
+	struct kv conf = { 0 }, wan = { 0 };
+	const char *ip = kv_get(f, "ip"), *r, *bad = NULL;
+	unsigned int x, y;
+	struct in_addr a;
+	char s[INET_ADDRSTRLEN];
+	uint32_t v;
+
+	if (!valid_ip(ip, &a)) {
+		reply_err(fd, 400, "invalid");
+		return;
+	}
+	v = ntohl(a.s_addr);
+	kv_load(&conf, conffile);
+	kv_load(&wan, WANSTATE);
+	r = kv_get(&conf, "DHCP_RANGE");
+	if (!((v >> 24) == 10 || (v >> 20) == 0xac1 || (v >> 16) == 0xc0a8) ||
+	    (v & 0xff) == 0 || (v & 0xff) == 255)
+		bad = "private";
+	else if (same_net(kv_get(&wan, "ip"), a) ||
+	    same_net(kv_get(&wan, "router"), a))
+		bad = "wannet";		/* the network of the uplink */
+	else if (same_net(kv_get(&conf, "LAN1_IP"), a))
+		bad = "lan1net";
+	else if (r != NULL && sscanf(r, "%*u.%*u.%*u.%u-%*u.%*u.%*u.%u",
+	    &x, &y) == 2 && (v & 0xff) >= x && (v & 0xff) <= y)
+		bad = "inrange";
+	kv_free(&conf);
+	kv_free(&wan);
+	if (bad != NULL) {
+		reply_err(fd, 400, bad);
+		return;
+	}
+	inet_ntop(AF_INET, &a, s, sizeof(s));
+	if (!lan_move(s)) {
+		reply_err(fd, 500, "save");
+		return;
+	}
+	reply_json(fd, 200, "{\"saved\":true}");
+}
+
+/* Which LED is which: the pins for the five purposes, empty for none. */
+static bool
+led_pin(const char *s)
+{
+	static const char *pins[] = { "31", "32", "33", "34", "35", "39",
+	    "42" };
+
+	for (size_t i = 0; i < __arraycount(pins); i++)
+		if (strcmp(s, pins[i]) == 0)
+			return true;
+	return false;
+}
+
+static void
+api_leds(int fd, struct kv *f)
+{
+	static const char *form[] = { "power", "inet", "wifi", "lan", "err" };
+	static const char *name[] = { "LED_POWER", "LED_INET", "LED_WIFI",
+	    "LED_LAN", "LED_ERR" };
+	struct kv conf = { 0 };
+	const char *v[5];
+
+	for (int i = 0; i < 5; i++) {
+		if ((v[i] = kv_get(f, form[i])) == NULL)
+			v[i] = "";
+		if (*v[i] != '\0' && !led_pin(v[i])) {
+			reply_err(fd, 400, "invalid");
+			return;
+		}
+		for (int k = 0; k < i; k++)
+			if (*v[i] != '\0' && strcmp(v[i], v[k]) == 0) {
+				reply_err(fd, 400, "twice");
+				return;
+			}
+	}
+	kv_load(&conf, conffile);
+	for (int i = 0; i < 5; i++)
+		kv_set(&conf, name[i], v[i]);
+	if (!conf_save(&conf)) {
+		kv_free(&conf);
+		reply_err(fd, 500, "save");
+		return;
+	}
+	kv_free(&conf);
+	run_rc("leds");
+	reply_json(fd, 200, "{\"saved\":true}");
+}
+
 /*
  * WireGuard VPN.  The keys go to files only root reads; the rest to
  * router.conf.  The server name is resolved here, wgconfig wants an
@@ -2275,7 +2443,6 @@ static const struct cfgfile {
 	{ "mqtt.pass", 0600 },
 };
 #define NCFG		__arraycount(cfgfiles)
-#define CFG_MAXFILE	32768
 
 static const char *
 cfg_path(size_t i, char *tmp, size_t size)
@@ -2607,6 +2774,9 @@ api_restore(int fd, const char *body)
 		reply_err(fd, strcmp(bad, "save") == 0 ? 500 : 400, bad);
 		return;
 	}
+	/* the address stays, and with it those of the devices */
+	if (!lan_move(listen_addr))
+		syslog(LOG_ERR, "restore: LAN address");
 	reply_json(fd, 200, "{\"saved\":true}");
 	/* the services again, after the answer has gone */
 	(void)system("/bin/sh /etc/rc.router apply >>/tmp/apply.log 2>&1 &");
@@ -3206,6 +3376,23 @@ api_tool(int fd, struct kv *f)
 		argv[n++] = __UNCONST("/etc/rc.router");
 		argv[n++] = __UNCONST("txset");
 		argv[n++] = __UNCONST(target);
+	} else if (strcmp(tool, "led") == 0) {
+		/* "33 1": pin and 0 off, 1 on, 2 slow, 3 fast */
+		strlcpy(a1, target, sizeof(a1));
+		if (strlen(a1) != 4 || a1[2] != ' ' || a1[3] < '0' ||
+		    a1[3] > '3' || (a1[2] = '\0', !led_pin(a1))) {
+			reply_err(fd, 400, "target");
+			return;
+		}
+		argv[n++] = __UNCONST("/bin/sh");
+		argv[n++] = __UNCONST("/etc/rc.router");
+		argv[n++] = __UNCONST("led");
+		argv[n++] = a1;
+		argv[n++] = a1 + 3;
+	} else if (strcmp(tool, "logs") == 0) {
+		argv[n++] = __UNCONST("/bin/sh");
+		argv[n++] = __UNCONST("/etc/rc.router");
+		argv[n++] = __UNCONST("logs");
 	} else if (strcmp(tool, "wmm") == 0) {
 		if (strcmp(target, "0") != 0 && strcmp(target, "1") != 0) {
 			reply_err(fd, 400, "target");
@@ -3751,6 +3938,10 @@ handle(int fd)
 		api_dnsup(fd, &form);
 	else if (strcmp(r.path, "/api/hostname") == 0)
 		api_hostname(fd, &form);
+	else if (strcmp(r.path, "/api/lanip") == 0)
+		api_lanip(fd, &form);
+	else if (strcmp(r.path, "/api/leds") == 0)
+		api_leds(fd, &form);
 	else if (strcmp(r.path, "/api/vpn") == 0)
 		api_vpn(fd, &form);
 	else if (strcmp(r.path, "/api/devtag") == 0)
