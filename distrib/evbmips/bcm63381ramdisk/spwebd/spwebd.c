@@ -3198,6 +3198,17 @@ api_tool(int fd, struct kv *f)
 		argv[n++] = __UNCONST("/etc/rc.router");
 		argv[n++] = __UNCONST("wmm");
 		argv[n++] = __UNCONST(target);
+	} else if (strcmp(tool, "stacap") == 0) {
+		if (strncmp(target, "0x", 2) != 0 || strlen(target) > 7 ||
+		    target[2] == '\0' || strspn(target + 2,
+		    "0123456789abcdef") != strlen(target + 2)) {
+			reply_err(fd, 400, "target");
+			return;
+		}
+		argv[n++] = __UNCONST("/bin/sh");
+		argv[n++] = __UNCONST("/etc/rc.router");
+		argv[n++] = __UNCONST("stacap");
+		argv[n++] = __UNCONST(target);
 	} else if (strcmp(tool, "rxset") == 0) {
 		if (*target == '\0' || strlen(target) > 120 ||
 		    strspn(target, "0123456789abcdeft.=,") != strlen(target)) {

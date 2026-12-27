@@ -284,7 +284,9 @@ struct bnw_softc {
 	time_t			sc_lastap;	/* last frame of our access point */
 	u_int			sc_naplost;	/* times it was gone */
 	int			sc_starate;	/* highest rate, Mb/s; 0 = all */
+	int			sc_stacap;	/* BNW_STACAP_*, HT capabilities */
 	u_int			sc_namsdu;
+	u_int			sc_nrxform[6];	/* bnw_rxforms */
 	int			sc_rxdbm;	/* last frame of a station */
 	int			sc_rxchain[2];	/* the same for each chain */
 	int			sc_txant;	/* BNW_TXANT_*, sysctl */
@@ -707,6 +709,19 @@ bnw_file_load(struct bnw_softc *sc, const char *name, uint8_t **bufp,
 #define	 BNW_RXH_DEC		0x8	/* decryption attempted */
 #define	 BNW_RXH_DECERR		0x10
 #define	BNW_RXH_MACTIME		20
+
+/*
+ * hw.bnw0.stacap: what we say about ourselves when we join a network.  The
+ * low 16 bits are the HT capabilities.
+ */
+#define	BNW_STACAP_HT		0x0ffff
+#define	BNW_STACAP_2STREAMS	0x10000
+#define	BNW_STACAP_LONGPRE	0x20000	/* no short 802.11b preamble */
+#define	BNW_STACAP_ALL		0x3ffff
+
+/* forms of received frames that hw.bnw0.htstats counts */
+static const char * const bnw_rxforms[] =
+    { "sgi", "stbc", "ldpc", "wide", "type3", "shortpre" };
 #define	BNW_PLCP_LEN		6
 #define	BNW_TXH_LEN		118
 #define	BNW_TXH_AMPDU_FIRST	0x0200		/* in the first word */
@@ -951,6 +966,18 @@ bnw_rxeof(struct bnw_softc *sc)
 		if ((b[4] & 3) == 2)
 			sc->sc_nmcsrx[MIN(b[BNW_RX_FRAMEOFF + pad] & 0x7f,
 			    BNW_NMCS * 2)]++;
+		if ((b[4] & 3) == 2) {
+			/* HT-SIG: 40 MHz; STBC, LDPC, short guard interval */
+			const uint8_t *sig = b + BNW_RX_FRAMEOFF + pad;
+
+			sc->sc_nrxform[0] += (sig[3] & 0x80) != 0;
+			sc->sc_nrxform[1] += (sig[3] & 0x30) != 0;
+			sc->sc_nrxform[2] += (sig[3] & 0x40) != 0;
+			sc->sc_nrxform[3] += (sig[0] & 0x80) != 0;
+		} else if ((b[4] & 3) == 3)
+			sc->sc_nrxform[4]++;
+		else if ((b[4] & 3) == 0 && (b[4] & 0x80) != 0)
+			sc->sc_nrxform[5]++;
 		if (ic == &sc->sc_ic && (b[4] & 3) < 2 &&
 		    ic->ic_opmode == IEEE80211_M_STA &&
 		    (fc0 & IEEE80211_FC0_TYPE_MASK) ==
@@ -2775,6 +2802,14 @@ bnw_sta_rates(struct bnw_softc *sc)
 			ic->ic_flags_ext |= IEEE80211_FEXT_HT;
 		else
 			ic->ic_flags_ext &= ~IEEE80211_FEXT_HT;
+		ic->ic_htcaps = sc->sc_stacap & BNW_STACAP_HT;
+		ic->ic_sup_mcs[1] =
+		    (sc->sc_stacap & BNW_STACAP_2STREAMS) ? 0xff : 0;
+		if (sc->sc_stacap & BNW_STACAP_LONGPRE) {
+			ic->ic_caps &= ~IEEE80211_C_SHPREAMBLE;
+			ic->ic_flags &= ~IEEE80211_F_SHPREAMBLE;
+		} else
+			ic->ic_caps |= IEEE80211_C_SHPREAMBLE;
 	}
 }
 
@@ -3298,7 +3333,12 @@ bnw_sysctl_htstats(SYSCTLFN_ARGS)
 		n += snprintf(buf + n, sizeof(buf) - n, " %u",
 		    sc->sc_nmcsrx[i]);
 	if (n < sizeof(buf))
-		snprintf(buf + n, sizeof(buf) - n, " big %u", sc->sc_namsdu);
+		n += snprintf(buf + n, sizeof(buf) - n, " big %u",
+		    sc->sc_namsdu);
+	for (i = 0; i < (int)__arraycount(bnw_rxforms) &&
+	    n < (int)sizeof(buf); i++)
+		n += snprintf(buf + n, sizeof(buf) - n, " %s %u",
+		    bnw_rxforms[i], sc->sc_nrxform[i]);
 	node.sysctl_data = buf;
 	node.sysctl_size = strlen(buf) + 1;
 	return sysctl_lookup(SYSCTLFN_CALL(&node));
@@ -3356,6 +3396,26 @@ bnw_sysctl_starate(SYSCTLFN_ARGS)
 	if (val != 0 && (val < 11 || val > 54))
 		return EINVAL;
 	sc->sc_starate = val;
+	return 0;
+}
+
+/* Used from the next association on, too. */
+static int
+bnw_sysctl_stacap(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	int error, val = sc->sc_stacap;
+
+	node.sysctl_data = &val;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	/* the receiver runs at 20 MHz, never let anybody believe more */
+	if ((val & ~BNW_STACAP_ALL) != 0 ||
+	    (val & (IEEE80211_HTCAP_CHWIDTH40 | IEEE80211_HTCAP_SGI40)) != 0)
+		return EINVAL;
+	sc->sc_stacap = val;
 	return 0;
 }
 
@@ -3541,6 +3601,11 @@ bnw_sysctl_attach(struct bnw_softc *sc)
 	    CTLTYPE_INT, "starate",
 	    SYSCTL_DESCR("as a station: highest rate in Mb/s, 0 = all"),
 	    bnw_sysctl_starate, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL,
+	    CTLFLAG_READWRITE | CTLFLAG_HEX, CTLTYPE_INT, "stacap",
+	    SYSCTL_DESCR("as a station: HT capabilities, 0x10000 = 2 streams, "
+	    "0x20000 = long preamble"),
+	    bnw_sysctl_stacap, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
 	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
 	    CTLTYPE_INT, "rxgain", SYSCTL_DESCR("set of receive gains"),
 	    bnw_sysctl_rxgain, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
@@ -3617,6 +3682,7 @@ bnw_ic_attach(struct bnw_softc *sc, struct ieee80211com *ic, struct ifnet *ifp)
 	    IEEE80211_C_WME | IEEE80211_C_HT;
 	ic->ic_wme.wme_update = bnw_wme_update;
 	ic->ic_htcaps = IEEE80211_HTCAP_SMPS_OFF;	/* 20 MHz, long GI */
+	sc->sc_stacap = IEEE80211_HTCAP_SMPS_OFF;
 	ic->ic_ampdu_params = BNW_AMPDU_PARAMS;
 	ic->ic_ba_rxwin = BNW_BA_RXWIN;
 	ic->ic_sup_mcs[0] = 0xff;			/* one stream */
