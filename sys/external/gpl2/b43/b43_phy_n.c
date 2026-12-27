@@ -15,6 +15,7 @@
  */
 #include <sys/cdefs.h>
 #include "b43_compat.h"
+#include "bnw_phy.h"
 #pragma GCC diagnostic ignored "-Wsign-compare"
 #pragma GCC diagnostic ignored "-Wshadow"
 #pragma GCC diagnostic ignored "-Wunused-function"
@@ -415,5 +416,38 @@ bnw_nphy_rxshow(struct b43_wldev *dev, char *buf, size_t len)
 	for (i = 0; i < 10 && n < len; i++)
 		n += snprintf(buf + n, len - n, "%s%d", i ? "," : " bits ",
 		    b[i]);
+	return 0;
+}
+
+/*
+ * What the vendor driver changes for PHY 17 in how a frame of ours ends, and
+ * Linux does not.  BNW_TXSET_TAIL: the internal amplifier stays on longer
+ * after the frame (first delay of the TX to RX sequence, 8 without it), and
+ * the host flag that goes with it.  BNW_TXSET_CCK1: 802.11b frames from the
+ * first antenna only; this board asks for it (boardflags2 0x1000).
+ */
+int
+bnw_nphy_txset(struct b43_wldev *dev, int set)
+{
+	u8 ev[7] = { 4, 3, 5, 2, 1, 8, 31 };
+	u8 dly[7] = { 8, 4, 4, 4, 4, 6, 1 };
+	u16 v;
+
+	if (dev->phy.rev != 17)
+		return -EOPNOTSUPP;
+	if (set & BNW_TXSET_TAIL)
+		dly[0] = 0x46;
+	b43_nphy_stay_in_carrier_search(dev, true);
+	b43_nphy_set_rf_sequence(dev, 1, ev, dly, 7);
+	b43_nphy_stay_in_carrier_search(dev, false);
+
+	v = b43_shm_read16(dev, B43_SHM_SHARED, B43_SHM_SH_HOSTF5) & ~0x1000;
+	if (set & BNW_TXSET_TAIL)
+		v |= 0x1000;
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_HOSTF5, v);
+	v = b43_shm_read16(dev, B43_SHM_SHARED, B43_SHM_SH_HOSTF4) & ~0x0080;
+	if (set & BNW_TXSET_CCK1)
+		v |= 0x0080;
+	b43_shm_write16(dev, B43_SHM_SHARED, B43_SHM_SH_HOSTF4, v);
 	return 0;
 }

@@ -400,11 +400,14 @@ radio)	# state of the uplink radio, for the dashboard
 	sysctl hw.$WIFI_IF.starate hw.$WIFI_IF.starx hw.$WIFI_IF.htstats \
 	    hw.$WIFI_IF.ucstat hw.$WIFI_IF.ht hw.$WIFI_IF.stacap \
 	    hw.$WIFI_IF.rxdbm hw.$WIFI_IF.rxdbm0 hw.$WIFI_IF.rxdbm1 \
-	    hw.$WIFI_IF.rxgain hw.$WIFI_IF.rxgainregs
+	    hw.$WIFI_IF.txset hw.$WIFI_IF.rxgain hw.$WIFI_IF.rxgainregs
 	[ -f /tmp/wpa_supplicant.log ] && tail -n 20 /tmp/wpa_supplicant.log
 	exit 0 ;;
 rxgain)	# set of receive gains, until the next start
 	sysctl -w hw.$WIFI_IF.rxgain=$2 && sysctl hw.$WIFI_IF.rxgainregs
+	exit 0 ;;
+txset)	# how our frames end, for tests
+	sysctl -w hw.$WIFI_IF.txset=$2
 	exit 0 ;;
 wmm)	# WMM and 802.11n on (1) or off (0) from the next association on
 	sysctl -w hw.$WIFI_IF.ht=$2

@@ -42,6 +42,9 @@ int		bnw_phy_set_channel(struct bnw_phy *, int);
 void		bnw_phy_set_txpower(struct bnw_phy *, int);
 int	bnw_phy_txcal(struct bnw_phy *, bool);
 int		bnw_phy_rxgain(struct bnw_phy *, int);
+#define	BNW_TXSET_TAIL	0x1	/* see bnw_nphy_txset() */
+#define	BNW_TXSET_CCK1	0x2
+int		bnw_phy_txset(struct bnw_phy *, int);
 int		bnw_phy_rxset(struct bnw_phy *, int, u_int, u_int, bool);
 int		bnw_phy_rxshow(struct bnw_phy *, char *, size_t);
 void		bnw_phy_ucstat(struct bnw_phy *, char *, size_t);

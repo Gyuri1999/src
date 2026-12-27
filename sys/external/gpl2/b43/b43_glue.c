@@ -30,6 +30,7 @@ __KERNEL_RCSID(0, "$NetBSD$");
 
 int	bnw_nphy_txcal(struct b43_wldev *, bool);	/* b43_phy_n.c */
 int	bnw_nphy_rxgain(struct b43_wldev *, int);
+int	bnw_nphy_txset(struct b43_wldev *, int);
 int	bnw_nphy_rxset(struct b43_wldev *, int, u16, u16, bool);
 int	bnw_nphy_rxshow(struct b43_wldev *, char *, size_t);
 
@@ -569,6 +570,19 @@ bnw_phy_rxgain(struct bnw_phy *bp, int mode)
 
 	b43_mac_suspend(dev);
 	err = bnw_nphy_rxgain(dev, mode);
+	b43_mac_enable(dev);
+	return err;
+}
+
+/* How our frames end, BNW_TXSET_*. */
+int
+bnw_phy_txset(struct bnw_phy *bp, int set)
+{
+	struct b43_wldev *dev = &bp->wldev;
+	int err;
+
+	b43_mac_suspend(dev);
+	err = bnw_nphy_txset(dev, set);
 	b43_mac_enable(dev);
 	return err;
 }

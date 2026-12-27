@@ -286,6 +286,7 @@ struct bnw_softc {
 	u_int			sc_naplost;	/* times it was gone */
 	int			sc_starate;	/* highest rate, Mb/s; 0 = all */
 	int			sc_stacap;	/* BNW_STACAP_*, HT capabilities */
+	int			sc_txset;	/* BNW_TXSET_* */
 	u_int			sc_namsdu;
 	u_int			sc_nrxform[6];	/* bnw_rxforms */
 	int			sc_rxdbm;	/* last frame of a station */
@@ -2524,6 +2525,9 @@ bnw_init(struct ifnet *ifp)
 			sc->sc_rxgain = BNW_RXGAIN_VENDOR;
 			sc->sc_rxmanual = true;
 		}
+		if (bnw_phy_txset(sc->sc_phy,
+		    BNW_TXSET_TAIL | BNW_TXSET_CCK1) == 0)
+			sc->sc_txset = BNW_TXSET_TAIL | BNW_TXSET_CCK1;
 	}
 	bnw_set_chan(sc, ic->ic_curchan);
 	bnw_reg_write4(sc, D11_IRQ_MASK, BNW_IRQ_MASK);
@@ -3422,6 +3426,30 @@ bnw_sysctl_stacap(SYSCTLFN_ARGS)
 	return 0;
 }
 
+/* How our frames end, BNW_TXSET_*; at once, for comparing. */
+static int
+bnw_sysctl_txset(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	struct bnw_softc *sc = node.sysctl_data;
+	int error, s, val = sc->sc_txset;
+
+	node.sysctl_data = &val;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	if ((val & ~(BNW_TXSET_TAIL | BNW_TXSET_CCK1)) != 0)
+		return EINVAL;
+	if (!sc->sc_running)
+		return ENXIO;
+	s = splnet();
+	error = bnw_phy_txset(sc->sc_phy, val);
+	if (error == 0)
+		sc->sc_txset = val;
+	splx(s);
+	return error != 0 ? EIO : 0;
+}
+
 /* Transmit calibration: 1 = run it now, 0 = take the result out again. */
 static int
 bnw_sysctl_txcal(SYSCTLFN_ARGS)
@@ -3610,6 +3638,10 @@ bnw_sysctl_attach(struct bnw_softc *sc)
 	    SYSCTL_DESCR("as a station: HT capabilities, 0x10000 = 2 streams, "
 	    "0x20000 = long preamble"),
 	    bnw_sysctl_stacap, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
+	    CTLTYPE_INT, "txset", SYSCTL_DESCR("end of transmitted frames: "
+	    "1 = amplifier on longer, 2 = 802.11b from one antenna"),
+	    bnw_sysctl_txset, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
 	sysctl_createv(&sc->sc_sysctllog, 0, &node, NULL, CTLFLAG_READWRITE,
 	    CTLTYPE_INT, "rxgain", SYSCTL_DESCR("set of receive gains"),
 	    bnw_sysctl_rxgain, 0, (void *)sc, 0, CTL_CREATE, CTL_EOL);
