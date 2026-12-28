@@ -356,6 +356,9 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <div class="tools" id="ledt"></div>
 <form id="fled"><div id="ledr"></div><button type="submit">Αποθήκευση</button><div class="msg" id="ledmsg"></div></form>
 <p class="note">Πάτα έναν αριθμό: εκείνο το LED αναβοσβήνει γρήγορα για 5 δευτερόλεπτα. Μετά διάλεξε τι θα δείχνει το καθένα. Internet: σταθερό όταν δουλεύει, αναβοσβήνει όταν υπάρχει μόνο σύνδεση. Wi-Fi: αναβοσβήνει όταν ψάχνει δίκτυο ή είναι ανοιχτό το εφεδρικό. LAN: αναβοσβήνει όταν περνάνε δεδομένα. Λειτουργία: αναβοσβήνει γρήγορα στην αναβάθμιση, τότε μην κλείσεις το ρεύμα. Βλάβη: ανάβει όταν δεν υπάρχει internet.</p></section>
+<section class="panel"><h2>Οθόνη ESP32</h2><div class="big" id="scst">—</div>
+<p class="note" style="margin:8px 0 12px">Δίνει σε μια μικρή οθόνη στο δίκτυό σου αν υπάρχει internet, την ταχύτητα, πόσες συσκευές είναι συνδεδεμένες και το φορτίο του router. Δεν θέλει κωδικό, οπότε τα βλέπει όποιος είναι στο δίκτυο. Δεν δίνει ονόματα, διευθύνσεις ή ρυθμίσεις.</p>
+<button type="button" id="scon">Άνοιγμα</button><button type="button" class="x" id="scoff" style="margin-left:8px;padding:7px 12px">Κλείσιμο</button><div class="msg" id="scmsg"></div></section>
 <section class="panel"><h2>Κωδικός panel</h2>
 <form id="fk"><div class="row"><label for="k1">Νέος κωδικός</label><input type="password" id="k1" autocomplete="new-password"></div>
 <div class="row"><label for="k2">Ξανά</label><input type="password" id="k2" autocomplete="new-password"></div>
@@ -496,6 +499,7 @@ function tables(s){set('flst',s.flash==='saved'?'Οι ρυθμίσεις απο�
  sig=f.join('|');if(sig!==fsig){fsig=sig;$('fwb').textContent='';f.forEach(function(l){var p=l.split(' ');trow($('fwb'),[p[0].toUpperCase(),p[1],p[2],p[3]],'Αφαίρεση',{proto:p[0],ext:p[1]})});if(!f.length)trow($('fwb'),['Κανένα ακόμη.','','',''],null)}
  var lm=s.limits||[];sig=lm.join('|');if(sig!==msig){msig=sig;$('lmb').textContent='';function mb(k){return +k?(k/1000).toLocaleString('el-GR')+' Mbit/s':'χωρίς όριο'}
   lm.forEach(function(l){var p=l.split(' '),h=ls.filter(function(x){return x.ip===p[0]})[0];trow($('lmb'),[(h&&h.host&&h.host!=='-'?h.host+' · ':'')+p[0],mb(p[1]),mb(p[2])],'Αφαίρεση',{lim:p[0]})});if(!lm.length)trow($('lmb'),['Κανένα όριο.','',''],null)}
+ set('scst',c.SCREEN_ON==='yes'?'Ανοιχτή στο δίκτυο':'Κλειστή');
  set('isst',c.ISOLATE==='yes'?'Απομονωμένο':'Ανοιχτό προς το δίκτυο του σπιτιού');
  sig=st.join('|');if(sig!==ssig){ssig=sig;$('stb').textContent='';st.forEach(function(l){var p=l.split(' ');trow($('stb'),[p[0],p[1]],'Αφαίρεση',{mac:p[0]})});if(!st.length)trow($('stb'),['Καμία ακόμη.',''],null)}
  sig=ls.map(function(l){return l.mac+' '+l.ip+' '+l.host}).join('|');if(sig!==lsig){lsig=sig;var sel=$('stdev'),dl=$('fwips');while(sel.options.length>1)sel.remove(1);dl.textContent='';
@@ -745,6 +749,8 @@ $('flm').addEventListener('submit',function(e){e.preventDefault();var d=kbit($('
  req('POST','/api/limit',form({ip:$('lmip').value.trim(),down:d,up:u}),function(st,r){if(st===200){$('lmip').value='';$('lmdown').value='';$('lmup').value='';msg('lmmsg',true,'Το όριο ισχύει ήδη.');poll()}else msg('lmmsg',false,why(st,r))})});
 $('lmb').addEventListener('click',function(e){var t=e.target,ip=t.getAttribute&&t.getAttribute('data-lim');if(!ip)return;t.disabled=true;
  req('POST','/api/limit',form({ip:ip,down:0,up:0}),function(st,r){if(st===200){msg('lmmsg',true,'Το όριο αφαιρέθηκε.');poll()}else{t.disabled=false;msg('lmmsg',false,why(st,r))}})});
+function scr(on){req('POST','/api/screen',form({on:on?'yes':'no'}),function(st,r){if(st===200){msg('scmsg',true,on?'Άνοιξε. Η οθόνη θα συνδεθεί μόνη της.':'Έκλεισε.');poll()}else msg('scmsg',false,why(st,r))})}
+$('scon').addEventListener('click',function(){scr(true)});$('scoff').addEventListener('click',function(){scr(false)});
 function iso(on){req('POST','/api/isolate',form({on:on?'yes':'no'}),function(st,r){if(st===200){msg('ismsg',true,on?'Έγινε. Οι συσκευές εδώ δεν βλέπουν πια το δίκτυο του σπιτιού.':'Έγινε. Το δίκτυο του σπιτιού φαίνεται ξανά.');poll()}else msg('ismsg',false,why(st,r))})}
 $('ison').addEventListener('click',function(){iso(true)});$('isoff').addEventListener('click',function(){iso(false)});
 $('dgrid').addEventListener('change',function(e){var t=e.target;if(t.tagName==='SELECT')devtag(t.getAttribute('data-mac'),t.value,t.getAttribute('data-name'))});

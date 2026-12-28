@@ -976,6 +976,122 @@ api_status(int fd, bool setup)
 	free(b.p);
 }
 
+/*
+ * For a small display on the LAN, without the password: whether things
+ * work, counters, no names, addresses or settings.  Off unless SCREEN_ON.
+ *
+ *	inet	0 no uplink, 1 uplink but no answer from the Internet, 2 works
+ *	wifi	0 off, 1 on the air or joined, 2 searching, 3 own access
+ *		point because the other network was not found
+ *	rx, tx	bytes on the uplink; the display makes speeds of them
+ *	upd	progress of an update, or -1
+ */
+static void
+api_screen(int fd)
+{
+	struct buf b = { NULL, 0, 0 };
+	struct kv conf = { 0 }, wan = { 0 }, upd = { 0 };
+	struct ifaddrs *ifa, *i;
+	struct timeval boot;
+	struct uvmexp_sysctl u;
+	static uint64_t pcp[CPUSTATES];
+	uint64_t cp[CPUSTATES], tot = 0;
+	unsigned long long rx = 0, tx = 0;
+	const bool client = access("/var/run/wpa_supplicant.pid", F_OK) == 0;
+	const bool ap = access("/var/run/hostapd.pid", F_OK) == 0;
+	const bool fb = access("/tmp/wifi.fallback", F_OK) == 0;
+	bool link = false, joined = false, up;
+	char *ul = readfile("/tmp/uplink", 32), *w, *leases, *line, *next;
+	char name[16] = "wan0", ver[256] = "";
+	const char *s;
+	struct stat st;
+	int n = 0, inet;
+	long left;
+	size_t len;
+
+	kv_load(&conf, conffile);
+	s = kv_get(&conf, "SCREEN_ON");
+	if (s == NULL || strcmp(s, "yes") != 0) {
+		kv_free(&conf);
+		free(ul);
+		reply_err(fd, 404, "off");
+		return;
+	}
+	kv_free(&conf);
+	if (ul != NULL && strncmp(ul, "bnw0", 4) == 0)
+		strlcpy(name, "bnw0", sizeof(name));
+	free(ul);
+	if (getifaddrs(&ifa) == 0) {
+		for (i = ifa; i != NULL; i = i->ifa_next) {
+			const struct if_data *d = i->ifa_data;
+
+			if (i->ifa_addr == NULL || d == NULL ||
+			    i->ifa_addr->sa_family != AF_LINK)
+				continue;
+			if (strcmp(i->ifa_name, "bnw0") == 0)
+				joined = client &&
+				    d->ifi_link_state == LINK_STATE_UP;
+			if (strcmp(i->ifa_name, name) != 0)
+				continue;
+			link = d->ifi_link_state == LINK_STATE_UP;
+			rx = d->ifi_ibytes;
+			tx = d->ifi_obytes;
+		}
+		freeifaddrs(ifa);
+	}
+	kv_load(&wan, WANSTATE);
+	s = kv_get(&wan, "state");
+	up = link && s != NULL && strcmp(s, "up") == 0;
+	kv_free(&wan);
+	w = readfile("/tmp/watch.json", 256);
+	inet = !up ? 0 : w != NULL && strstr(w, "\"down\":true") != NULL ?
+	    1 : 2;
+	free(w);
+
+	leases = readfile(LEASEFILE, 32768);
+	if (leases != NULL && stat(LEASEFILE, &st) == 0)
+		for (line = leases; line != NULL; line = next) {
+			if ((next = strchr(line, '\n')) != NULL)
+				*next++ = '\0';
+			if (sscanf(line, "%*s %*s %ld", &left) == 1 &&
+			    left > (long)(time(NULL) - st.st_mtime))
+				n++;
+		}
+	free(leases);
+
+	bprintf(&b, "{\"v\":1,\"inet\":%d,\"wifi\":%d,\"clients\":%d,"
+	    "\"rx\":%llu,\"tx\":%llu,", inet,
+	    fb ? 3 : client && !joined ? 2 : ap || client ? 1 : 0, n, rx, tx);
+	len = sizeof(boot);
+	if (sysctlbyname("kern.boottime", &boot, &len, NULL, 0) == 0)
+		bprintf(&b, "\"uptime\":%lld,",
+		    (long long)(time(NULL) - boot.tv_sec));
+	len = sizeof(u);
+	if (sysctlbyname("vm.uvmexp2", &u, &len, NULL, 0) == 0 && u.npages > 0)
+		bprintf(&b, "\"mem\":%d,", (int)(100 - (u.free +
+		    u.filepages) * 100 / u.npages));
+	len = sizeof(cp);
+	if (sysctlbyname("kern.cp_time", cp, &len, NULL, 0) == 0) {
+		for (int k = 0; k < CPUSTATES; k++)
+			tot += cp[k] - pcp[k];
+		if (tot > 0)
+			bprintf(&b, "\"cpu\":%d,", (int)(100 *
+			    (tot - (cp[CP_IDLE] - pcp[CP_IDLE])) / tot));
+		memcpy(pcp, cp, sizeof(pcp));
+	}
+	len = sizeof(ver);
+	if (sysctlbyname("kern.version", ver, &len, NULL, 0) == 0 &&
+	    (s = strchr(ver, '#')) != NULL)
+		bprintf(&b, "\"ver\":%d,", atoi(s + 1));
+	kv_load(&upd, "/tmp/update.state");
+	s = kv_get(&upd, "step");
+	bprintf(&b, "\"upd\":%d}", s != NULL && strcmp(s, "error") != 0 &&
+	    kv_get(&upd, "pct") != NULL ? atoi(kv_get(&upd, "pct")) : -1);
+	kv_free(&upd);
+	reply_json(fd, 200, b.p != NULL ? b.p : "{}");
+	free(b.p);
+}
+
 static void
 api_dhcp(int fd, struct kv *f)
 {
@@ -1980,6 +2096,25 @@ api_limit(int fd, struct kv *f)
 }
 
 /* The LAN kept out of the network the uplink is in. */
+static void
+api_screenon(int fd, struct kv *f)
+{
+	const char *on = kv_get(f, "on");
+	struct kv conf = { 0 };
+
+	if (!yesno(on)) {
+		reply_err(fd, 400, "invalid");
+		return;
+	}
+	kv_load(&conf, conffile);
+	kv_set(&conf, "SCREEN_ON", on);
+	if (conf_save(&conf))
+		reply_json(fd, 200, "{\"saved\":true}");
+	else
+		reply_err(fd, 500, "save");
+	kv_free(&conf);
+}
+
 static void
 api_isolate(int fd, struct kv *f)
 {
@@ -3854,6 +3989,12 @@ handle(int fd)
 		kv_free(&form);
 		return;
 	}
+	if (get && strcmp(r.path, "/api/screen") == 0) {
+		free(key);
+		cur_method = cur_path = NULL;	/* polled, not logged */
+		api_screen(fd);
+		return;
+	}
 	if (r.key == NULL || !key_eq(r.key, key)) {
 		free(key);
 		sleep(1);	/* slow down guessing */
@@ -3969,6 +4110,8 @@ handle(int fd)
 		api_hostname(fd, &form);
 	else if (strcmp(r.path, "/api/lanip") == 0)
 		api_lanip(fd, &form);
+	else if (strcmp(r.path, "/api/screen") == 0)
+		api_screenon(fd, &form);
 	else if (strcmp(r.path, "/api/leds") == 0)
 		api_leds(fd, &form);
 	else if (strcmp(r.path, "/api/vpn") == 0)
