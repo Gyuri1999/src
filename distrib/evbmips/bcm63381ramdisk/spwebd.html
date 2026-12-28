@@ -368,6 +368,7 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <section class="panel"><h2>Αναβάθμιση</h2><div class="big" id="upver" style="font-size:18px">—</div>
 <div class="inline" style="margin-top:10px"><input type="file" id="upfile" accept=".spfw"><button type="button" id="upsend" style="white-space:nowrap">Έλεγχος αρχείου</button></div>
 <div class="bar hide" id="upbar" style="margin-top:10px"><i id="upbi"></i></div><div class="msg" id="upmsg" role="status"></div>
+<p class="note hide" id="upprev"></p><button type="button" class="x hide" id="upback" style="padding:7px 12px">Γύρνα στην προηγούμενη</button>
 <button type="button" class="danger hide" id="upgo">Εγκατάσταση και επανεκκίνηση</button>
 <p class="note">Διάλεξε αρχείο .spfw. Πριν γραφτεί οτιδήποτε, το router ελέγχει το αρχείο και το εργοστασιακό λογισμικό. Οι ρυθμίσεις μένουν. Αν κοπεί το ρεύμα στη μέση, το router ξεκινάει με το εργοστασιακό λογισμικό. Βάζε μόνο αρχεία που έφτιαξες εσύ ή που εμπιστεύεσαι.</p></section>
 <section class="panel"><h2>Επανεκκίνηση</h2>
@@ -864,14 +865,22 @@ $('bkput').addEventListener('click',function(){var f=$('bkfile').files[0];if(!f)
   x.onerror=x.ontimeout=function(){msg('bkmsg',false,'Το router δεν απάντησε.')};x.send(new Blob([rd.result]))};
  rd.readAsArrayBuffer(f)});
 /* new system: the file goes up in pieces, the router checks and writes it */
-var upnext='',upnow='',upbusy=false,UPSTEP={check:'Ελέγχει το αρχείο…',fallback:'Ελέγχει ότι το εργοστασιακό λογισμικό είναι εντάξει…',write:'Γράφει το νέο σύστημα. Μην κλείσεις το ρεύμα.',verify:'Διαβάζει και συγκρίνει ό,τι έγραψε. Μην κλείσεις το ρεύμα.',head:'Τελειώνει. Μην κλείσεις το ρεύμα.'},
+var upnext='',upnow='',upwant='',upbusy=false,UPSTEP={check:'Ελέγχει το αρχείο…',keep:'Κρατάει την τωρινή έκδοση…',fallback:'Ελέγχει ότι το εργοστασιακό λογισμικό είναι εντάξει…',write:'Γράφει το νέο σύστημα. Μην κλείσεις το ρεύμα.',verify:'Διαβάζει και συγκρίνει ό,τι έγραψε. Μην κλείσεις το ρεύμα.',head:'Τελειώνει. Μην κλείσεις το ρεύμα.'},
 UPERR={format:'Αυτό δεν είναι αρχείο αναβάθμισης.',sum:'Το αρχείο έχει αλλοιωθεί. Κατέβασέ το ή φτιάξ\u2019 το ξανά.',short:'Το αρχείο δεν είναι ολόκληρο.',size:'Το αρχείο είναι πολύ μεγάλο.',board:'Το αρχείο είναι για άλλο μοντέλο router.',content:'Το αρχείο δεν έχει μέσα σύστημα που ξεκινάει σε αυτό το router.',nofile:'Το αρχείο δεν είναι πια στο router. Στείλ\u2019 το ξανά.',fallback:'Το εργοστασιακό λογισμικό δεν είναι εντάξει, οπότε δεν θα υπήρχε δρόμος επιστροφής.',badblock:'Η flash έχει χαλασμένο σημείο εκεί που θα γραφόταν το σύστημα.',updating:'Γίνεται ήδη αναβάθμιση.',order:'Η αποστολή μπερδεύτηκε. Δοκίμασε ξανά.'};
 function upv(v){var m=/^NetBSD (\S+).*#(\d+)/.exec(v||'');return m?'NetBSD '+m[1]+' #'+m[2]:(v||'')}
 function uperr(st,r){return st===401||st===0?why(st,r):UPERR[r.error]||'Δεν έγινε ('+(r.error||st)+').'}
 function upbar(p){show('upbar',p>=0);if(p>=0)$('upbi').style.width=p+'%'}
 function upend(ok,t){upbusy=false;$('upsend').disabled=$('upfile').disabled=$('upgo').disabled=$('rb').disabled=false;upbar(-1);msg('upmsg',ok,t)}
 function uplock(t){upbusy=true;$('upsend').disabled=$('upfile').disabled=$('upgo').disabled=$('rb').disabled=true;msg('upmsg',true,t)}
-function upinfo(){if(upbusy)return;req('GET','/api/update',null,function(st,r){if(st!==200)return;upnow=upv(r.version);upnext=r.next||'';set('upver','Τώρα τρέχει: '+upnow);
+/* the two systems in flash */
+function upslots(r){var pv=r.slot_prev?upv(r.slot_prev):'',nw=r.slot_new?upv(r.slot_new):'',on=r.slot_running,t='',fell=r.slot_fell==='yes';
+ if(on==='prev')t='Στη flash υπάρχει και η '+nw+', αλλά δεν χρησιμοποιείται: '+(fell?'δεν ξεκίνησε, ή διάλεξες εσύ να γυρίσεις πίσω.':'')+' Βάλε νεότερη έκδοση όταν είναι έτοιμη.';
+ else if(on==='new'&&pv)t=fell?'Από την επόμενη εκκίνηση τρέχει ξανά η '+pv+'.':'Κρατιέται και η προηγούμενη: '+pv+'. Αν μια νέα έκδοση δεν ξεκινήσει σε τρεις προσπάθειες, ξεκινάει μόνη της αυτή.';
+ else if(on==='new')t='Δεν υπάρχει προηγούμενη έκδοση στη flash. Θα κρατηθεί αυτή που τρέχει, όταν βάλεις νεότερη.';
+ show('upprev',!!t);set('upprev',t);show('upback',on==='new'&&!!pv&&!fell)}
+$('upback').addEventListener('click',function(){if(!confirm('Να ξεκινάει από εδώ και πέρα η προηγούμενη έκδοση; Το router θα κάνει επανεκκίνηση.'))return;
+ req('POST','/api/update/back','',function(st,r){if(st!==200)return msg('upmsg',false,r.error==='noprev'?'Δεν υπάρχει προηγούμενη έκδοση.':why(st,r));upwant='';uplock('Γίνεται επανεκκίνηση στην προηγούμενη έκδοση…');upreboot()})});
+function upinfo(){if(upbusy)return;req('GET','/api/update',null,function(st,r){if(st!==200)return;upnow=upv(r.version);upnext=r.next||'';set('upver','Τώρα τρέχει: '+upnow);upslots(r);
  $('rbnote').textContent=upnext==='netbsd'?'Μετά την επανεκκίνηση ξεκινάει πάλι το NetBSD από τη flash.':upnext==='stock'?'Το NetBSD τρέχει από τη RAM: μετά την επανεκκίνηση ξεκινάει το εργοστασιακό λογισμικό.':'Κλείνει και ξεκινάει ξανά το router.';
  var s=r.state||{};if(r.running){uplock('');uppoll(false)}else if(s.step==='done')msg('upmsg',true,'Το νέο σύστημα είναι στη flash. Κάνε επανεκκίνηση για να ξεκινήσει.');else if(s.step)upfail(s)})}
 function upfail(s){upend(false,(UPERR[s.error]||(s.error?'Η εγγραφή απέτυχε ('+s.error+').':'Η εγγραφή σταμάτησε απρόσμενα.'))+(s.error&&s.old==='kept'?' Δεν άλλαξε τίποτα στο router.':' Το router συνεχίζει να δουλεύει. Μην κλείσεις το ρεύμα και πάτα ξανά «Εγκατάσταση»· αλλιώς στην επόμενη εκκίνηση θα ξεκινήσει το εργοστασιακό λογισμικό.'));show('upgo',true)}
@@ -881,10 +890,13 @@ function uppoll(boot,miss){req('GET','/api/update',null,function(st,r){var s=r.s
  if(s.step!=='done')return upfail(s);
  upnext='netbsd';if(!boot)return upend(true,'Το νέο σύστημα είναι στη flash. Κάνε επανεκκίνηση για να ξεκινήσει.');
  upbar(100);msg('upmsg',true,'Γράφτηκε και ελέγχθηκε. Γίνεται επανεκκίνηση, περίμενε περίπου ένα λεπτό…');
- req('POST','/api/reboot','',function(){var n=0;setTimeout(function w(){req('GET','/api/update',null,function(st2,r2){
-  if(st2===200&&!(r2.state||{}).step){upnow=upv(r2.version);set('upver','Τώρα τρέχει: '+upnow);show('upgo',false);$('upfile').value='';upend(true,'Έτοιμο. Τρέχει το '+upnow+'.')}
+ upreboot()})}
+/* a new system that does not start is tried three times: that takes minutes */
+function upreboot(){req('POST','/api/reboot','',function(){var n=0;setTimeout(function w(){req('GET','/api/update',null,function(st2,r2){
+  if(st2===200&&!(r2.state||{}).step){upnow=upv(r2.version);set('upver','Τώρα τρέχει: '+upnow);show('upgo',false);$('upfile').value='';upslots(r2);
+   if(upwant&&upnow!==upwant)upend(false,'Η νέα έκδοση ('+upwant+') δεν ξεκίνησε. Το router γύρισε μόνο του στο '+upnow+'.');else upend(true,'Έτοιμο. Τρέχει το '+upnow+'.')}
   else if(st2===401)upend(false,why(401,{}));
-  else if(++n>40)upend(false,'Το router δεν απάντησε μετά την επανεκκίνηση. Δες αν ο υπολογιστής είναι ακόμα στο δίκτυό του και ξαναφόρτωσε τη σελίδα.');else setTimeout(w,3000)})},20000)})})}
+  else if(++n>140)upend(false,'Το router δεν απάντησε μετά την επανεκκίνηση. Δες αν ο υπολογιστής είναι ακόμα στο δίκτυό του και ξαναφόρτωσε τη σελίδα.');else{if(n===40)msg('upmsg',true,'Αργεί. Αν η νέα έκδοση δεν ξεκινάει, το router δοκιμάζει τρεις φορές και γυρίζει στην προηγούμενη: περίμενε έως 6 λεπτά.');setTimeout(w,3000)}})},20000)})}
 $('upfile').addEventListener('change',function(){show('upgo',false);$('upmsg').textContent=''});
 $('upsend').addEventListener('click',function(){var f=$('upfile').files[0];if(!f){msg('upmsg',false,'Διάλεξε πρώτα το αρχείο .spfw.');return}
  if(f.size>6291456){msg('upmsg',false,UPERR.size);return}show('upgo',false);
@@ -892,7 +904,7 @@ $('upsend').addEventListener('click',function(){var f=$('upfile').files[0];if(!f
  rd.onload=function(){var d=new Uint8Array(rd.result),o=0;if(String.fromCharCode.apply(null,d.subarray(0,8))!=='SPFWUPD1'){msg('upmsg',false,UPERR.format);return}
   uplock('Στέλνει το αρχείο στο router…');upbar(0);
   (function next(){if(o>=d.length){msg('upmsg',true,'Το router ελέγχει το αρχείο…');req('POST','/api/update/check','',function(st,r){if(st!==200||r.error)return upend(false,uperr(st,r));
-    var v=upv(r.version);upend(true,'Το αρχείο είναι σωστό: '+v+' ('+r.date+').'+(v===upnow?' Είναι η ίδια έκδοση με αυτή που τρέχει.':''));show('upgo',true)});return}
+    var v=upv(r.version);upwant=v;upend(true,'Το αρχείο είναι σωστό: '+v+' ('+r.date+').'+(v===upnow?' Είναι η ίδια έκδοση με αυτή που τρέχει.':''));show('upgo',true)});return}
    var e=Math.min(o+32768,d.length);req('POST','/api/update/data/'+o,d.slice(o,e),function(st,r){if(st!==200)return upend(false,uperr(st,r));o=e;upbar((100*o/d.length).toFixed(0));next()})})()};
  rd.readAsArrayBuffer(f)});
 $('upgo').addEventListener('click',function(){if(!confirm('Να εγκατασταθεί το νέο σύστημα; Κρατάει περίπου 2 λεπτά και μετά γίνεται επανεκκίνηση. Μην κλείσεις το ρεύμα.'))return;

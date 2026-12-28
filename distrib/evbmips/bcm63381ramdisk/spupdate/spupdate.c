@@ -6,6 +6,9 @@
  *	spupdate check FILE		print what FILE is, or what is wrong
  *	spupdate write FILE STATE	install it, progress in STATE
  *	spupdate next			what the next start will run
+ *	spupdate info			which systems are in slot 1
+ *	spupdate ok			the running one has come up
+ *	spupdate back			start the one before from now on
  *
  * The running system lives in RAM, so its place in flash can be written
  * while it works.  Only slot 1 (blocks 288 to 425) is written; the boot
@@ -17,6 +20,18 @@
  * the stock firmware could start, erase the head, write and compare the
  * kernel, and last write the head.  Whenever the power goes in between,
  * CFE starts the stock firmware.
+ *
+ * The system that runs during an update is kept: its container goes to
+ * block 352 and the first stage starts it when the new one does not come up
+ * in three tries (loader/stage1/bootlog.h in the lab repository).  What the
+ * first stage has to know is in block 900:
+ *
+ *	page 0	 0 "SPBI", 4 CRC of the container of the new system A, 8 flash
+ *		 address, length and CRC of the kept one B or 0, 60 CRC-32
+ *		 of bytes 0-59; 64 version of A[96], 160 version of B[96],
+ *		 2044 CRC-32 of bytes 0-2043
+ *	page 1..  0 "SPBL", 4 kind (1 try, 2 ok, 3 given up), 8 CRC of A,
+ *		 60 CRC-32 of bytes 0-59
  *
  * FILE (tools/mkupdate.py), numbers big-endian, header of 512 bytes:
  *	  0  "SPFWUPD1"
@@ -74,6 +89,14 @@
 #define HEADBLK(slot)	((int)(((slot) + HEADOFF) / BLOCK))
 #define LOADADDR	0x80010000u
 #define MAXUNPACK	0x1700000u	/* CFE's limit */
+
+#define LOGBLK		900
+#define BBLK		352		/* the kept system */
+#define BMAX		((uint32_t)(HEADBLK(SLOT1) - BBLK) * BLOCK)
+#define L_TRY		1
+#define L_OK		2
+#define L_FELL		3
+#define VERLEN		96
 
 static const uint8_t kmagic[16] = {
 	0x33, 0x33, 0x33, 0x33, 0xcc, 0xcc, 0xcc, 0xcc,
@@ -191,7 +214,8 @@ flash_read(uint8_t *buf, int block)
 static bool
 may_write(int block)
 {
-	return block >= (int)(SLOT1 / BLOCK) && block <= HEADBLK(SLOT1);
+	return block == LOGBLK ||
+	    (block >= (int)(SLOT1 / BLOCK) && block <= HEADBLK(SLOT1));
 }
 
 static bool
@@ -431,23 +455,294 @@ cmd_check(const char *path)
 	return 0;
 }
 
+/* ---- the two systems in slot 1 ---- */
+
+struct slot1 {
+	uint8_t		*a;		/* container of A, or NULL */
+	uint32_t	alen, acrc;
+	bool		info;		/* page 0 is about this A */
+	uint32_t	baddr, blen, bcrc;
+	char		aver[VERLEN], bver[VERLEN];
+	int		tries, end;	/* end: first free page */
+	bool		ok, fell;
+};
+
+static uint32_t
+crc_of(const uint8_t *p, size_t n)
+{
+	return (uint32_t)crc32(crc32(0, NULL, 0), p, (uInt)n);
+}
+
+/* first line of kern.version */
+static void
+running_version(char *v, size_t size)
+{
+#ifdef SIM
+	const char *s = getenv("SIM_VERSION");
+
+	strlcpy(v, s != NULL ? s : "", size);
+#else
+	size_t len = size;
+
+	if (sysctlbyname("kern.version", v, &len, NULL, 0) != 0)
+		v[0] = '\0';
+	v[size - 1] = '\0';
+#endif
+	v[strcspn(v, "\n")] = '\0';
+}
+
+/*
+ * The version line of the kernel in a container: unpack what CFE unpacks,
+ * then the kernel behind the first stage in it.
+ */
+static bool
+container_version(const uint8_t *c, uint32_t len, char *v, size_t size)
+{
+	static const char tag[] = "NetBSD ";
+	lzma_options_lzma opt;
+	lzma_filter f[2] = { { .id = LZMA_FILTER_LZMA1, .options = &opt },
+	    { .id = LZMA_VLI_UNKNOWN } };
+	uint8_t *img = NULL, *k = NULL, *p, *e;
+	uint32_t raw, klen, clen, off;
+	lzma_stream s = LZMA_STREAM_INIT;
+	size_t n, inpos, outpos;
+	bool found = false;
+	lzma_ret r;
+
+	v[0] = '\0';
+	if (len < 64 || get32(c) != LOADADDR || get32(c + 8) != len - 12)
+		return false;
+	raw = (uint32_t)c[17] | (uint32_t)c[18] << 8 | (uint32_t)c[19] << 16 |
+	    (uint32_t)c[20] << 24;
+	if (raw < 65536 || raw > MAXUNPACK || (img = malloc(raw)) == NULL)
+		return false;
+	if (lzma_alone_decoder(&s, 32 << 20) != LZMA_OK)
+		goto out;
+	s.next_in = c + 12;
+	s.avail_in = len - 12;
+	s.next_out = img;
+	s.avail_out = raw;
+	r = lzma_code(&s, LZMA_FINISH);
+	n = raw - s.avail_out;
+	lzma_end(&s);
+	if ((r != LZMA_STREAM_END && r != LZMA_OK) || n != raw)
+		goto out;
+
+	/* "SPBP", load, entry, size, CRC, packed size, CRC, properties */
+	for (off = 16; off + 32 < raw && off < 0x20000; off += 16)
+		if (get32(img + off) == 0x53504250)
+			break;
+	if (off + 32 >= raw || off >= 0x20000)
+		goto out;
+	klen = get32(img + off + 12);
+	clen = get32(img + off + 20);
+	if (klen > 0x1000000 || clen > raw - off - 32 ||
+	    lzma_lzma_preset(&opt, 9) ||
+	    (k = malloc(klen)) == NULL)
+		goto out;
+	n = get32(img + off + 28);
+	opt.lc = (uint32_t)n % 9;
+	opt.lp = (uint32_t)n / 9 % 5;
+	opt.pb = (uint32_t)n / 45;
+	opt.dict_size = 1 << 24;
+	inpos = outpos = 0;
+	r = lzma_raw_buffer_decode(f, NULL, img + off + 32, &inpos, clen, k,
+	    &outpos, klen);
+	if (outpos != klen || crc_of(k, klen) != get32(img + off + 16))
+		goto out;
+	for (p = k, e = k + klen - VERLEN; p < e; p++) {
+		if ((p = memchr(p, tag[0], (size_t)(e - p))) == NULL)
+			break;
+		if (memcmp(p, tag, sizeof(tag) - 1) != 0 ||
+		    p[7] < '0' || p[7] > '9')
+			continue;
+		for (n = 0; n + 1 < size && p[n] >= ' ' && p[n] < 0x7f; n++)
+			v[n] = (char)p[n];
+		v[n] = '\0';
+		/* "NetBSD 11.1_STABLE (BCM63381_MD) #129: Sun Dec ..." */
+		if (strstr(v, ") #") != NULL && strstr(v, ": ") != NULL) {
+			found = true;
+			break;
+		}
+	}
+	if (!found)
+		v[0] = '\0';
+out:
+	free(img);
+	free(k);
+	return found;
+}
+
+static uint8_t *
+flash_get(uint32_t addr, uint32_t len)
+{
+	const uint32_t blocks = howmany(len, BLOCK);
+	uint8_t *p = malloc((size_t)blocks * BLOCK);
+
+	for (uint32_t i = 0; p != NULL && i < blocks; i++)
+		if (!flash_read(p + (size_t)i * BLOCK,
+		    (int)(addr / BLOCK + i))) {
+			free(p);
+			return NULL;
+		}
+	return p;
+}
+
+static bool
+rec_ok(const uint8_t *p, const char *magic)
+{
+	return memcmp(p, magic, 4) == 0 && crc_of(p, 60) == get32(p + 60);
+}
+
+static void
+slot1_look(struct slot1 *s, bool contents)
+{
+	static uint8_t h[BLOCK], l[BLOCK];
+	const uint8_t *p;
+	uint8_t *q;
+	uint32_t len;
+
+	memset(s, 0, sizeof(*s));
+	if (!flash_read(h, HEADBLK(SLOT1)) || !flash_read(l, LOGBLK) ||
+	    !head_ok(h, SLOT1))
+		return;
+	s->acrc = get32(h + 0x3c);
+	s->alen = len = get32(h + 0x34);
+	if (contents && get32(h + 0x38) == KOFF && len > 1024 &&
+	    len <= MAXFILE &&
+	    (q = flash_get(SLOT1, KOFF + len)) != NULL) {
+		if (crc_of(q + KOFF, len) == s->acrc)
+			s->a = q + KOFF;	/* never freed */
+		else
+			free(q);
+	}
+	if (rec_ok(l, "SPBI") && get32(l + 4) == s->acrc &&
+	    crc_of(l, 2044) == get32(l + 2044)) {
+		s->info = true;
+		if (get32(l + 8) == (uint32_t)BBLK * BLOCK &&
+		    get32(l + 12) <= BMAX) {
+			s->baddr = get32(l + 8);
+			s->blen = get32(l + 12);
+			s->bcrc = get32(l + 16);
+		}
+		memcpy(s->aver, l + 64, VERLEN - 1);
+		memcpy(s->bver, l + 64 + VERLEN, VERLEN - 1);
+	}
+	for (int i = 1; i < BLOCK / PAGE; i++) {
+		size_t k;
+
+		p = l + i * PAGE;
+		for (k = 0; k < 64 && p[k] == 0xff; k++)
+			continue;
+		if (k == 64) {
+			s->end = i;
+			break;
+		}
+		if (!rec_ok(p, "SPBL") || get32(p + 8) != s->acrc)
+			continue;
+		switch (get32(p + 4)) {
+		case L_TRY:	s->tries++; break;
+		case L_OK:	s->ok = true; break;
+		case L_FELL:	s->fell = true; break;
+		}
+	}
+}
+
+/* one more record */
+static bool
+log_add(const struct slot1 *s, uint32_t kind)
+{
+	uint8_t p[PAGE], back[PAGE];
+	const off_t at = (off_t)LOGBLK * BLOCK + (off_t)s->end * PAGE;
+
+	if (s->end == 0)
+		return false;
+	memset(p, 0xff, sizeof(p));
+	memset(p, 0, 64);
+	memcpy(p, "SPBL", 4);
+	put32(p + 4, kind);
+	put32(p + 8, s->acrc);
+	put32(p + 60, crc_of(p, 60));
+	return pwrite(flash, p, PAGE, at) == PAGE &&
+	    pread(flash, back, PAGE, at) == PAGE &&
+	    memcmp(p, back, PAGE) == 0;
+}
+
+static int
+cmd_info(void)
+{
+	struct slot1 s;
+	char run[256];
+
+	if ((flash = open(FLASH_DEV, O_RDONLY)) < 0)
+		return 1;
+	slot1_look(&s, false);
+	running_version(run, sizeof(run));
+	printf("info=%s\ntries=%d\nok=%s\nfell=%s\nnew=%s\nprev=%s\n"
+	    "running=%s\n", s.info ? "yes" : "no", s.tries,
+	    s.ok ? "yes" : "no", s.fell ? "yes" : "no", s.aver,
+	    s.blen != 0 ? s.bver : "",
+	    !s.info ? "unknown" : strncmp(run, s.aver, VERLEN - 1) == 0 ?
+	    "new" : s.blen != 0 && strncmp(run, s.bver, VERLEN - 1) == 0 ?
+	    "prev" : "other");
+	return 0;
+}
+
+/* the running system has come up: no more tries */
+static int
+cmd_ok(void)
+{
+	struct slot1 s;
+	char run[256];
+
+	if ((flash = open(FLASH_DEV, O_RDWR)) < 0)
+		return 1;
+	slot1_look(&s, false);
+	running_version(run, sizeof(run));
+	if (!s.info || s.ok || s.fell ||
+	    strncmp(run, s.aver, VERLEN - 1) != 0)
+		return 0;
+	return log_add(&s, L_OK) ? 0 : 1;
+}
+
+/* from the next start on the one before, until the next update */
+static int
+cmd_back(void)
+{
+	struct slot1 s;
+
+	if ((flash = open(FLASH_DEV, O_RDWR)) < 0)
+		return 1;
+	slot1_look(&s, false);
+	if (!s.info || s.blen == 0 || s.fell)
+		return 1;
+	return log_add(&s, L_FELL) ? 0 : 1;
+}
+
 /* ---- write ---- */
 
 static int
 cmd_write(const char *path)
 {
 	static uint8_t head[BLOCK], buf[BLOCK];
+	static uint8_t info[BLOCK];
 	uint32_t klen, crc, fscrc, off, n;
 	const char *bad;
-	int blocks, first = SLOT1 / BLOCK, i;
+	int blocks, first = SLOT1 / BLOCK, i, kblocks = 0;
+	struct slot1 s;
+	char run[256], ver[VERLEN];
+	const uint8_t *keep = NULL;	/* to be written as B */
+	uint32_t blen = 0, bcrc = 0;
 
 	state("check", 0, NULL);
 	if ((bad = file_load(path)) != NULL)
 		fail(bad);
 	klen = KOFF + paylen;
 	blocks = (int)howmany(klen, BLOCK);
-	if (first + blocks > HEADBLK(SLOT1))
+	if (first + blocks > BBLK)
 		fail("size");
+	if (!container_version(file + HDRSIZE, paylen, ver, sizeof(ver)))
+		ver[0] = '\0';
 	if ((flash = open(FLASH_DEV, O_RDWR)) < 0)
 		fail("device");
 
@@ -472,6 +767,41 @@ cmd_write(const char *path)
 	if (block_bad(HEADBLK(SLOT1)))
 		fail("badblock");
 
+	/*
+	 * Keep the system that runs now, since it does: it is A, or B when
+	 * A was given up.  Without one (started from RAM) the update goes
+	 * on, and only the stock firmware is behind it.
+	 */
+	state("keep", 39, NULL);
+	slot1_look(&s, true);
+	running_version(run, sizeof(run));
+	if (run[0] != '\0' && s.a != NULL && s.aver[0] == '\0')
+		(void)container_version(s.a, s.alen, s.aver, sizeof(s.aver));
+	if (s.a != NULL && s.aver[0] != '\0' &&
+	    strncmp(run, s.aver, VERLEN - 1) == 0) {
+		keep = s.a;
+		blen = s.alen;
+		bcrc = s.acrc;
+		memcpy(s.bver, s.aver, VERLEN);
+		kblocks = (int)howmany(blen, BLOCK);
+		for (i = 0; i < kblocks; i++)
+			if (block_bad(BBLK + i)) {
+				blen = 0;
+				break;
+			}
+	} else if (s.blen != 0 && s.bver[0] != '\0' &&
+	    strncmp(run, s.bver, VERLEN - 1) == 0) {
+		uint8_t *q = flash_get(s.baddr, s.blen);
+
+		if (q != NULL && crc_of(q, s.blen) == s.bcrc) {
+			blen = s.blen;		/* stays where it is */
+			bcrc = s.bcrc;
+		}
+		free(q);
+	}
+	if (block_bad(LOGBLK) || ver[0] == '\0')
+		blen = 0;
+
 	/* 3. slot 1 stops being a choice for CFE */
 	slot1_writable(1);
 	state("write", 40, NULL);
@@ -493,7 +823,15 @@ cmd_write(const char *path)
 		}
 		if (!flash_write(first + i, buf))
 			fail("write");
-		state("write", 40 + 22 * (i + 1) / blocks, NULL);
+		state("write", 40 + 12 * (i + 1) / blocks, NULL);
+	}
+	for (i = 0, off = 0; blen != 0 && keep != NULL && i < kblocks;
+	    i++, off += BLOCK) {
+		memset(buf, 0xff, BLOCK);
+		memcpy(buf, keep + off, MIN(blen - off, BLOCK));
+		if (!flash_write(BBLK + i, buf))
+			blen = 0;	/* go on without */
+		state("write", 52 + 10 * (i + 1) / kblocks, NULL);
 	}
 
 	/*
@@ -526,6 +864,31 @@ cmd_write(const char *path)
 	put32(head + 0x1fc, (uint32_t)crc32(crc32(0, NULL, 0), head, 0x1fc));
 	if (!head_ok(head, SLOT1))
 		fail("head");
+
+	/*
+	 * 7. what the first stage has to know; an empty log.  When this
+	 * does not work, the new system is started as if it had proved
+	 * itself: page 0 does not fit it then.
+	 */
+	memset(info, 0xff, sizeof(info));
+	memset(info, 0, PAGE);
+	memcpy(info, "SPBI", 4);
+	put32(info + 4, crc);
+	if (blen != 0) {
+		put32(info + 8, (uint32_t)BBLK * BLOCK);
+		put32(info + 12, blen);
+		put32(info + 16, bcrc);
+		memcpy(info + 64 + VERLEN, s.bver, VERLEN - 1);
+	}
+	put32(info + 60, crc_of(info, 60));
+	memcpy(info + 64, ver, strlen(ver));
+	put32(info + 2044, crc_of(info, 2044));
+	if (!flash_erase(LOGBLK) && !flash_erase(LOGBLK))
+		warnx("log not erased");
+	else if (ver[0] != '\0' && pwrite(flash, info, PAGE,
+	    (off_t)LOGBLK * BLOCK) != PAGE)
+		warnx("log not written");
+
 	state("head", 98, NULL);
 	if (!flash_write(HEADBLK(SLOT1), head))
 		fail("write");
@@ -567,7 +930,13 @@ main(int argc, char **argv)
 	}
 	if (argc == 2 && strcmp(argv[1], "next") == 0)
 		return cmd_next();
+	if (argc == 2 && strcmp(argv[1], "info") == 0)
+		return cmd_info();
+	if (argc == 2 && strcmp(argv[1], "ok") == 0)
+		return cmd_ok();
+	if (argc == 2 && strcmp(argv[1], "back") == 0)
+		return cmd_back();
 	fprintf(stderr, "usage: spupdate check file | write file state | "
-	    "next\n");
+	    "next | info | ok | back\n");
 	return 2;
 }

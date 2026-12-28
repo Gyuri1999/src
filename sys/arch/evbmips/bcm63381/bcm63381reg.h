@@ -60,6 +60,13 @@
 #define	BCM63381_WDT_CTL	0x000000ec
 #define	 BCM63381_WDT_STOP1	0x0000ee00	/* write both to stop */
 #define	 BCM63381_WDT_STOP2	0x000000ee
+#define	 BCM63381_WDT_START1	0x0000ff00	/* and to start it again */
+#define	 BCM63381_WDT_START2	0x000000ff
+/*
+ * 80 s at 50 MHz, the count the first stage (spboot1) sets when it starts
+ * a new system for the first times; see hw.bcm63381.watchdog.
+ */
+#define	BCM63381_WDT_WATCH	4000000000U
 #define	BCM63381_SOFTRST	0x000000f4
 #define	 BCM63381_SOFTRST_RESET	0x00000001
 

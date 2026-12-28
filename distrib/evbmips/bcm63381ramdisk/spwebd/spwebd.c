@@ -3635,6 +3635,28 @@ api_update_get(int fd)
 		}
 		pclose(p);
 	}
+	/* the two systems in flash: which run, which was given up */
+	if (!running &&
+	    (p = popen(SPUPDATE " info 2>/dev/null", "r")) != NULL) {
+		while (fgets(ver, sizeof(ver), p) != NULL) {
+			char *eq = strchr(ver, '=');
+
+			ver[strcspn(ver, "\n")] = '\0';
+			if (eq == NULL)
+				continue;
+			*eq = '\0';
+			if (strcmp(ver, "new") == 0 ||
+			    strcmp(ver, "prev") == 0 ||
+			    strcmp(ver, "running") == 0 ||
+			    strcmp(ver, "fell") == 0 ||
+			    strcmp(ver, "ok") == 0) {
+				strlcpy(line, "slot_", sizeof(line));
+				strlcat(line, ver, sizeof(line));
+				bkv(&b, line, eq + 1);
+			}
+		}
+		pclose(p);
+	}
 	status_file_kv(&b, "state", UPDSTATE);
 	bend(&b, '}');
 	reply_json(fd, 200, b.p != NULL ? b.p : "{}");
@@ -3888,6 +3910,13 @@ handle(int fd)
 	}
 	if (strcmp(r.path, "/api/update/check") == 0) {
 		api_update_check(fd);
+		return;
+	}
+	if (strcmp(r.path, "/api/update/back") == 0) {
+		if (update_running() || system(SPUPDATE " back") != 0)
+			reply_err(fd, 400, "noprev");
+		else
+			reply_json(fd, 200, "{\"saved\":true}");
 		return;
 	}
 	if (strcmp(r.path, "/api/update/write") == 0) {

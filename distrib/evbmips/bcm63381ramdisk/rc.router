@@ -17,6 +17,7 @@
 #	rc.router vpn		WireGuard VPN up or down (VPN_ON)
 #	rc.router limits	speed limits of /etc/limits.conf into the kernel
 #	rc.router vpnroute	the way to the VPN server again (dhcpcd-hook)
+#	rc.router confirm	this system has come up: see below
 #	rc.router leds		restart spwatch -l (LEDs, link of the WAN port)
 #	rc.router wanlost	no cable in the WAN port, and dhcpcd did not say so
 #	rc.router wanback	it is back
@@ -135,6 +136,22 @@ start_watch() {
 	[ "${WATCH_ON:-yes}" = yes ] || return 0
 	spwatch -f >>/tmp/spwatch.log 2>&1 &
 	echo $! > /var/run/spwatch.pid
+}
+
+# A new system is started three times at most, with the watchdog running,
+# until it says here that it has come up; then the one before is started
+# again (spupdate.c).  "Up" means that the dashboard answers.
+confirm() {
+	sleep 20
+	for i in 1 2 3 4 5; do
+		if nc -z -w 2 $LAN_IP 80 >/dev/null 2>&1; then
+			spupdate ok
+			sysctl -w hw.bcm63381.watchdog=0 >/dev/null
+			return 0
+		fi
+		sleep 3
+	done
+	echo "rc.router: the dashboard does not answer, not confirmed"
 }
 
 # The LEDs, once a second; it also watches the link of the WAN port.
@@ -573,6 +590,7 @@ vpn)	vpn_up; exit 0 ;;
 limits)	set_limits; exit 0 ;;
 vpnroute) vpn_route; exit 0 ;;
 leds)	start_leds; exit 0 ;;
+confirm) confirm; exit 0 ;;
 wanlost)
 	printf 'state=down\nreason=NOCARRIER\nsince=%s\n' "$(date +%s)" \
 	    > /tmp/wan.state
@@ -585,7 +603,8 @@ wanback)
 led)	# one LED by its pin, to find out which it is
 	sysctl -w hw.led.gpio$2=$3; sysctl hw.led; exit 0 ;;
 logs)	# what the services said, for the dashboard
-	for f in wan dhcpcd wifiwatch hostapd wpa_supplicant spwatch apply; do
+	for f in wan dhcpcd wifiwatch hostapd wpa_supplicant spwatch confirm \
+	    apply; do
 		[ -s /tmp/$f.log ] || continue
 		echo "== $f"
 		tail -n 25 /tmp/$f.log
@@ -656,6 +675,7 @@ set_limits
 start_mqtt
 start_watch
 start_leds
+confirm >/tmp/confirm.log 2>&1 &
 
 echo "rc.router: LAN $LAN_IP on $LAN_IF, DHCP $DHCP_ON $DHCP_RANGE, DNS on $LAN_IP"
 echo "rc.router: WAN $WAN_IF (port $WAN_PORT) by DHCP, NAT on; log in /tmp/wan.log"

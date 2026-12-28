@@ -195,6 +195,26 @@ bcm63381_sysctl_val(SYSCTLFN_ARGS)
 	return 0;
 }
 
+/* The watchdog of the first stage: 1 it runs, write 0 to stop it. */
+static int
+bcm63381_sysctl_watchdog(SYSCTLFN_ARGS)
+{
+	struct sysctlnode node = *rnode;
+	int v, error;
+
+	v = BCM63381_REG(BCM63381_WDT_DEFCOUNT) == BCM63381_WDT_WATCH;
+	node.sysctl_data = &v;
+	error = sysctl_lookup(SYSCTLFN_CALL(&node));
+	if (error || newp == NULL)
+		return error;
+	if (v != 0)
+		return EINVAL;
+	BCM63381_REG(BCM63381_WDT_CTL) = BCM63381_WDT_STOP1;
+	BCM63381_REG(BCM63381_WDT_CTL) = BCM63381_WDT_STOP2;
+	BCM63381_REG(BCM63381_WDT_DEFCOUNT) = 0;
+	return 0;
+}
+
 SYSCTL_SETUP(sysctl_bcm63381_setup, "sysctl hw.bcm63381 subtree setup")
 {
 	const struct sysctlnode *node;
@@ -207,6 +227,9 @@ SYSCTL_SETUP(sysctl_bcm63381_setup, "sysctl hw.bcm63381 subtree setup")
 	sysctl_createv(clog, 0, &node, NULL,
 	    CTLFLAG_READWRITE | CTLFLAG_HEX, CTLTYPE_INT,
 	    "val", NULL, bcm63381_sysctl_val, 0, NULL, 0, CTL_CREATE, CTL_EOL);
+	sysctl_createv(clog, 0, &node, NULL, CTLFLAG_READWRITE, CTLTYPE_INT,
+	    "watchdog", SYSCTL_DESCR("1: resets the system soon; 0 stops it"),
+	    bcm63381_sysctl_watchdog, 0, NULL, 0, CTL_CREATE, CTL_EOL);
 }
 
 /*
@@ -298,9 +321,18 @@ mach_init(u_long arg0, u_long arg1, u_long arg2, u_long arg3)
 	vaddr_t kernend;
 	extern char edata[], end[];
 
-	/* The vendor system may leave the watchdog running. */
-	BCM63381_REG(BCM63381_WDT_CTL) = BCM63381_WDT_STOP1;
-	BCM63381_REG(BCM63381_WDT_CTL) = BCM63381_WDT_STOP2;
+	/*
+	 * The vendor system may leave the watchdog running.  That of our
+	 * first stage goes on: it resets a new system that does not come
+	 * up, until rc.router turns it off (hw.bcm63381.watchdog).
+	 */
+	if (BCM63381_REG(BCM63381_WDT_DEFCOUNT) == BCM63381_WDT_WATCH) {
+		BCM63381_REG(BCM63381_WDT_CTL) = BCM63381_WDT_START1;
+		BCM63381_REG(BCM63381_WDT_CTL) = BCM63381_WDT_START2;
+	} else {
+		BCM63381_REG(BCM63381_WDT_CTL) = BCM63381_WDT_STOP1;
+		BCM63381_REG(BCM63381_WDT_CTL) = BCM63381_WDT_STOP2;
+	}
 
 	/* No peripheral may interrupt either thread until asked to. */
 	BCM63381_REG(BCM63381_IRQ_MASK_HI(0)) = 0;
