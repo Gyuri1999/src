@@ -1227,6 +1227,15 @@ bcmeth_tick(void *arg)
 		for (p = 0; p < NPORTS; p++)
 			if ((mask & (1U << p)) && sc->sc_link[p] != 0)
 				up = true;
+		/*
+		 * The address of the LAN is on bcmeth0, and the access
+		 * point is bridged with it.  With the last cable out, a
+		 * link that is down would mark that address as detached:
+		 * no ARP and no answers for those on the Wi-Fi either.
+		 * hw.bcmeth0.ports tells about the cables.
+		 */
+		if (i == IF_LAN)
+			up = true;
 		if_link_state_change(IFP(sc, i),
 		    up ? LINK_STATE_UP : LINK_STATE_DOWN);
 	}

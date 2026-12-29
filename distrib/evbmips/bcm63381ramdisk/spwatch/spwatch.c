@@ -527,6 +527,25 @@ wan_link(bool link, bool up)
 	return 0;
 }
 
+/*
+ * Is there a cable in a LAN port?  ports is hw.bcmeth0.ports, "100F - - 10H"
+ * for the ports 0 to 3; the one of the WAN does not count.  (The link of
+ * bcmeth0 itself is always up, see bcmeth.c.)
+ */
+static bool
+lan_cable(const char *ports, int wan)
+{
+	for (int p = 0; *ports != '\0'; p++) {
+		const size_t l = strcspn(ports, " ");
+
+		if (p != wan && l > 0 && *ports != '-')
+			return true;
+		ports += l;
+		ports += strspn(ports, " ");
+	}
+	return false;
+}
+
 /* does the file have this text? */
 static bool
 has(const char *path, const char *text)
@@ -582,6 +601,9 @@ leds(const int *pin)
 	struct in_addr gw;
 	struct state s;
 	bool any = false, wifi, wan, used;
+	char ports[64];
+	int wanport;
+	size_t len;
 
 	for (int i = 0; i < NLED; i++)
 		any = any || pin[i] != 0;
@@ -605,7 +627,15 @@ leds(const int *pin)
 		s.down = has(OUTFILE, "\"down\":true");
 		s.fallback = access("/tmp/wifi.fallback", F_OK) == 0;
 		s.ap = access("/var/run/hostapd.pid", F_OK) == 0;
-		s.lan = iflink(ifa, "bcmeth0", &pkts);
+		(void)iflink(ifa, "bcmeth0", &pkts);
+		len = sizeof(ports) - 1;
+		memset(ports, 0, sizeof(ports));
+		wanport = -1;
+		(void)sysctlbyname("hw.bcmeth0.ports", ports, &len, NULL, 0);
+		len = sizeof(wanport);
+		(void)sysctlbyname("hw.bcmeth0.wan_port", &wanport, &len,
+		    NULL, 0);
+		s.lan = lan_cable(ports, wanport);
 		s.traffic = pkts != before;
 		before = pkts;
 		s.updating = has("/tmp/update.state", "step=write") ||
