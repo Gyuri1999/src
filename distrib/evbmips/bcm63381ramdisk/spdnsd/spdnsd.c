@@ -39,6 +39,9 @@
 #define	MAXUP		4
 #define	NPEND		256
 #define	PEND_TTL	5		/* seconds to wait for an upstream */
+#define	RESEND1		600		/* ms: ask again, */
+#define	RESEND2		1700		/* and once more (stubs wait 2 s or more) */
+#define	PEND_MSG	512		/* longer queries are not repeated */
 #define	LOCAL_TTL	60
 #define	MAXMSG		1500
 
@@ -47,6 +50,10 @@ struct pend {
 	uint16_t		cid;	/* client's query id */
 	uint16_t		uid;	/* id used upstream */
 	time_t			when;	/* 0 = free */
+	uint64_t		sent;	/* ms */
+	int			resent;
+	size_t			len;	/* 0 = not kept */
+	uint8_t			msg[PEND_MSG];
 };
 
 static struct pend	pend[NPEND];
@@ -80,6 +87,15 @@ now(void)
 
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return ts.tv_sec;
+}
+
+static uint64_t
+now_ms(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
 static void
@@ -352,11 +368,61 @@ answer(uint8_t *msg, size_t qend, int rcode, const struct in_addr *a,
 	(void)sendto(lsock, msg, p - msg, 0, (const void *)to, sizeof(*to));
 }
 
+/* to all servers; how many it could be sent to */
+static int
+ask(const uint8_t *msg, size_t n)
+{
+	struct sockaddr_in to;
+	int i, sent;
+
+	memset(&to, 0, sizeof(to));
+	to.sin_len = sizeof(to);
+	to.sin_family = AF_INET;
+	to.sin_port = htons(53);
+	for (i = sent = 0; i < nup; i++) {
+		to.sin_addr = up[i];
+		if (sendto(usock, msg, n, 0, (void *)&to, sizeof(to)) >= 0)
+			sent++;
+	}
+	return sent;
+}
+
+/*
+ * A query or its answer can get lost, above all on a Wi-Fi uplink, and
+ * many clients ask again only after 5 s.  Ask again for them; the first
+ * answer wins.  Returns the time in ms until the next one is due, or -1.
+ */
+static int
+resend(void)
+{
+	const uint64_t t = now_ms();
+	int next = -1;
+
+	for (int i = 0; i < NPEND; i++) {
+		struct pend *pe = &pend[i];
+		uint64_t due;
+
+		if (pe->when == 0 || pe->len == 0 || pe->resent >= 2)
+			continue;
+		due = pe->sent + (pe->resent == 0 ? RESEND1 : RESEND2);
+		if (due <= t) {
+			pe->resent++;
+			(void)ask(pe->msg, pe->len);
+			if (pe->resent >= 2)
+				continue;
+			due = pe->sent + RESEND2;
+		}
+		if (next < 0 || due < t + next)
+			next = due > t ? (int)(due - t) : 1;
+	}
+	return next;
+}
+
 static void
 from_client(void)
 {
 	uint8_t msg[MAXMSG];
-	struct sockaddr_in from, to;
+	struct sockaddr_in from;
 	socklen_t fl = sizeof(from);
 	char name[256];
 	struct in_addr a;
@@ -365,7 +431,7 @@ from_client(void)
 	ssize_t n;
 	uint16_t qtype;
 	time_t t = now();
-	int i, sent;
+	int i;
 
 	n = recvfrom(lsock, msg, sizeof(msg), 0, (void *)&from, &fl);
 	if (n < 12 || (msg[2] & 0x80))		/* too short or a response */
@@ -418,16 +484,12 @@ from_client(void)
 	msg[0] = pe->uid >> 8;
 	msg[1] = pe->uid & 0xff;
 
-	memset(&to, 0, sizeof(to));
-	to.sin_len = sizeof(to);
-	to.sin_family = AF_INET;
-	to.sin_port = htons(53);
-	for (i = sent = 0; i < nup; i++) {
-		to.sin_addr = up[i];
-		if (sendto(usock, msg, n, 0, (void *)&to, sizeof(to)) >= 0)
-			sent++;
-	}
-	if (!sent)
+	pe->sent = now_ms();
+	pe->resent = 0;
+	pe->len = (size_t)n <= sizeof(pe->msg) ? (size_t)n : 0;
+	memcpy(pe->msg, msg, pe->len);
+	/* kept also when it cannot be sent now: the uplink may be back soon */
+	if (ask(msg, n) == 0 && pe->len == 0)
 		pe->when = 0;
 }
 
@@ -559,7 +621,7 @@ main(int argc, char **argv)
 	pfd[1].fd = usock;
 	pfd[0].events = pfd[1].events = POLLIN;
 	for (;;) {
-		if (poll(pfd, 2, INFTIM) < 0) {
+		if (poll(pfd, 2, resend()) < 0) {
 			if (errno != EINTR)
 				syslog(LOG_ERR, "poll: %m");
 			continue;

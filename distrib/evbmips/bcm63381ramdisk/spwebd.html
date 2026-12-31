@@ -80,6 +80,8 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
 .chip{display:inline-flex;align-items:center;gap:6px;padding:3px 4px 3px 10px;border-radius:999px;background:var(--soft);font:13px ui-monospace,Menlo,monospace}
 footer{text-align:center;color:var(--muted);font-size:13px;margin-top:18px}
+@media print{body.plabel *{visibility:hidden}body.plabel #lbox,body.plabel #lbox *{visibility:visible}body.plabel #lbox{position:fixed;left:0;top:0}body.plabel{background:#fff!important}}
+#lbox svg{display:block;max-width:none}
 @media (max-width:760px){.hero,.grid,form .row{grid-template-columns:1fr}}
 .ports{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
 .port{border:1px solid var(--line);border-radius:var(--rs);padding:10px;text-align:center}
@@ -171,6 +173,26 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <section class="panel hide" id="login"><h2>Σύνδεση</h2>
 <form id="fl" class="inline"><input type="password" id="key" autocomplete="current-password" placeholder="κωδικός panel">
 <button type="submit">Είσοδος</button></form><div class="msg" id="lmsg"></div></section>
+
+<section class="panel hide" id="wiz"><h2>Πρώτη ρύθμιση</h2>
+<div class="note" id="wzn" style="margin:0 0 10px"></div>
+<form id="fz">
+<div id="wz1"><div class="big" style="font-size:18px;margin-bottom:8px">1 από 3 · Από πού έρχεται το internet;</div>
+<div class="row"><label for="wzup">Internet</label><select id="wzup"><option value="wan">Με καλώδιο, από άλλο router ή modem</option><option value="wifi">Από άλλο Wi-Fi</option></select></div>
+<div id="wzcab"><div class="row"><label for="wzport">Το καλώδιο είναι στη</label><select id="wzport"><option value="3">Θύρα 4 (STB)</option><option value="2">Θύρα 3</option><option value="1">Θύρα 2</option><option value="0">Θύρα 1</option></select></div><p class="note" id="wzwan"></p></div>
+<div id="wzwf" class="hide"><button type="button" class="alt" id="wzscan" style="width:100%;margin:2px 0 6px">Δείξε τα δίκτυα</button><div id="wznets" class="nets hide"></div>
+<div class="row"><label for="wzupn">Όνομα δικτύου</label><input type="text" id="wzupn" maxlength="32" autocomplete="off" spellcheck="false"></div>
+<div class="row"><label for="wzupp">Κωδικός του</label><input type="password" id="wzupp" maxlength="63" autocomplete="new-password"></div>
+<p class="note">Μόνο δίκτυα 2,4 GHz με WPA2. Το router θα παίρνει internet από εκεί και θα δίνει και δικό του Wi-Fi.</p></div></div>
+<div id="wz2" class="hide"><div class="big" style="font-size:18px;margin-bottom:8px">2 από 3 · Το δικό σου Wi-Fi</div>
+<div class="row"><label for="wzn1">Όνομα</label><input type="text" id="wzn1" maxlength="32" autocomplete="off" spellcheck="false"></div>
+<div class="row"><label for="wzp1">Κωδικός</label><input type="password" id="wzp1" maxlength="63" autocomplete="new-password"></div>
+<p class="note" id="wzpn"></p></div>
+<div id="wz3" class="hide"><div class="big" style="font-size:18px;margin-bottom:8px">3 από 3 · Κωδικός για αυτή τη σελίδα</div>
+<div class="row"><label for="wzk1">Νέος κωδικός</label><input type="password" id="wzk1" maxlength="64" autocomplete="new-password"></div>
+<div class="row"><label for="wzk2">Ξανά</label><input type="password" id="wzk2" maxlength="64" autocomplete="new-password"></div>
+<p class="note">Άδειο: μένει ο τωρινός. Ο κωδικός θέλει 6 έως 64 χαρακτήρες, χωρίς κενά.</p></div>
+<button type="submit" id="wzgo">Επόμενο</button> <button type="button" class="x hide" id="wzback" style="padding:7px 12px">Πίσω</button> <button type="button" class="x" id="wzskip" style="padding:7px 12px">Παράλειψη</button><div class="msg" id="wzmsg" role="status"></div></form></section>
 
 <div id="main" class="hide">
 <nav class="tabs" id="tabs" role="tablist" aria-label="Ενότητες"></nav>
@@ -368,6 +390,14 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <button type="button" id="bkget">Λήψη αντιγράφου</button>
 <div class="inline" style="margin-top:10px"><input type="file" id="bkfile" accept=".spcfg,text/plain"><button type="button" class="x" id="bkput" style="padding:7px 12px;white-space:nowrap">Επαναφορά</button></div><div class="msg" id="bkmsg"></div>
 <p class="note">Η επαναφορά αλλάζει όλες τις ρυθμίσεις εκτός από τον κωδικό του panel και τη διεύθυνση του router, και ξαναξεκινάει τις υπηρεσίες (το Wi-Fi μπορεί να κοπεί για λίγο). Η έτοιμη λίστα adblock δεν είναι μέσα.</p></section>
+<section class="panel"><h2>Ετικέτα και εργοστασιακές ρυθμίσεις</h2>
+<p class="note" style="margin:0 0 12px">Η ετικέτα έχει το εργοστασιακό όνομα και τους κωδικούς αυτού του router. Τους φτιάχνει το ίδιο την πρώτη φορά, τυχαία, και τους κρατάει ακόμη και μετά από επαναφορά. Ισχύουν μόνο όταν το router ξεκινά χωρίς ρυθμίσεις· τώρα ισχύουν οι δικοί σου.</p>
+<button type="button" id="lbgo">Δείξε την ετικέτα</button>
+<div id="lbw" class="hide" style="margin-top:12px"><div class="scroll"><div id="lbox"></div></div>
+<div style="margin-top:10px"><button type="button" id="lbpr">Εκτύπωση</button> <button type="button" class="x" id="lbsv" style="padding:7px 12px">Αποθήκευση (SVG)</button> <button type="button" class="x" id="lbnew" style="padding:7px 12px">Νέοι κωδικοί</button></div>
+<p class="note">Τύπωσέ την σε 100% (πραγματικό μέγεθος, 90 × 55 mm). Μην καλύψεις την αρχική ετικέτα του κατασκευαστή ούτε τις σχισμές αερισμού.</p></div><div class="msg" id="lbmsg"></div>
+<p class="note">Η επαναφορά σβήνει όλες τις ρυθμίσεις. Το router ξεκινά με το Wi-Fi και τους κωδικούς της ετικέτας και σε ρωτάει τα βασικά. Το σύστημα δεν αλλάζει.</p>
+<button type="button" class="danger" id="fcgo">Επαναφορά εργοστασιακών ρυθμίσεων</button><div class="msg" id="fcmsg"></div></section>
 <section class="panel"><h2>Αναβάθμιση</h2><div class="big" id="upver" style="font-size:18px">—</div>
 <div class="inline" style="margin-top:10px"><input type="file" id="upfile" accept=".spfw"><button type="button" id="upsend" style="white-space:nowrap">Έλεγχος αρχείου</button></div>
 <div class="bar hide" id="upbar" style="margin-top:10px"><i id="upbi"></i></div><div class="msg" id="upmsg" role="status"></div>
@@ -388,7 +418,7 @@ function set(i,v){var e=$(i),t=String((v===undefined||v===null||v==='')?'—':v)
  if(e.classList.contains('big')){e.classList.remove('tick');void e.offsetWidth;e.classList.add('tick')}}
 function el(t,c,x){var e=document.createElement(t);if(c)e.className=c;if(x!==undefined)e.textContent=x;return e}
 function show(id,on){$(id).classList.toggle('hide',!on)}
-var TABS=[['ov','Επισκόπηση',['Σύνοψη','Ζωντανή κίνηση','Σταθερότητα σύνδεσης','Internet (WAN)','Σύστημα','Θύρες','Κίνηση δικτύου']],['dev','Συσκευές',['Συσκευές στο δίκτυο','Συσκευές','DHCP server','Όριο ταχύτητας','Σταθερές διευθύνσεις']],['wifi','Wi-Fi',['Wi-Fi','Κανάλια γύρω σου']],['net','Internet και θύρες',['Θύρα WAN','Απομόνωση από το δίκτυο του σπιτιού','VPN (WireGuard)','Port forwarding']],['flt','DNS και φίλτρο',['Διακομιστές DNS','Φίλτρο DNS']],['tool','Εργαλεία',['Εργαλεία τεχνικού','Tap · αντίγραφο κίνησης']],['sys','Ρυθμίσεις',['Όνομα router','Home Assistant (MQTT)','Κωδικός panel','Αντίγραφο ρυθμίσεων','Αναβάθμιση','Επανεκκίνηση']]];
+var TABS=[['ov','Επισκόπηση',['Σύνοψη','Ζωντανή κίνηση','Σταθερότητα σύνδεσης','Internet (WAN)','Σύστημα','Θύρες','Κίνηση δικτύου']],['dev','Συσκευές',['Συσκευές στο δίκτυο','Συσκευές','DHCP server','Όριο ταχύτητας','Σταθερές διευθύνσεις']],['wifi','Wi-Fi',['Wi-Fi','Κανάλια γύρω σου']],['net','Internet και θύρες',['Θύρα WAN','Απομόνωση από το δίκτυο του σπιτιού','VPN (WireGuard)','Port forwarding']],['flt','DNS και φίλτρο',['Διακομιστές DNS','Φίλτρο DNS']],['tool','Εργαλεία',['Εργαλεία τεχνικού','Tap · αντίγραφο κίνησης']],['sys','Ρυθμίσεις',['Όνομα router','Home Assistant (MQTT)','Κωδικός panel','Αντίγραφο ρυθμίσεων','Ετικέτα και εργοστασιακές ρυθμίσεις','Αναβάθμιση','Επανεκκίνηση']]];
 function tab(id){var ok=TABS.some(function(t){return t[0]===id});if(!ok)id='ov';
  [].forEach.call($('main').querySelectorAll('section.panel'),function(p){p.classList.toggle('tabhide',p.getAttribute('data-tab')!==id)});
  [].forEach.call($('main').querySelectorAll('.grid'),function(g){var v=[].filter.call(g.children,function(p){p.style.gridColumn='';return !p.classList.contains('tabhide')});if(v.length%2)v[v.length-1].style.gridColumn='1/-1'});
@@ -488,10 +518,10 @@ function fail(){if($('map').firstChild){$('map').classList.add('dim');$('mapdot'
 function poll(){req('GET','/api/status',null,function(st,s){
  if(st===0)return fail();
  $('dot').className='dot good';
- if(st===401){show('main',false);show('setup',false);show('login',true);set('state','χρειάζεται κωδικός');mood('sleep','Ποιος είναι;','Γράψε τον κωδικό του panel.');return}
+ if(st===401){show('main',false);show('wiz',false);show('setup',false);show('login',true);set('state','χρειάζεται κωδικός');mood('sleep','Ποιος είναι;','Γράψε τον κωδικό του panel.');return}
  if(st!==200)return fail();
  if(s.setup){show('main',false);show('login',false);show('setup',true);set('state','πρώτη φορά');mood('happy','Γεια σου!','Όρισε κωδικό για το panel.');return}
- show('setup',false);show('login',false);show('main',true);set('state','συνδεδεμένο');render(s);if(!upnow){upnow=' ';upinfo()}})}
+ show('setup',false);show('login',false);if(wzdone&&(s.conf||{}).SETUP==='new')return;if((s.conf||{}).SETUP==='new'){lastS=s;show('main',false);show('wiz',true);set('state','πρώτη ρύθμιση');wizard(s);return}show('wiz',false);show('main',true);set('state','συνδεδεμένο');render(s);if(!upnow){upnow=' ';upinfo()}})}
 var fsig=null,ssig=null,lsig=null,msig=null,dirtyN=false,dirtyH=false,dirtyA=false,dirtyE=false,dirtyV=false;
 function trow(tb,cells,btn,attrs){var tr=document.createElement('tr');cells.forEach(function(c){var td=document.createElement('td');td.textContent=c;tr.appendChild(td)});
  var td=document.createElement('td');td.style.textAlign='right';if(btn){var b=document.createElement('button');b.type='button';b.className='x';b.textContent=btn;Object.keys(attrs).forEach(function(k){b.setAttribute('data-'+k,attrs[k])});td.appendChild(b)}tr.appendChild(td);tb.appendChild(tr)}
@@ -916,6 +946,70 @@ $('upsend').addEventListener('click',function(){var f=$('upfile').files[0];if(!f
 $('upgo').addEventListener('click',function(){if(!confirm('Να εγκατασταθεί το νέο σύστημα; Κρατάει περίπου 2 λεπτά και μετά γίνεται επανεκκίνηση. Μην κλείσεις το ρεύμα.'))return;
  uplock('Ξεκινάει…');upbar(0);req('POST','/api/update/write','',function(st,r){if(st!==200)return upend(false,uperr(st,r));uppoll(true)})});
 poll();timer=setInterval(poll,2000);tpoll();
+/* ---- first start ---- */
+var wzstep=1,wzon=false,wzdone=false,wzpsk=false;
+function wzshow(){for(var i=1;i<4;i++)show('wz'+i,i===wzstep);show('wzback',wzstep>1);$('wzgo').textContent=wzstep===3?'Τέλος':'Επόμενο';$('wzmsg').textContent=''}
+function wizard(s){var c=s.conf||{},w=s.wan||{};
+ if(!wzon){wzon=true;wzstep=1;$('wzport').value=String(s.wan_port>=0?s.wan_port:3);$('wzn1').value=c.WIFI_SSID||'';wzpsk=!!s.wifi_psk;
+  set('wzpn',wzpsk?'Άδειος κωδικός: μένει αυτός της ετικέτας. Αλλιώς 8 έως 63 χαρακτήρες.':'8 έως 63 χαρακτήρες.');set('wzn','Τρεις ερωτήσεις και είναι έτοιμο. Όλα αλλάζουν και αργότερα.');wzshow()}
+ set('wzwan',w.state==='up'&&s.uplink!=='bnw0'?'✓ Το καλώδιο δίνει internet (διεύθυνση '+w.ip+').':'Δεν έχει έρθει ακόμη διεύθυνση από το καλώδιο. Μπορείς να συνεχίσεις και να το βάλεις μετά.');
+ mood('happy','Γεια σου!','Πάμε να στήσουμε το router.')}
+$('wzup').addEventListener('change',function(){var w=this.value==='wifi';show('wzwf',w);show('wzcab',!w)});
+$('wzback').onclick=function(){wzstep--;wzshow()};
+$('wzscan').onclick=function(){var b=$('wzscan'),box=$('wznets');b.disabled=true;msg('wzmsg',true,'Ψάχνει…');
+ tjob({tool:'scan'},function(out,e){b.disabled=false;if(out===null){msg('wzmsg',false,e);return}$('wzmsg').textContent='';box.textContent='';show('wznets',true);
+  var l=nets(out);if(!l.length){box.appendChild(el('div','note','Δεν βρέθηκε δίκτυο. Γράψε το όνομα παρακάτω.'));return}
+  l.forEach(function(o){var x=el('button');x.type='button';x.appendChild(el('span','',o.n));x.appendChild(el('small','',o.sec));x.onclick=function(){$('wzupn').value=o.n;show('wznets',false);$('wzupp').focus();if(o.sec!=='WPA2')msg('wzmsg',false,'Το router συνδέεται μόνο σε δίκτυα WPA2· αυτό είναι '+o.sec+'.');else $('wzmsg').textContent=''};box.appendChild(x)})},30)};
+function wzfin(t){wzdone=true;show('fz',false);$('wzn').textContent=t;clearInterval(timer)}
+$('wzskip').onclick=function(){if(!confirm('Να μείνουν όλα όπως είναι; Οι ρυθμίσεις αλλάζουν αργότερα από τις καρτέλες.'))return;req('POST','/api/setup','',function(st,r){if(st===200){wzdone=true;show('wiz',false);poll()}else msg('wzmsg',false,why(st,r))})};
+$('fz').addEventListener('submit',function(e){e.preventDefault();var wf=$('wzup').value==='wifi',n=$('wzn1').value.trim(),p=$('wzp1').value,k=$('wzk1').value,bad='';
+ if(wzstep===1&&wf&&!$('wzupn').value)bad='Διάλεξε ή γράψε το δίκτυο.';
+ else if(wzstep===1&&wf&&($('wzupp').value.length<8))bad='Ο κωδικός Wi-Fi θέλει 8 έως 63 χαρακτήρες.';
+ else if(wzstep===2&&!/^[A-Za-z0-9_.-]([A-Za-z0-9 _.-]*[A-Za-z0-9_.-])?$/.test(n))bad=why(400,{error:'ssid'});
+ else if(wzstep===2&&(p?(p.length<8||!/^[ -~]+$/.test(p)):!wzpsk))bad='Ο κωδικός Wi-Fi θέλει 8 έως 63 λατινικούς χαρακτήρες.';
+ else if(wzstep===3&&k!==$('wzk2').value)bad='Οι δύο κωδικοί δεν είναι ίδιοι.';
+ else if(wzstep===3&&k&&!/^[!-~]{6,64}$/.test(k))bad='Ο κωδικός θέλει 6 έως 64 λατινικούς χαρακτήρες, χωρίς κενά.';
+ if(bad){msg('wzmsg',false,bad);return}
+ if(wzstep<3){wzstep++;wzshow();return}
+ $('wzgo').disabled=true;msg('wzmsg',true,'Αποθηκεύει…');
+ var err=function(st,r){$('wzgo').disabled=false;msg('wzmsg',false,why(st,r))},s=lastS||{};
+ var last=function(){req('POST','/api/wifi',form({on:'yes',mode:wf?'repeater':'ap',ssid:n,psk:p,chan:(s.conf||{}).WIFI_CHAN||'6',upssid:wf?$('wzupn').value:'',uppsk:wf?$('wzupp').value:'',setup:'done'}),function(st,r){if(st!==200)return err(st,r);
+  wzfin('Έτοιμο! Το Wi-Fi ξεκινά ξανά σε περίπου ένα λεπτό με όνομα «'+n+'»'+(p?' και τον νέο κωδικό':'')+'. Συνδέσου σε αυτό και άνοιξε πάλι αυτή τη σελίδα.'+(wf?' Αν ο κωδικός του άλλου δικτύου είναι λάθος, το δικό σου Wi-Fi ανοίγει μετά από περίπου δύο λεπτά για να τον διορθώσεις.':''))})};
+ var port=function(){if(wf||+$('wzport').value===s.wan_port)return last();req('POST','/api/wanport',form({port:$('wzport').value}),function(st,r){if(st===200)last();else err(st,r)})};
+ if(!k)return port();req('POST','/api/key',form({'new':k}),function(st,r){if(st!==200)return err(st,r);sessionStorage.setItem('spkey',k);$('wzk1').value=$('wzk2').value='';port()})});
+/* ---- QR code: bytes, version 4, level M (up to 62 bytes) ---- */
+function qr(t){var N=33,ex=[],lg=[],x=1,i,j,k,d=[],bits='',m=[],f=[];
+ for(i=0;i<255;i++){ex[i]=x;lg[x]=i;x<<=1;if(x&256)x^=285}function mul(a,b){return a&&b?ex[(lg[a]+lg[b])%255]:0}
+ var by=unescape(encodeURIComponent(t));if(by.length>62)return null;function add(v,n){for(var q=n-1;q>=0;q--)bits+=v>>q&1}
+ add(4,4);add(by.length,8);for(i=0;i<by.length;i++)add(by.charCodeAt(i),8);add(0,Math.min(4,512-bits.length));while(bits.length%8)bits+='0';
+ for(i=0;i<bits.length;i+=8)d.push(parseInt(bits.substr(i,8),2));for(i=0;d.length<64;i++)d.push(i%2?17:236);
+ var g=[1];for(i=0;i<18;i++){var h=g.concat(0);for(j=0;j<g.length;j++)h[j+1]^=mul(g[j],ex[i]);g=h}
+ function ecc(a){var r=a.concat();for(i=0;i<18;i++)r.push(0);for(i=0;i<a.length;i++){var c=r[i];if(c)for(j=0;j<g.length;j++)r[i+j]^=mul(g[j],c)}return r.slice(a.length)}
+ var A=d.slice(0,32),B=d.slice(32),EA=ecc(A),EB=ecc(B),o=[];for(i=0;i<32;i++)o.push(A[i],B[i]);for(i=0;i<18;i++)o.push(EA[i],EB[i]);
+ for(i=0;i<N;i++){m.push([]);f.push([]);for(j=0;j<N;j++){m[i].push(0);f[i].push(0)}}function p(r,c,v){if(r>=0&&c>=0&&r<N&&c<N){m[r][c]=v?1:0;f[r][c]=1}}
+ [[3,3],[3,N-4],[N-4,3]].forEach(function(z){for(var a=-4;a<=4;a++)for(var b=-4;b<=4;b++){var q=Math.max(Math.abs(a),Math.abs(b));p(z[0]+a,z[1]+b,q!==2&&q!==4)}});
+ for(i=8;i<N-8;i++){p(6,i,i%2===0);p(i,6,i%2===0)}for(i=-2;i<=2;i++)for(j=-2;j<=2;j++)p(26+i,26+j,Math.max(Math.abs(i),Math.abs(j))!==1);
+ function fmt(k){var v=k,r=v<<10;for(var q=4;q>=0;q--)if(r>>(q+10)&1)r^=1335<<q;v=(k<<10|r)^21522;for(q=0;q<15;q++){var b=v>>q&1;
+  if(q<6)p(q,8,b);else if(q<8)p(q+1,8,b);else p(N-15+q,8,b);if(q<8)p(8,N-1-q,b);else if(q<9)p(8,7,b);else p(8,14-q,b)}p(N-8,8,1)}
+ fmt(0);var M=[function(r,c){return (r+c)%2===0},function(r){return r%2===0},function(r,c){return c%3===0},function(r,c){return (r+c)%3===0},function(r,c){return ((r>>1)+(c/3|0))%2===0},function(r,c){return r*c%2+r*c%3===0},function(r,c){return (r*c%2+r*c%3)%2===0},function(r,c){return ((r+c)%2+r*c%3)%2===0}];
+ var pos=[],up=true;for(var c=N-1;c>0;c-=2){if(c===6)c--;for(i=0;i<N;i++)for(k=0;k<2;k++){var r=up?N-1-i:i;if(!f[r][c-k])pos.push([r,c-k])}up=!up}
+ function pen(){var s=0,dk=0,a,b,z;for(z=0;z<2;z++)for(a=0;a<N;a++){var l='';for(b=0;b<N;b++){var v=z?m[b][a]:m[a][b];l+=v;if(!z){dk+=v;if(a&&b&&m[a][b]+m[a-1][b]+m[a][b-1]+m[a-1][b-1]===(v?4:0))s+=3}}
+  (l.match(/0{5,}|1{5,}/g)||[]).forEach(function(e){s+=e.length-2});for(b=0;b<N-10;b++){var w=l.substr(b,11);if(w==='10111010000'||w==='00001011101')s+=40}}return s+Math.floor(Math.abs(dk*20-N*N*10)/(N*N))*10}
+ var best=null,bs=1e9;M.forEach(function(fn,n){pos.forEach(function(q,z){var b=z<800?o[z>>3]>>(7-z%8)&1:0;m[q[0]][q[1]]=b^(fn(q[0],q[1])?1:0)});fmt(n);var s=pen();if(s<bs){bs=s;best=m.map(function(l){return l.slice()})}});return best}
+/* ---- the label ---- */
+function label(r,mac,btn){var S=svg('svg',{xmlns:'http://www.w3.org/2000/svg',width:'90mm',height:'55mm',viewBox:'0 0 900 550','font-family':'Helvetica,Arial,sans-serif',fill:'#000'}),T=function(x,y,z,t,a){var o={x:x,y:y,'font-size':z};for(var k in a||{})o[k]=a[k];S.appendChild(svg('text',o,t))},mono={'font-family':'Menlo,Consolas,monospace','font-weight':'bold'},b={'font-weight':'bold'};
+ S.appendChild(svg('rect',{x:3,y:3,width:894,height:544,rx:26,fill:'#fff',stroke:'#000','stroke-width':3}));T(36,62,40,'Speedport Entry 2i',b);T(864,62,30,'NetBSD',{'text-anchor':'end','font-weight':'bold'});S.appendChild(svg('path',{d:'M36 84 H864',stroke:'#000','stroke-width':3}));
+ T(36,126,25,'Όνομα Wi-Fi (2,4 GHz)');T(36,166,37,r.ssid,mono);T(36,212,25,'Κωδικός Wi-Fi (WPA2)');T(36,252,37,r.psk,mono);T(36,304,25,'Ρυθμίσεις router');T(36,342,32,'http://192.168.1.1',mono);T(36,388,25,'Κωδικός ρυθμίσεων');T(36,428,37,r.key,mono);
+ var q=qr('WIFI:T:WPA;S:'+r.ssid+';P:'+r.psk+';;'),z=9,d='';if(q){q.forEach(function(l,i){l.forEach(function(v,j){if(v)d+='M'+(550+j*z)+' '+(118+i*z)+'h'+z+'v'+z+'h-'+z+'z'})});S.appendChild(svg('path',{d:d,'shape-rendering':'crispEdges'}));T(698,446,24,'Σκάναρε για σύνδεση',{'text-anchor':'middle'})}
+ S.appendChild(svg('path',{d:'M36 462 H864',stroke:'#000','stroke-width':2}));if(mac)T(36,496,23,'MAC '+mac.toUpperCase(),{'font-family':'Menlo,Consolas,monospace'});T(36,528,21,btn?'Επαναφορά: κράτα το Reset 10 δευτερόλεπτα, με το router αναμμένο.':'Οι κωδικοί ισχύουν μετά από επαναφορά εργοστασιακών ρυθμίσεων.');return S}
+function lbload(fresh){$('lbgo').disabled=true;req('POST','/api/label',fresh?'new=yes':'',function(st,r){$('lbgo').disabled=false;if(st!==200){msg('lbmsg',false,why(st,r));return}
+ var s=lastS||{},m=((s.ifs||{}).bcmeth0||{}).mac;$('lbmsg').textContent='';$('lbox').textContent='';$('lbox').appendChild(label(r,m,+((s.conf||{}).RESET_BTN||0)));show('lbw',true)})}
+$('lbgo').onclick=function(){lbload(false)};
+$('lbnew').onclick=function(){if(confirm('Να φτιάξει νέους εργοστασιακούς κωδικούς; Αν έχεις ήδη κολλήσει ετικέτα, δεν θα ισχύει πια.'))lbload(true)};
+$('lbpr').onclick=function(){document.body.classList.add('plabel');window.print();setTimeout(function(){document.body.classList.remove('plabel')},500)};
+$('lbsv').onclick=function(){var a=document.createElement('a'),u=URL.createObjectURL(new Blob([new XMLSerializer().serializeToString($('lbox').firstChild)],{type:'image/svg+xml'}));a.href=u;a.download='speedport-label.svg';document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(u)},1000)};
+$('fcgo').onclick=function(){if(!confirm('Να σβηστούν ΟΛΕΣ οι ρυθμίσεις; Δεν αναιρείται, εκτός αν έχεις «Αντίγραφο ρυθμίσεων». Θα χρειαστείς τους κωδικούς της ετικέτας για να ξανασυνδεθείς.'))return;
+ req('POST','/api/factory','',function(st,r){if(st===200){msg('fcmsg',true,'Σβήστηκαν. Το router ξεκινά ξανά· σε περίπου ένα λεπτό ψάξε το Wi-Fi της ετικέτας.');clearInterval(timer)}else msg('fcmsg',false,why(st,r))})};
 </script>
 </body>
 </html>

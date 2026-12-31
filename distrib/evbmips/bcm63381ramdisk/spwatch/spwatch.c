@@ -8,10 +8,12 @@
  *
  *	spwatch [-f] [-n ntp-server]
  *	spwatch -l [-f] [-P pin] [-I pin] [-W pin] [-L pin] [-E pin]
+ *		[-R button]
  *
  * The second form shows the state on the LEDs (power, Internet, Wi-Fi, LAN,
  * fault; see leds() below) and tells rc.router when the cable of the WAN
- * port goes and comes.
+ * port goes and comes.  With -R (bit of hw.led.buttons) a button held for
+ * 10 seconds puts the factory settings back; all LEDs blink from 3 on.
  *
  * Everything is written to /tmp/watch.json for the dashboard and is lost at
  * a restart: the flash is not worn out for it.  Times are kept by the
@@ -528,6 +530,23 @@ wan_link(bool link, bool up)
 }
 
 /*
+ * The reset button, looked at once a second: 1 from 3 seconds on (show it),
+ * 2 once after 10.  It must have been seen released before, so that one that
+ * is stuck does not do it at every start.
+ */
+static int
+reset_held(bool pressed)
+{
+	static int held = -1;
+
+	if (!pressed)
+		held = 0;
+	else if (held >= 0 && held < 11)
+		held++;
+	return held == 10 ? 2 : held >= 3 && held < 10 ? 1 : 0;
+}
+
+/*
  * Is there a cable in a LAN port?  ports is hw.bcmeth0.ports, "100F - - 10H"
  * for the ports 0 to 3; the one of the WAN does not count.  (The link of
  * bcmeth0 itself is always up, see bcmeth.c.)
@@ -592,7 +611,7 @@ led_set(int pin, int mode)
 }
 
 static int
-leds(const int *pin)
+leds(const int *pin, int resetbtn)
 {
 	static const int all[] = { 31, 32, 33, 34, 35, 39, 42 };
 	int m[NLED], last[NLED] = { -1, -1, -1, -1, -1 };
@@ -643,6 +662,24 @@ leds(const int *pin)
 		if (ifa != NULL)
 			freeifaddrs(ifa);
 		led_modes(&s, m);
+		if (resetbtn != 0 && (!has("/tmp/update.state", "step=") ||
+		    has("/tmp/update.state", "step=done") ||
+		    has("/tmp/update.state", "step=error"))) {
+			int btn = 0;
+
+			len = sizeof(btn);
+			(void)sysctlbyname("hw.led.buttons", &btn, &len,
+			    NULL, 0);
+			switch (reset_held((btn & resetbtn) != 0)) {
+			case 1:
+				for (int i = 0; i < NLED; i++)
+					m[i] = FAST;
+				break;
+			case 2:
+				(void)system("/bin/sh /etc/rc.router factory");
+				break;
+			}
+		}
 		for (int i = 0; i < NLED; i++)
 			if (pin[i] != 0 && m[i] != last[i]) {
 				led_set(pin[i], m[i]);
@@ -663,10 +700,11 @@ leds(const int *pin)
 }
 #else
 static int
-leds(const int *pin)
+leds(const int *pin, int resetbtn)
 {
 
 	(void)pin;
+	(void)resetbtn;
 	return 1;
 }
 #endif
@@ -685,11 +723,11 @@ main(int argc, char **argv)
 	    "time.cloudflare.com" };
 	const char *own = NULL;
 	bool fg = false, led = false;
-	int pin[NLED] = { 0 };
+	int pin[NLED] = { 0 }, resetbtn = 0;
 	time_t next, ntp_next = 0;
 	int c, s, turn = 0;
 
-	while ((c = getopt(argc, argv, "fln:P:I:W:L:E:")) != -1)
+	while ((c = getopt(argc, argv, "fln:P:I:W:L:E:R:")) != -1)
 		switch (c) {
 		case 'f':	fg = true; break;
 		case 'n':	own = optarg; break;
@@ -699,6 +737,7 @@ main(int argc, char **argv)
 		case 'W':	pin[L_WIFI] = atoi(optarg); break;
 		case 'L':	pin[L_LAN] = atoi(optarg); break;
 		case 'E':	pin[L_ERR] = atoi(optarg); break;
+		case 'R':	resetbtn = atoi(optarg); break;
 		default:
 			fprintf(stderr, "usage: spwatch [-f] [-n server]\n");
 			return 1;
@@ -708,7 +747,7 @@ main(int argc, char **argv)
 			err(1, "daemon");
 		signal(SIGTERM, onsig);
 		signal(SIGINT, onsig);
-		return leds(pin);
+		return leds(pin, resetbtn);
 	}
 	if ((s = socket(AF_INET, ICMP_SOCK | SOCK_CLOEXEC, IPPROTO_ICMP)) < 0)
 		err(1, "socket");

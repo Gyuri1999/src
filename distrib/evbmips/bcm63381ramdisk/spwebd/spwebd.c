@@ -15,6 +15,10 @@
  *				mode (ap, client), upssid, uppsk: the network to join
  *	POST /api/mqtt		on, host, port, user, pass (empty: keep the stored one)
  *	POST /api/block		list (one name per line)
+ *	POST /api/label		what goes on the label: factory name and
+ *				passwords (made the first time, or with new=yes)
+ *	POST /api/setup		the questions of the first start are done
+ *	POST /api/factory	settings away, restart as from the factory
  *	POST /api/reboot
  *
  * Every API call needs the header X-Panel-Key with the password from
@@ -29,6 +33,8 @@
  * usage: spwebd [-f] [-a addr] [-c router.conf] [-k keyfile] [-p page]
  *        spwebd -S | -L   settings as one file to stdout, from stdin
  *        spwebd -W | -R   settings into the flash, out of the flash
+ *        spwebd -F        factory name and passwords (label) into /etc
+ *        spwebd -X        settings out of the flash, and restart
  */
 
 #include <sys/types.h>
@@ -1361,6 +1367,7 @@ api_wifi(int fd, struct kv *f)
 	const char *psk = kv_get(f, "psk"), *p;
 	const char *mode = kv_get(f, "mode"), *upssid = kv_get(f, "upssid");
 	const char *uppsk = kv_get(f, "uppsk"), *uprate = kv_get(f, "uprate");
+	const char *setup = kv_get(f, "setup");
 	bool client, repeater;
 	char s[8];
 	size_t l;
@@ -1469,6 +1476,8 @@ api_wifi(int fd, struct kv *f)
 	kv_set(&conf, "WIFI_SSID", ssid);
 	snprintf(s, sizeof(s), "%ld", chan);
 	kv_set(&conf, "WIFI_CHAN", s);
+	if (setup != NULL && strcmp(setup, "done") == 0)
+		kv_set(&conf, "SETUP", "done");
 	if (!conf_save(&conf)) {
 		kv_free(&conf);
 		reply_err(fd, 500, "save");
@@ -2874,6 +2883,269 @@ flash_load(void)
 	return bad;
 }
 
+/*
+ * The factory record: name of the Wi-Fi, its passphrase and the password
+ * of the dashboard, as they are printed on the label under the router.  It
+ * has a block of its own, so that it outlives the settings: a router with
+ * no settings starts with these (spwebd -F, from rc.router).  They are made
+ * here, at random, when the dashboard asks for the label the first time;
+ * without them such a router has no Wi-Fi and asks for a password over
+ * the cable.
+ *
+ *	SPFACT 1
+ *	name=value ...
+ *	E crc32
+ */
+#define FACT_BLOCK	898
+
+struct factory {
+	char	ssid[33], psk[64], key[65];
+};
+
+static bool
+fact_parse(char *s, struct factory *f)
+{
+	struct kv kv = { 0 };
+	const char *ssid, *psk, *key;
+	char *end, *e, *line, *next, *eq;
+	bool ok;
+
+	if (strncmp(s, "SPFACT 1\n", 9) != 0 ||
+	    (end = strstr(s, "\nE ")) == NULL)
+		return false;
+	if (strtoul(end + 3, &e, 16) != cfg_crc(s, (size_t)(end + 1 - s)) ||
+	    e != end + 11 || *e != '\n')
+		return false;
+	end[1] = '\0';
+	for (line = s + 9; *line != '\0'; line = next) {
+		next = strchr(line, '\n');
+		*next++ = '\0';
+		if ((eq = strchr(line, '=')) != NULL) {
+			*eq = '\0';
+			kv_set(&kv, line, eq + 1);
+		}
+	}
+	ssid = kv_get(&kv, "ssid");
+	psk = kv_get(&kv, "psk");
+	key = kv_get(&kv, "key");
+	ok = ssid != NULL && psk != NULL && key != NULL &&
+	    *ssid != '\0' && strlen(ssid) < sizeof(f->ssid) &&
+	    strlen(psk) >= 8 && strlen(psk) < sizeof(f->psk) &&
+	    strlen(key) >= 6 && strlen(key) < sizeof(f->key);
+	if (ok) {
+		strlcpy(f->ssid, ssid, sizeof(f->ssid));
+		strlcpy(f->psk, psk, sizeof(f->psk));
+		strlcpy(f->key, key, sizeof(f->key));
+	}
+	kv_free(&kv);
+	return ok;
+}
+
+static void
+fact_format(struct buf *b, const struct factory *f)
+{
+	bprintf(b, "SPFACT 1\nssid=%s\npsk=%s\nkey=%s\n", f->ssid, f->psk,
+	    f->key);
+	bprintf(b, "E %08x\n", (unsigned)cfg_crc(b->p, b->len));
+}
+
+/* 1: read, 0: there is none, -1: the flash cannot be read */
+static int
+fact_read(int fd, struct factory *f)
+{
+	char page[FLASH_PAGE + 1];
+	ssize_t n;
+	int r;
+
+	n = pread(fd, page, FLASH_PAGE, (off_t)FACT_BLOCK * FLASH_BLOCK);
+	if (n != FLASH_PAGE)
+		return -1;
+	page[FLASH_PAGE] = '\0';
+	r = fact_parse(page, f);
+	explicit_memset(page, 0, sizeof(page));
+	return r;
+}
+
+/* no 0 O 1 l i: somebody has to read it from a label and type it */
+static void
+fact_random(char *s, size_t n)
+{
+	static const char set[] = "abcdefghjkmnpqrstuvwxyz23456789";
+
+	while (n-- > 0)
+		*s++ = set[arc4random_uniform(sizeof(set) - 1)];
+	*s = '\0';
+}
+
+static void
+fact_make(struct factory *f, const u_char *mac)
+{
+	snprintf(f->ssid, sizeof(f->ssid), "NetBSD-%02X%02X", mac[4], mac[5]);
+	fact_random(f->psk, 12);
+	fact_random(f->key, 10);
+}
+
+static const char *
+fact_write(int fd, const struct factory *f)
+{
+	struct buf b = { NULL, 0, 0 };
+	struct factory chk;
+	const int block = FACT_BLOCK;
+	const char *bad = NULL;
+
+	fact_format(&b, f);
+	while (b.p != NULL && b.len % FLASH_PAGE != 0)
+		bput(&b, "\xff", 1);
+	if (b.p == NULL)
+		return "memory";
+	if (sysctlbyname("hw.bcmnand.erase", NULL, NULL, &block,
+	    sizeof(block)) < 0)
+		bad = "erase";
+	else if (pwrite(fd, b.p, b.len, (off_t)block * FLASH_BLOCK) !=
+	    (ssize_t)b.len)
+		bad = "write";
+	else {
+		memset(&chk, 0, sizeof(chk));
+		if (fact_read(fd, &chk) != 1 ||
+		    strcmp(chk.ssid, f->ssid) != 0 ||
+		    strcmp(chk.psk, f->psk) != 0 ||
+		    strcmp(chk.key, f->key) != 0)
+			bad = "verify";
+		explicit_memset(&chk, 0, sizeof(chk));
+	}
+	explicit_memset(b.p, 0, b.len);
+	free(b.p);
+	return bad;
+}
+
+static bool
+lan_mac(u_char *mac)
+{
+	struct ifaddrs *ifa, *i;
+	bool ok = false;
+
+	if (getifaddrs(&ifa) != 0)
+		return false;
+	for (i = ifa; i != NULL && !ok; i = i->ifa_next)
+		if (i->ifa_addr != NULL && i->ifa_addr->sa_family == AF_LINK &&
+		    strcmp(i->ifa_name, "bcmeth0") == 0) {
+			const struct sockaddr_dl *dl =
+			    (const void *)i->ifa_addr;
+
+			if (dl->sdl_alen == 6) {
+				memcpy(mac, CLLADDR(dl), 6);
+				ok = true;
+			}
+		}
+	freeifaddrs(ifa);
+	return ok;
+}
+
+static void
+api_label(int fd, struct kv *form)
+{
+	struct buf b = { NULL, 0, 0 };
+	struct factory f;
+	const char *new = kv_get(form, "new"), *bad = NULL;
+	u_char mac[6];
+	int nfd, r;
+
+	if ((nfd = open(FLASH_DEV, O_RDWR | O_CLOEXEC)) < 0) {
+		reply_err(fd, 500, "device");
+		return;
+	}
+	memset(&f, 0, sizeof(f));
+	r = fact_read(nfd, &f);
+	if (r != 1 || (new != NULL && strcmp(new, "yes") == 0)) {
+		if (!lan_mac(mac))
+			bad = "mac";
+		else {
+			fact_make(&f, mac);
+			bad = fact_write(nfd, &f);
+		}
+	}
+	close(nfd);
+	if (bad != NULL)
+		reply_err(fd, 500, bad);
+	else {
+		bput(&b, "{", 1);
+		bkv(&b, "ssid", f.ssid);
+		bkv(&b, "psk", f.psk);
+		bkv(&b, "key", f.key);
+		bend(&b, '}');
+		if (b.p == NULL)
+			reply_err(fd, 500, "memory");
+		else {
+			reply_json(fd, 200, b.p);
+			explicit_memset(b.p, 0, b.len);
+		}
+		free(b.p);
+	}
+	explicit_memset(&f, 0, sizeof(f));
+}
+
+/* spwebd -F: /etc as from the factory, over the settings of the image */
+static const char *
+fact_apply(void)
+{
+	struct kv conf = { 0 };
+	struct factory f;
+	char line[80];
+	bool ok;
+	int fd, r;
+
+	if ((fd = open(FLASH_DEV, O_RDONLY | O_CLOEXEC)) < 0)
+		return "device";
+	memset(&f, 0, sizeof(f));
+	r = fact_read(fd, &f);
+	close(fd);
+	if (r != 1)
+		return r == 0 ? "no label" : "read";
+	snprintf(line, sizeof(line), "%s\n", f.psk);
+	ok = writefile(pskfile, line, 0600);
+	snprintf(line, sizeof(line), "%s\n", f.key);
+	ok = ok && writefile(keyfile, line, 0600);
+	explicit_memset(line, 0, sizeof(line));
+	kv_load(&conf, conffile);
+	kv_set(&conf, "WIFI_ON", "yes");
+	kv_set(&conf, "WIFI_MODE", "ap");
+	kv_set(&conf, "WIFI_SSID", f.ssid);
+	kv_set(&conf, "SETUP", "new");
+	explicit_memset(&f, 0, sizeof(f));
+	ok = ok && conf_save(&conf);
+	kv_free(&conf);
+	return ok ? NULL : "save";
+}
+
+/* both copies of the settings; the factory record stays */
+static const char *
+flash_forget(void)
+{
+	const char *bad = NULL;
+
+	for (size_t i = 0; i < __arraycount(flash_blocks); i++)
+		if (sysctlbyname("hw.bcmnand.erase", NULL, NULL,
+		    &flash_blocks[i], sizeof(int)) < 0)
+			bad = "erase";
+	return bad;
+}
+
+static void
+api_setup(int fd)
+{
+	struct kv conf = { 0 };
+	bool ok;
+
+	kv_load(&conf, conffile);
+	kv_set(&conf, "SETUP", "done");
+	ok = conf_save(&conf);
+	kv_free(&conf);
+	if (ok)
+		reply_json(fd, 200, "{\"saved\":true}");
+	else
+		reply_err(fd, 500, "save");
+}
+
 static void
 api_backup(int fd)
 {
@@ -4037,6 +4309,7 @@ handle(int fd)
 		return;
 	}
 	if (strncmp(r.path, "/api/update/", 12) == 0 ||
+	    strcmp(r.path, "/api/factory") == 0 ||
 	    strcmp(r.path, "/api/reboot") == 0) {
 		if (update_running()) {
 			reply_err(fd, 400, "updating");
@@ -4067,6 +4340,8 @@ handle(int fd)
 	/* everything but the tools and the block list (kept in RAM) */
 	if (strcmp(r.path, "/api/tool") != 0 &&
 	    strcmp(r.path, "/api/adlist") != 0 &&
+	    strcmp(r.path, "/api/label") != 0 &&
+	    strcmp(r.path, "/api/factory") != 0 &&
 	    strcmp(r.path, "/api/reboot") != 0)
 		cfg_changed = true;
 	if (strcmp(r.path, "/api/restore") == 0) {
@@ -4122,7 +4397,25 @@ handle(int fd)
 		api_limit(fd, &form);
 	else if (strcmp(r.path, "/api/isolate") == 0)
 		api_isolate(fd, &form);
-	else if (strcmp(r.path, "/api/reboot") == 0) {
+	else if (strcmp(r.path, "/api/label") == 0)
+		api_label(fd, &form);
+	else if (strcmp(r.path, "/api/setup") == 0)
+		api_setup(fd);
+	else if (strcmp(r.path, "/api/factory") == 0) {
+		const char *bad = flash_forget();
+
+		if (bad != NULL) {
+			reply_err(fd, 500, bad);
+			kv_free(&form);
+			return;
+		}
+		reply_json(fd, 200, "{\"rebooting\":true}");
+		shutdown(fd, SHUT_WR);
+		close(fd);
+		syslog(LOG_NOTICE, "factory settings from the dashboard");
+		sleep(1);
+		reboot(RB_AUTOBOOT, NULL);
+	} else if (strcmp(r.path, "/api/reboot") == 0) {
 		reply_json(fd, 200, "{\"rebooting\":true}");
 		shutdown(fd, SHUT_WR);
 		close(fd);
@@ -4150,7 +4443,7 @@ main(int argc, char **argv)
 	struct timeval tv = { 5, 0 };
 	int ch, s, c, on = 1, fg = 0, cli = 0;
 
-	while ((ch = getopt(argc, argv, "a:c:fk:Lp:RSW")) != -1) {
+	while ((ch = getopt(argc, argv, "a:c:Ffk:Lp:RSWX")) != -1) {
 		switch (ch) {
 		case 'a':
 			listen_addr = optarg;
@@ -4179,6 +4472,12 @@ main(int argc, char **argv)
 		case 'R':
 			cli = 4;
 			break;
+		case 'F':
+			cli = 5;
+			break;
+		case 'X':
+			cli = 6;
+			break;
 		default:
 			usage();
 		}
@@ -4186,10 +4485,14 @@ main(int argc, char **argv)
 	if (argc != optind)
 		usage();
 	if (cli >= 3) {
-		const char *bad = cli == 3 ? flash_save() : flash_load();
+		const char *bad = cli == 3 ? flash_save() :
+		    cli == 4 ? flash_load() :
+		    cli == 5 ? fact_apply() : flash_forget();
 
 		if (bad != NULL)
 			errx(1, "flash: %s", bad);
+		if (cli == 6)
+			reboot(RB_AUTOBOOT, NULL);
 		return 0;
 	}
 	if (cli != 0)

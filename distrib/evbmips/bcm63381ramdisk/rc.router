@@ -22,6 +22,7 @@
 #	rc.router wanlost	no cable in the WAN port, and dhcpcd did not say so
 #	rc.router wanback	it is back
 #	rc.router apply		all services again (settings were restored)
+#	rc.router factory	settings away and restart (reset button)
 #
 # Logs go to /tmp/*.log, process ids to /var/run/*.pid.
 
@@ -40,6 +41,10 @@ if [ -z "$1" ]; then
 		echo "rc.router: settings from flash"
 	else
 		echo "rc.router: no settings in flash (`cat /tmp/flash.log`)"
+		# as from the factory: name and passwords of the label
+		if spwebd -F 2>>/tmp/flash.log; then
+			echo "rc.router: factory settings"
+		fi
 	fi
 fi
 . /etc/router.conf
@@ -163,6 +168,7 @@ start_leds() {
 	[ -z "$LED_WIFI" ] || set -- "$@" -W $LED_WIFI
 	[ -z "$LED_LAN" ] || set -- "$@" -L $LED_LAN
 	[ -z "$LED_ERR" ] || set -- "$@" -E $LED_ERR
+	[ "${RESET_BTN:-0}" = 0 ] || set -- "$@" -R $RESET_BTN
 	spwatch -f -l "$@" >>/tmp/spwatch.log 2>&1 &
 	echo $! > /var/run/spleds.pid
 }
@@ -483,6 +489,16 @@ wifi_unwatch() {
 	rm -f /tmp/wifi.fallback /tmp/wifi.busy
 }
 
+# Before the questions of the first start: the radio cannot search while
+# it is an access point.
+wifi_prescan() {
+	ifconfig $WIFI_IF -mediaopt hostap 2>/dev/null
+	ifconfig $WIFI_IF media autoselect mode 11g -chan up
+	sleep 6
+	ifconfig $WIFI_IF list scan > /tmp/wifi.scan 2>/dev/null
+	ifconfig $WIFI_IF down
+}
+
 wifi_up() {
 	wifi_unwatch
 	case "$WIFI_MODE" in
@@ -542,7 +558,8 @@ wifi)	case "$2" in
 	esac
 	exit 0 ;;
 scan)	# Wi-Fi networks in range, for the dashboard
-	if [ -f /tmp/wifi.fallback ] && [ -s /tmp/wifi.scan ]; then
+	if [ -f /tmp/wifi.fallback -o "$SETUP" = new -a \
+	    -f /var/run/hostapd.pid ] && [ -s /tmp/wifi.scan ]; then
 		echo "BEFORE-FALLBACK"
 		cat /tmp/wifi.scan
 	elif [ -f /var/run/hostapd.pid ] && [ ! -f /var/run/wpa_supplicant.pid ]
@@ -591,6 +608,7 @@ limits)	set_limits; exit 0 ;;
 vpnroute) vpn_route; exit 0 ;;
 leds)	start_leds; exit 0 ;;
 confirm) confirm; exit 0 ;;
+factory) spwebd -X; exit $? ;;
 wanlost)
 	printf 'state=down\nreason=NOCARRIER\nsince=%s\n' "$(date +%s)" \
 	    > /tmp/wan.state
@@ -669,6 +687,7 @@ ifconfig lo0 inet 127.0.0.1 up
 # tcpdump (dashboard tools) drops root into this empty directory
 mkdir -p /var/chroot/tcpdump
 start_lan1
+[ "$WIFI_ON" = yes ] && [ "$SETUP" = new ] && wifi_prescan
 [ "$WIFI_ON" = yes ] && wifi_up
 [ "$VPN_ON" = yes ] && vpn_up
 set_limits
