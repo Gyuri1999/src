@@ -558,8 +558,11 @@ wifi)	case "$2" in
 	esac
 	exit 0 ;;
 scan)	# Wi-Fi networks in range, for the dashboard
-	if [ -f /tmp/wifi.fallback -o "$SETUP" = new -a \
-	    -f /var/run/hostapd.pid ] && [ -s /tmp/wifi.scan ]; then
+	# (one test in each [ ]: the sh of the image is built with SMALL)
+	seen=no
+	[ ! -f /tmp/wifi.fallback ] || seen=yes
+	[ "$SETUP" != new ] || [ ! -f /var/run/hostapd.pid ] || seen=yes
+	if [ $seen = yes ] && [ -s /tmp/wifi.scan ]; then
 		echo "BEFORE-FALLBACK"
 		cat /tmp/wifi.scan
 	elif [ -f /var/run/hostapd.pid ] && [ ! -f /var/run/wpa_supplicant.pid ]
