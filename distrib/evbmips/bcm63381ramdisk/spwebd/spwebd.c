@@ -16,7 +16,8 @@
  *	POST /api/mqtt		on, host, port, user, pass (empty: keep the stored one)
  *	POST /api/block		list (one name per line)
  *	POST /api/label		what goes on the label: factory name and
- *				passwords (made the first time, or with new=yes)
+ *				passwords (made the first time, or with new=yes;
+ *				psk, key: these instead)
  *	POST /api/setup		the questions of the first start are done
  *	POST /api/factory	settings away, restart as from the factory
  *	POST /api/reboot
@@ -2985,6 +2986,31 @@ fact_make(struct factory *f, const u_char *mac)
 	fact_random(f->key, 10);
 }
 
+/* passwords somebody chose for the label; NULL or empty: as it is */
+static const char *
+fact_choose(struct factory *f, const char *psk, const char *key)
+{
+	if (psk != NULL && *psk != '\0') {
+		if (strlen(psk) < 8 || strlen(psk) >= sizeof(f->psk))
+			return "psklen";
+		for (const char *p = psk; *p; p++)
+			if ((u_char)*p < 0x20 || (u_char)*p > 0x7e)
+				return "pskchars";
+	}
+	if (key != NULL && *key != '\0') {
+		if (strlen(key) < 6 || strlen(key) >= sizeof(f->key))
+			return "length";
+		for (const char *p = key; *p; p++)
+			if ((u_char)*p < 0x21 || (u_char)*p > 0x7e)
+				return "chars";
+	}
+	if (psk != NULL && *psk != '\0')
+		strlcpy(f->psk, psk, sizeof(f->psk));
+	if (key != NULL && *key != '\0')
+		strlcpy(f->key, key, sizeof(f->key));
+	return NULL;
+}
+
 static const char *
 fact_write(int fd, const struct factory *f)
 {
@@ -3047,6 +3073,8 @@ api_label(int fd, struct kv *form)
 	struct buf b = { NULL, 0, 0 };
 	struct factory f;
 	const char *new = kv_get(form, "new"), *bad = NULL;
+	const char *psk = kv_get(form, "psk"), *key = kv_get(form, "key");
+	bool make, own;
 	u_char mac[6];
 	int nfd, r;
 
@@ -3056,14 +3084,22 @@ api_label(int fd, struct kv *form)
 	}
 	memset(&f, 0, sizeof(f));
 	r = fact_read(nfd, &f);
-	if (r != 1 || (new != NULL && strcmp(new, "yes") == 0)) {
+	make = r != 1 || (new != NULL && strcmp(new, "yes") == 0);
+	own = (psk != NULL && *psk != '\0') || (key != NULL && *key != '\0');
+	if (make) {
 		if (!lan_mac(mac))
 			bad = "mac";
-		else {
+		else
 			fact_make(&f, mac);
-			bad = fact_write(nfd, &f);
-		}
 	}
+	if (bad == NULL && own && (bad = fact_choose(&f, psk, key)) != NULL) {
+		close(nfd);
+		explicit_memset(&f, 0, sizeof(f));
+		reply_err(fd, 400, bad);
+		return;
+	}
+	if (bad == NULL && (make || own))
+		bad = fact_write(nfd, &f);
 	close(nfd);
 	if (bad != NULL)
 		reply_err(fd, 500, bad);
