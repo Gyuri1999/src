@@ -7,7 +7,8 @@
  *
  *	hw.led.gpioN	-1 as the boot loader left it, 0 off, 1 on,
  *			2 slow, 3 fast blinking
- *	hw.led.buttons	pressed buttons: 1 = pin 37, 2 = 38, 4 = 40
+ *	hw.led.buttons	pressed buttons: 1 = pin 37, 2 = 38, 4 = 40; the
+ *			only button of the router is on 38
  *
  * All of them are active low.  Nothing is written to a pin before its
  * sysctl is set.

@@ -396,7 +396,7 @@ input,select{transition:border-color .15s,box-shadow .15s}input:focus,select:foc
 <div id="lbw" class="hide" style="margin-top:12px"><div class="scroll"><div id="lbox"></div></div>
 <div style="margin-top:10px"><button type="button" id="lbpr">Εκτύπωση</button> <button type="button" class="x" id="lbsv" style="padding:7px 12px">Αποθήκευση (SVG)</button> <button type="button" class="x" id="lbnew" style="padding:7px 12px">Νέοι κωδικοί</button></div>
 <p class="note">Τύπωσέ την σε 100% (πραγματικό μέγεθος, 90 × 55 mm). Μην καλύψεις την αρχική ετικέτα του κατασκευαστή ούτε τις σχισμές αερισμού.</p></div><div class="msg" id="lbmsg"></div>
-<p class="note">Η επαναφορά σβήνει όλες τις ρυθμίσεις. Το router ξεκινά με το Wi-Fi και τους κωδικούς της ετικέτας και σε ρωτάει τα βασικά. Το σύστημα δεν αλλάζει.</p>
+<p class="note">Η επαναφορά σβήνει όλες τις ρυθμίσεις. Γίνεται από εδώ ή αν κρατήσεις το κουμπί του router για 10 δευτερόλεπτα. Το router ξεκινά με το Wi-Fi και τους κωδικούς της ετικέτας και σε ρωτάει τα βασικά. Το σύστημα δεν αλλάζει.</p>
 <button type="button" class="danger" id="fcgo">Επαναφορά εργοστασιακών ρυθμίσεων</button><div class="msg" id="fcmsg"></div></section>
 <section class="panel"><h2>Αναβάθμιση</h2><div class="big" id="upver" style="font-size:18px">—</div>
 <div class="inline" style="margin-top:10px"><input type="file" id="upfile" accept=".spfw"><button type="button" id="upsend" style="white-space:nowrap">Έλεγχος αρχείου</button></div>
@@ -1001,9 +1001,9 @@ function label(r,mac,btn){var S=svg('svg',{xmlns:'http://www.w3.org/2000/svg',wi
  S.appendChild(svg('rect',{x:3,y:3,width:894,height:544,rx:26,fill:'#fff',stroke:'#000','stroke-width':3}));T(36,62,40,'Speedport Entry 2i',b);T(864,62,30,'NetBSD',{'text-anchor':'end','font-weight':'bold'});S.appendChild(svg('path',{d:'M36 84 H864',stroke:'#000','stroke-width':3}));
  T(36,126,25,'Όνομα Wi-Fi (2,4 GHz)');T(36,166,37,r.ssid,mono);T(36,212,25,'Κωδικός Wi-Fi (WPA2)');T(36,252,37,r.psk,mono);T(36,304,25,'Ρυθμίσεις router');T(36,342,32,'http://192.168.1.1',mono);T(36,388,25,'Κωδικός ρυθμίσεων');T(36,428,37,r.key,mono);
  var q=qr('WIFI:T:WPA;S:'+r.ssid+';P:'+r.psk+';;'),z=9,d='';if(q){q.forEach(function(l,i){l.forEach(function(v,j){if(v)d+='M'+(550+j*z)+' '+(118+i*z)+'h'+z+'v'+z+'h-'+z+'z'})});S.appendChild(svg('path',{d:d,'shape-rendering':'crispEdges'}));T(698,446,24,'Σκάναρε για σύνδεση',{'text-anchor':'middle'})}
- S.appendChild(svg('path',{d:'M36 462 H864',stroke:'#000','stroke-width':2}));if(mac)T(36,496,23,'MAC '+mac.toUpperCase(),{'font-family':'Menlo,Consolas,monospace'});T(36,528,21,btn?'Επαναφορά: κράτα το Reset 10 δευτερόλεπτα, με το router αναμμένο.':'Οι κωδικοί ισχύουν μετά από επαναφορά εργοστασιακών ρυθμίσεων.');return S}
+ S.appendChild(svg('path',{d:'M36 462 H864',stroke:'#000','stroke-width':2}));if(mac)T(36,496,23,'MAC '+mac.toUpperCase(),{'font-family':'Menlo,Consolas,monospace'});T(36,528,21,btn?'Επαναφορά: κράτα το κουμπί 10 δευτερόλεπτα, με το router αναμμένο.':'Οι κωδικοί ισχύουν μετά από επαναφορά εργοστασιακών ρυθμίσεων.');return S}
 function lbload(fresh){$('lbgo').disabled=true;req('POST','/api/label',fresh?'new=yes':'',function(st,r){$('lbgo').disabled=false;if(st!==200){msg('lbmsg',false,why(st,r));return}
- var s=lastS||{},m=((s.ifs||{}).bcmeth0||{}).mac;$('lbmsg').textContent='';$('lbox').textContent='';$('lbox').appendChild(label(r,m,+((s.conf||{}).RESET_BTN||0)));show('lbw',true)})}
+ var s=lastS||{},m=((s.ifs||{}).bcmeth0||{}).mac;$('lbmsg').textContent='';$('lbox').textContent='';$('lbox').appendChild(label(r,m,(s.conf||{}).RESET_BTN!=='0'));show('lbw',true)})}
 $('lbgo').onclick=function(){lbload(false)};
 $('lbnew').onclick=function(){if(confirm('Να φτιάξει νέους εργοστασιακούς κωδικούς; Αν έχεις ήδη κολλήσει ετικέτα, δεν θα ισχύει πια.'))lbload(true)};
 $('lbpr').onclick=function(){document.body.classList.add('plabel');window.print();setTimeout(function(){document.body.classList.remove('plabel')},500)};

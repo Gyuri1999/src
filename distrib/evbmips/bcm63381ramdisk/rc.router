@@ -168,7 +168,7 @@ start_leds() {
 	[ -z "$LED_WIFI" ] || set -- "$@" -W $LED_WIFI
 	[ -z "$LED_LAN" ] || set -- "$@" -L $LED_LAN
 	[ -z "$LED_ERR" ] || set -- "$@" -E $LED_ERR
-	[ "${RESET_BTN:-0}" = 0 ] || set -- "$@" -R $RESET_BTN
+	[ "${RESET_BTN:-2}" = 0 ] || set -- "$@" -R ${RESET_BTN:-2}
 	spwatch -f -l "$@" >>/tmp/spwatch.log 2>&1 &
 	echo $! > /var/run/spleds.pid
 }
