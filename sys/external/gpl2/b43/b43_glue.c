@@ -1062,17 +1062,32 @@ bnw_phy_set_slot(struct bnw_phy *bp, int shslot)
  * later than the clock says.  The access point of the repeater has the clock
  * of the network it is in, on the same channel: without this its beacons
  * are due at the very moment of the beacons of that network.
+ *
+ * That clock can stand anywhere.  Linux writes a small constant as the time
+ * of the first beacon; seen from a clock in the upper half of its 32 bits
+ * that may be in the future, up to 35 minutes away.  So: the next but one
+ * after now.  Returns the clock.
  */
-void
+uint32_t
 bnw_phy_beacon_interval(struct bnw_phy *bp, int intval, int half)
 {
 	struct b43_wldev *dev = &bp->wldev;
+	const uint32_t us = (uint32_t)intval << 10;
+	uint64_t tsf;
+	uint32_t lo, hi;
+
+	do {
+		hi = b43_read32(dev, B43_MMIO_REV3PLUS_TSF_HIGH);
+		lo = b43_read32(dev, B43_MMIO_REV3PLUS_TSF_LOW);
+	} while (hi != b43_read32(dev, B43_MMIO_REV3PLUS_TSF_HIGH));
+	tsf = (uint64_t)hi << 32 | lo;
+	tsf += 2 * us - tsf % us + (half ? us / 2 : 0);
 
 	b43_maskset32(dev, B43_MMIO_MACCTL, ~0, B43_MACCTL_TBTTHOLD);
 	(void)b43_read32(dev, B43_MMIO_MACCTL);
 	b43_write32(dev, B43_MMIO_TSF_CFP_REP, intval << 16);
-	b43_write32(dev, B43_MMIO_TSF_CFP_START,
-	    (intval << 10) + (half ? intval << 9 : 0));
+	b43_write32(dev, B43_MMIO_TSF_CFP_START, (uint32_t)tsf);
 	b43_maskset32(dev, B43_MMIO_MACCTL, ~B43_MACCTL_TBTTHOLD, 0);
 	(void)b43_read32(dev, B43_MMIO_MACCTL);
+	return lo;
 }

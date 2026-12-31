@@ -128,10 +128,13 @@ bcmuart_cnputc(dev_t dev, int c)
 
 	s = splhigh();
 	bcmuart_early_putc(c);
-	/* wait until it is on the wire so that a following reset keeps it */
+	/*
+	 * Wait until it is on the wire so that a following reset keeps it.
+	 * Not by TXFIFOEMT in UART_IR: reading that register takes the event
+	 * away from bcmuart_intr(), and the tty then waits for it for good.
+	 */
 	timo = 1000000;
-	while ((RD(va, UART_IR) & UART_IR_STAT(UART_INT_TXFIFOEMT)) == 0 &&
-	    --timo > 0)
+	while (UART_MCTL_TXFIFOFILL(RD(va, UART_MCTL)) != 0 && --timo > 0)
 		continue;
 	splx(s);
 }
@@ -273,7 +276,8 @@ bcmuart_intr(void *arg)
 
 	/* transmit */
 	if (sc->sc_tx_busy &&
-	    (ir & UART_IR_STAT(UART_INT_TXFIFOEMT)) != 0) {
+	    ((ir & UART_IR_STAT(UART_INT_TXFIFOEMT)) != 0 ||
+	    UART_MCTL_TXFIFOFILL(mctl) == 0)) {
 		if (sc->sc_tbc > 0) {
 			bcmuart_fill_tx(sc);
 		} else {

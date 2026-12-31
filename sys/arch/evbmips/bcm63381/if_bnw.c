@@ -2884,6 +2884,7 @@ bnw_ap_on(struct bnw_softc *sc)
 {
 	struct ieee80211com *ic = &sc->sc_apic;
 	struct ieee80211_channel *c;
+	uint32_t clock;
 	int i;
 
 	if (sc->sc_apon || !sc->sc_running ||
@@ -2910,13 +2911,14 @@ bnw_ap_on(struct bnw_softc *sc)
 		if (sc->sc_hwkey[i].hk_algo != 0)
 			bnw_key_write(sc, i);
 	sc->sc_apon = true;
-	bnw_phy_beacon_interval(sc->sc_phy, ic->ic_bss->ni_intval, 1);
 	bnw_beacon_upload(sc);
 	bnw_updateslot(&sc->sc_apif);
+	/* from here on the clock is not set by the other network any more */
 	bnw_phy_set_opmode(sc->sc_phy, 1,
 	    (sc->sc_if.if_flags & IFF_PROMISC) != 0, 1);
-	aprint_normal_ifnet(&sc->sc_apif, "on the air, channel %d\n",
-	    sc->sc_curchan);
+	clock = bnw_phy_beacon_interval(sc->sc_phy, ic->ic_bss->ni_intval, 1);
+	aprint_normal_ifnet(&sc->sc_apif, "on the air, channel %d, clock 0x%08x\n",
+	    sc->sc_curchan, clock);
 }
 
 static void
