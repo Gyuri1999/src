@@ -2864,7 +2864,7 @@ bnw_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg)
 			if (sc->sc_beacon == NULL)
 				aprint_error_dev(sc->sc_dev, "no beacon\n");
 			bnw_phy_beacon_interval(sc->sc_phy,
-			    ic->ic_bss->ni_intval);
+			    ic->ic_bss->ni_intval, 0);
 			bnw_beacon_upload(sc);
 		}
 		bnw_ap_on(sc);
@@ -2910,7 +2910,7 @@ bnw_ap_on(struct bnw_softc *sc)
 		if (sc->sc_hwkey[i].hk_algo != 0)
 			bnw_key_write(sc, i);
 	sc->sc_apon = true;
-	bnw_phy_beacon_interval(sc->sc_phy, ic->ic_bss->ni_intval);
+	bnw_phy_beacon_interval(sc->sc_phy, ic->ic_bss->ni_intval, 1);
 	bnw_beacon_upload(sc);
 	bnw_updateslot(&sc->sc_apif);
 	bnw_phy_set_opmode(sc->sc_phy, 1,

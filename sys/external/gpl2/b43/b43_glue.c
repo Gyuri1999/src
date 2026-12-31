@@ -1057,16 +1057,22 @@ bnw_phy_set_slot(struct bnw_phy *bp, int shslot)
 	b43_write16(&bp->wldev, B43_MMIO_IFSSLOT, 510 + (shslot ? 9 : 20));
 }
 
-/* As Linux b43_set_beacon_int(); interval in TU */
+/*
+ * As Linux b43_set_beacon_int(); interval in TU.  half: half an interval
+ * later than the clock says.  The access point of the repeater has the clock
+ * of the network it is in, on the same channel: without this its beacons
+ * are due at the very moment of the beacons of that network.
+ */
 void
-bnw_phy_beacon_interval(struct bnw_phy *bp, int intval)
+bnw_phy_beacon_interval(struct bnw_phy *bp, int intval, int half)
 {
 	struct b43_wldev *dev = &bp->wldev;
 
 	b43_maskset32(dev, B43_MMIO_MACCTL, ~0, B43_MACCTL_TBTTHOLD);
 	(void)b43_read32(dev, B43_MMIO_MACCTL);
 	b43_write32(dev, B43_MMIO_TSF_CFP_REP, intval << 16);
-	b43_write32(dev, B43_MMIO_TSF_CFP_START, intval << 10);
+	b43_write32(dev, B43_MMIO_TSF_CFP_START,
+	    (intval << 10) + (half ? intval << 9 : 0));
 	b43_maskset32(dev, B43_MMIO_MACCTL, ~B43_MACCTL_TBTTHOLD, 0);
 	(void)b43_read32(dev, B43_MMIO_MACCTL);
 }
